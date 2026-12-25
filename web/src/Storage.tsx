@@ -2,7 +2,7 @@ import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { ProgressRing, Select } from './controls';
-import { api, bytes } from './api';
+import { api, bytes, type Volume } from './api';
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
@@ -112,8 +112,17 @@ export function useStorageUsage(version: number, limit: number, active: boolean)
     return usage;
 }
 
-export function StorageUsage({ usage, hint }: { usage: Usage | null | undefined; hint?: SidebarHint }) {
-    const used = usage ? Math.min(usage.used, usage.total) : 0;
+export function StorageUsage({
+    usage,
+    hint,
+    volume,
+}: {
+    volume?: Volume;
+    usage: Usage | null | undefined;
+    hint?: SidebarHint;
+}) {
+    const title = 'Storage';
+    const used = usage ? Math.min(usage.used + usage.reserved, usage.total) : 0;
     const percent = usage && usage.total > 0 ? (used / usage.total) * 100 : 0;
     const level =
         percent >= 100 ? 'full' : percent >= 90 ? 'critical' : percent >= 80 ? 'warning' : undefined;
@@ -124,7 +133,9 @@ export function StorageUsage({ usage, hint }: { usage: Usage | null | undefined;
           ? 'Usage unavailable'
           : 'Checking storage…';
     const capacity = usage && !usage.limit ? 'Disk capacity · ' + bytes(usage.total, 2) : '';
-    const reserved = usage && usage.reserved > 0 ? bytes(usage.reserved, 2) + ' reserved for uploads' : '';
+    const quota = volume?.Quota ? volume.Name + ' limit · ' + bytes(volume.Quota, 2) : '';
+    const reserved =
+        usage && usage.reserved > 0 ? bytes(usage.reserved, 2) + ' reserved for full uploads' : '';
     const warning =
         usage && usage.limit > 0 && usage.used >= usage.limit
             ? usage.used > usage.limit
@@ -136,30 +147,31 @@ export function StorageUsage({ usage, hint }: { usage: Usage | null | undefined;
             className="storage"
             data-level={level}
             {...(hint && {
-                ...hint('Storage', [label, capacity, reserved, warning].filter(Boolean).join('\n')),
+                ...hint(title, [label, capacity, reserved, quota, warning].filter(Boolean).join('\n')),
                 tabIndex: 0,
                 role: 'group',
-                'aria-label': 'Storage',
+                'aria-label': title,
                 'aria-describedby': 'storage-info',
             })}
         >
             <div className="flex gap-2 items-center">
                 <HardDrive />
                 {usage && usage.total > 0 && <ProgressRing percent={percent} />}
-                <span>Storage</span>
+                <span>{title}</span>
             </div>
             <div className="storage-info" id="storage-info">
                 <div>
                     {usage && (
                         <progress
                             aria-label="Storage used"
-                            aria-valuetext={label}
+                            aria-valuetext={[label, capacity, reserved].filter(Boolean).join('\n')}
                             value={used}
                             max={usage.total}
                         />
                     )}
                     <small>{label}</small>
                     {capacity && <small>{capacity}</small>}
+                    {quota && <small>{quota}</small>}
                     {reserved && <small>{reserved}</small>}
                     {warning && <small className="font-semibold">{warning}</small>}
                 </div>

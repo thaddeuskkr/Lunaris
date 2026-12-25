@@ -105,7 +105,21 @@ func TestSettingsAndWallpaper(t *testing.T) {
 	f.call("PUT", "admin/wallpaper?revision=4", png, 403)
 	f.call("POST", "admin/volume", object{"name": "unauthorized", "root": t.TempDir()}, 403)
 	f.cookie = admin
-	f.call("DELETE", "admin/wallpaper?revision=4", nil, 200)
+	c = *f.s.settings.Load()
+	c.Appearance.Background = "#273455"
+	c.Appearance.WallpaperHidden = true
+	f.call("PUT", "admin/settings", c, 200)
+	f.restart()
+	if !f.s.settings.Load().Appearance.WallpaperHidden || f.call("GET", "wallpaper", nil, 200).Body.String() != string(png) {
+		t.Fatal("using a solid colour should keep the uploaded image")
+	}
+	f.call("DELETE", "admin/wallpaper?revision=5", nil, 200)
+	c = *f.s.settings.Load()
+	if c.Appearance.WallpaperHidden || c.Appearance.Wallpaper != "" || c.Appearance.Background != "#273455" {
+		t.Fatal("unexpected wallpaper fallback", c.Appearance)
+	}
+	c.Appearance.WallpaperHidden = true
+	f.call("PUT", "admin/settings", c, 400)
 	f.call("GET", "wallpaper", nil, 404)
 }
 func TestRootReplacement(t *testing.T) {
@@ -225,11 +239,12 @@ func TestExistingDatabaseSetup(t *testing.T) {
 
 func TestHeadingFont(t *testing.T) {
 	f := setup(t)
-	// Previously saved settings have only the interface font.
-	run(f.s.db, "UPDATE settings SET value=json_remove(value,'$.Appearance.HeadingFont') WHERE key='runtime'")
+	// Previously saved settings have only the interface font. Preserve
+	// that choice and provide the current default for the missing field.
+	run(f.s.db, "UPDATE settings SET value=json_set(json_remove(value,'$.Appearance.HeadingFont'),'$.Appearance.Font','DM Sans') WHERE key='runtime'")
 	f.restart()
 	c := *f.s.settings.Load()
-	if c.Appearance.HeadingFont != "Fraunces" {
+	if c.Appearance.HeadingFont != "Inter" {
 		t.Fatal("missing heading font default")
 	}
 	for _, bad := range []string{"  ", "url(external)", "Serif; color: red", strings.Repeat("a", 129)} {
@@ -249,5 +264,41 @@ func TestHeadingFont(t *testing.T) {
 	check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &me))
 	if me.Appearance.HeadingFont != "Avenir Next" || me.Appearance.Font != "DM Sans" {
 		t.Fatal("incorrect public fonts", me.Appearance)
+	}
+}
+
+func TestAppearancePalettes(t *testing.T) {
+	f := setup(t)
+	// Simulate the original sidebar tint and a shared custom accent.
+	run(f.s.db, "UPDATE settings SET value=json_set(json_remove(value,'$.Appearance.DarkBase','$.Appearance.DarkAccent'),'$.Appearance.Base','#e7ebfd','$.Appearance.Accent','#a53467') WHERE key='runtime'")
+	f.restart()
+	c := *f.s.settings.Load()
+	a := &c.Appearance
+	if a.Base != "#ffffff" || a.DarkBase != "#191c25" || a.DarkAccent != "#a53467" {
+		t.Fatal("incorrect legacy palette", a.Style)
+	}
+	for _, field := range []*string{&a.Base, &a.Accent, &a.DarkBase, &a.DarkAccent, &a.Sidebar, &a.Surface, &a.Selection, &a.Folder, &a.DarkSidebar, &a.DarkSurface, &a.DarkSelection, &a.DarkFolder} {
+		old := *field
+		*field = "red"
+		f.call("PUT", "admin/settings", c, 400)
+		*field = old
+	}
+	a.DarkBase, a.DarkAccent, a.DarkSelection = "#031b17", "#6ddfc2", "#29403a"
+	a.Sidebar, a.Surface, a.Folder = "#e5f5ed", "#f2fff4", "#047265"
+	f.call("PUT", "admin/settings", c, 200)
+	f.call("PUT", "admin/settings", c, 409)
+	var legacy object
+	check(json.Unmarshal(f.call("GET", "admin/settings", nil, 200).Body.Bytes(), &legacy))
+	snapshot := legacy["settings"].(object)
+	for _, field := range []string{"DarkBase", "DarkAccent", "DarkSelection", "Sidebar", "Surface", "Folder"} {
+		delete(snapshot["Appearance"].(object), field)
+	}
+	f.call("PUT", "admin/settings", snapshot, 200)
+	f.restart()
+	var me struct{ Appearance Appearance }
+	f.cookie = ""
+	check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &me))
+	if me.Appearance.Style != a.Style {
+		t.Fatal("palette did not survive a legacy save and restart", me.Appearance.Style)
 	}
 }

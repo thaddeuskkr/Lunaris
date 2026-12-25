@@ -154,3 +154,126 @@ func TestPrivateLinkPassword(t *testing.T) {
 	f.call("GET", second, nil, 404)
 	f.call("GET", second+"/download", nil, 404)
 }
+
+func TestShareLabelsAndPreview(t *testing.T) {
+	f := setup(t)
+	check(os.WriteFile(f.file("report.PDF"), []byte("report"), 0600))
+	check(os.WriteFile(f.file("report.txt"), []byte("notes"), 0600))
+	var page struct{ Items []item }
+	check(json.Unmarshal(f.call("GET", "files?volume="+f.vid, nil, 200).Body.Bytes(), &page))
+	pdf, txt := page.Items[0].ID, page.Items[1].ID
+	f.call("POST", "shares", object{"id": pdf, "permissions": guestRead}, 400)
+	f.call("POST", "shares", object{"id": pdf, "label": strings.Repeat("é", 81)}, 400)
+	f.call("POST", "shares", object{"id": pdf, "label": "no\nline"}, 400)
+	create := func(fid, label string, permissions int) (string, string) {
+		var link struct{ ID, URL, Label string }
+		check(json.Unmarshal(f.call("POST", "shares", object{"id": fid, "permissions": permissions, "label": label}, 200).Body.Bytes(), &link))
+		if link.Label != label {
+			t.Fatal("missing link label")
+		}
+		return link.ID, "public/" + strings.TrimPrefix(link.URL, f.s.Config.URL+"/s/")
+	}
+	first, firstURL := create(pdf, "Customer", guestGet)
+	second, secondURL := create(pdf, "Colleague", guestGet)
+	_, textURL := create(txt, "Proofreading", guestRead)
+	f.call("PUT", "shares/"+first, object{"permissions": guestRead, "label": "Invalid"}, 400)
+	f.call("PUT", "shares/"+second, object{"permissions": guestGet, "label": "Review"}, 200)
+	f.call("PUT", "shares/"+second, object{"permissions": guestGet}, 200)
+	f.restart()
+	history := f.call("GET", "shares", nil, 200).Body.String()
+	for _, name := range []string{"Customer", "Review", "Proofreading"} {
+		if !strings.Contains(history, name) {
+			t.Fatal("missing label", name)
+		}
+	}
+	f.call("DELETE", "shares/"+first, nil, 200)
+	if len(f.s.rows("SELECT share FROM share_labels WHERE share=?", first)) > 0 {
+		t.Fatal("orphan label")
+	}
+	f.cookie = ""
+	f.call("GET", firstURL, nil, 404)
+	if body := f.call("GET", secondURL, nil, 200).Body.String(); strings.Contains(body, "Review") || strings.Contains(body, second) || strings.Contains(body, "label") {
+		t.Fatal("private metadata visible")
+	}
+	f.call("HEAD", secondURL+"/download", nil, 200)
+	f.call("GET", secondURL+"/download", nil, 200)
+	f.call("GET", textURL+"/preview", nil, 200)
+	f.call("GET", textURL+"/download", nil, 403)
+}
+
+func TestShareStatus(t *testing.T) {
+	f := setup(t)
+	admin := f.cookie
+	check(os.MkdirAll(f.file("team/reports"), 0700))
+	check(os.WriteFile(f.file("team/reports/file.txt"), []byte("yes"), 0600))
+	var page struct {
+		Items    []item
+		FolderID string
+	}
+	check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&path=team/reports", nil, 200).Body.Bytes(), &page))
+	dir, file := page.FolderID, page.Items[0].ID
+	path := "team/reports/file.txt"
+	status := func(code int) map[string]linkAccess {
+		var results map[string]linkAccess
+		body := f.call("POST", "shares/status", object{"volume": f.vid, "paths": []string{"team", "team/reports", path, "team/reports2/file.txt"}}, code).Body.Bytes()
+		if code == 200 {
+			check(json.Unmarshal(body, &results))
+		}
+		return results
+	}
+	uid := f.post("admin/user", object{"name": "member", "password": "test member secret"})
+	member := f.call("POST", "login", object{"name": "member", "password": "test member secret"}, 200).Result().Cookies()[0].Value
+	grant := func(rights int) {
+		f.cookie = admin
+		f.call("POST", "admin/grant", object{"id": f.vid, "principal": uid, "rights": rights}, 200)
+		f.cookie = member
+	}
+	grant(All)
+	f.post("shares", object{"id": dir, "permissions": guestWrite})
+	id, link := f.shareLink(dir, "")
+	f.post("shares", object{"id": file, "permissions": guestRead})
+	results := status(200)
+	if len(results) != 2 || results[path] != (linkAccess{Direct: 1, Inherited: 1, Permissions: guestRead | guestGet, Ancestor: "team/reports"}) || results["team/reports"].Direct != 2 {
+		t.Fatalf("incorrect link status %+v", results)
+	}
+	f.cookie = admin
+	if len(status(200)) != 0 {
+		t.Fatal("other owner's links visible to admin")
+	}
+	f.cookie = ""
+	status(401)
+	f.call("HEAD", link+"/download", nil, 200)
+	f.call("HEAD", link+"/download?path=missing", nil, 404)
+	grant(List | Read | Share)
+	if status(200)["team/reports"].Direct != 1 {
+		t.Fatal("ineffective grant counted")
+	}
+	f.call("DELETE", "shares/"+id, nil, 200)
+	check(os.WriteFile(f.file(path), []byte("replacement"), 0600))
+	if len(status(200)) != 0 {
+		t.Fatal("replaced file or revoked link still listed")
+	}
+	grant(Read)
+	status(403)
+}
+
+func TestBrowserDownloadErrors(t *testing.T) {
+	f := setup(t)
+	check(os.Mkdir(f.file("folder"), 0700))
+	var page struct{ FolderID string }
+	check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&path=folder", nil, 200).Body.Bytes(), &page))
+	_, link := f.shareLink(page.FolderID, "")
+	for path, want := range map[string]string{"downloads/unknown": `href="/"`, link + "/download?path=missing": `href="/s/` + strings.TrimPrefix(link, "public/") + `"`} {
+		w := f.call("GET", path, nil, 404)
+		if w.Header().Get("Content-Type") != "application/json" || !strings.Contains(w.Body.String(), `"error"`) {
+			t.Fatal("expected API error")
+		}
+		r := f.request("GET", path, nil)
+		r.Header.Set("Accept", "text/html,application/xhtml+xml")
+		w = httptest.NewRecorder()
+		f.s.ServeHTTP(w, r)
+		if w.Code != 404 || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") || w.Header().Get("Content-Disposition") != "" || !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("expected browser download error and return path, got %d %s", w.Code, w.Body.String())
+		}
+	}
+}

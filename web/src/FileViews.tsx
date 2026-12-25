@@ -1,5 +1,7 @@
 import {
     type KeyboardEvent,
+    type ComponentProps,
+    type ReactNode,
     memo,
     ViewTransition,
     useEffect,
@@ -11,6 +13,7 @@ import { Check, ChevronLeft, ChevronRight, Download, Info, Maximize, Minus, Plus
 import { api, base, bytes, kind, message, params, request, type Item } from './api';
 import { Button, Icon } from './controls';
 import { FileIcon } from './ui';
+import { LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
 
 export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
@@ -30,12 +33,16 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     const rows = Array.from(listing.querySelectorAll<HTMLElement>('.entry'));
     if (!rows.length) return;
     const index = rows.findIndex((row) => row === entry);
-    const columns = grid ? getComputedStyle(listing).gridTemplateColumns.split(' ').length : 1;
+    const columns =
+        grid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')
+            ? getComputedStyle(listing).gridTemplateColumns.split(' ').length
+            : 1;
+    const rowStart = index - (index % columns);
     const moves: Record<string, number> = {
         Home: 0,
         End: rows.length - 1,
-        ArrowDown: index + columns,
-        ArrowUp: index - columns,
+        ArrowDown: rowStart + columns < rows.length ? index + columns : index,
+        ArrowUp: rowStart > 0 ? index - columns : index,
         ArrowLeft: index - 1,
         ArrowRight: index + 1,
     };
@@ -48,41 +55,81 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
 
 const modifiedDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
+// Keep the version with the extension. The two parts wrap only when they won't fit together.
+export function FileLabel({ item: { Name, Dir }, compact = false }: { item: Item; compact?: boolean }) {
+    const dot = Dir ? -1 : Name.lastIndexOf('.');
+    const stem = dot > 0 ? Name.slice(0, dot) : Name;
+    let split = stem.length;
+    if (stem.length > 12) {
+        // Prefer a whole trailing phrase, shorter in tiles and beside the Size column.
+        const end = stem.slice(compact ? -17 : -25);
+        const tail = end.match(/[\s_.-]([\p{L}\p{N}].{4,})$/u)?.[1] ?? Array.from(stem).slice(-10).join('');
+        split -= tail.length;
+    }
+    return (
+        <span className="file-label">
+            <span>{Name.slice(0, split)}</span>
+            {split < Name.length && (
+                <span>
+                    <bdi>{Name.slice(split)}</bdi>
+                </span>
+            )}
+        </span>
+    );
+}
+
+function ResultParent({ path }: { path: string }) {
+    const parent = path.substring(0, path.lastIndexOf('/'));
+    const split = parent.lastIndexOf('/');
+    const ancestors = parent.substring(0, split);
+    return (
+        <small className="result-parent">
+            {ancestors && (
+                <>
+                    <span dir={ancestors.includes('/') ? 'rtl' : 'ltr'}>
+                        <bdi>{ancestors}</bdi>
+                    </span>
+                    /
+                </>
+            )}
+            <bdi>{parent.slice(split + 1) || 'Drive root'}</bdi>
+        </small>
+    );
+}
+
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({
     item,
     grid,
     read,
     search,
+    access,
 }: {
+    access?: LinkAccess;
     item: Item;
     grid: boolean;
     read: boolean;
     search: boolean;
 }) {
     const { Name, Path, Dir, Size, Modified } = item;
-    const dot = Dir ? -1 : Name.lastIndexOf('.');
-    const parent = Path.slice(0, Path.lastIndexOf('/') + 1);
     return (
         <>
             <button
                 className="filename"
                 aria-label={search ? Path : Name}
-                aria-disabled={(!Dir && !read) || undefined}
+                aria-description={
+                    !Dir && !read
+                        ? 'Open details. Preview is unavailable with this level of access.'
+                        : undefined
+                }
                 title={Path}
             >
                 <FileIcon item={item} grid={grid} read={read} />
                 <span>
-                    {dot > 0 ? (
-                        <span className="file-label">
-                            <span>{Name.slice(0, dot)}</span>
-                            <span>{Name.slice(dot)}</span>
-                        </span>
-                    ) : (
-                        Name
-                    )}
-                    {search && <small>{parent || 'Volume root'}</small>}
+                    <FileLabel item={item} compact={grid || !search} />
+                    {search && <ResultParent path={Path} />}
                 </span>
+                <LinkStatus access={access} />
             </button>
             <span>{modifiedDate.format(Modified)}</span>
             <span>{Dir ? (grid ? '' : '—') : bytes(Size)}</span>
@@ -97,10 +144,12 @@ export type Edit = { op: 'mkdir' | 'create' } | { op: 'rename'; item: Item };
 
 export function NameEditor({
     edit,
+    destination,
     cancel,
     submit,
 }: {
     edit: Edit;
+    destination?: string;
     cancel: () => void;
     submit: (name: string) => Promise<void>;
 }) {
@@ -114,7 +163,12 @@ export function NameEditor({
         const field = input.current!;
         field.focus();
         const dot = initial.lastIndexOf('.');
-        field.setSelectionRange(0, item && !dir && dot > 0 ? dot : initial.length);
+        const end = item && !dir && dot > 0 ? dot : initial.length;
+        // On iOS an offscreen selection can swallow taps on the adjacent actions.
+        const overflows =
+            item && matchMedia('(pointer: coarse)').matches && field.scrollWidth > field.clientWidth;
+        field.setSelectionRange(overflows ? end : 0, end);
+        if (overflows) field.scrollLeft = field.scrollWidth;
         field.form?.scrollIntoView({ block: 'nearest' });
     }, []);
     return (
@@ -153,20 +207,27 @@ export function NameEditor({
                 }
             }}
         >
+            {destination && (
+                <small id="name-destination">
+                    Create in <bdi>{destination}</bdi>
+                </small>
+            )}
             <div className="edit-field">
                 <FileIcon
                     item={item ?? { ID: '', Name: initial, Dir: dir, Modified: 0, Path: '', Size: 0 }}
                 />
                 <div className="min-w-0 flex-1">
                     <input
-                        aria-label="Name"
+                        aria-label={dir ? 'Folder name' : 'File name'}
                         ref={input}
                         defaultValue={initial}
                         spellCheck={false}
+                        autoCapitalize="none"
+                        autoCorrect="off"
                         autoComplete="off"
                         readOnly={busy}
                         aria-invalid={!!error}
-                        aria-describedby={error ? 'name-error' : undefined}
+                        aria-describedby={error ? 'name-error' : destination ? 'name-destination' : undefined}
                         onChange={() => fail('')}
                     />
                     {error && (
@@ -194,6 +255,10 @@ function typeName(item: Item) {
 
 export function Inspector({
     docked = false,
+    access,
+    manage,
+    read,
+    showInFolder,
     items,
     volume,
     name,
@@ -201,6 +266,10 @@ export function Inspector({
     close,
 }: {
     docked?: boolean;
+    access?: LinkAccess;
+    manage: ComponentProps<'a'>;
+    read: boolean;
+    showInFolder?: (target: string) => void;
     items: Item[];
     volume: string;
     name: string;
@@ -290,6 +359,17 @@ export function Inspector({
             )}
             <h3 className="location">Location</h3>
             <p>{location}</p>
+            {showInFolder && single && (
+                <Button tone="secondary" className="mt-3" onClick={() => showInFolder(single.Path)}>
+                    Show in folder
+                </Button>
+            )}
+            {!read && (
+                <p className="muted mt-3">
+                    You can browse names and details. Reading files requires Read access.
+                </p>
+            )}
+            {items.length < 2 && <LinkStatus access={access} manage={manage} folder={single?.Dir ?? true} />}
         </ResizablePanel>
     );
 }
@@ -329,7 +409,15 @@ export function Viewer({ file, volume, index, count, disabledNext, step, save }:
                 enter={{ next: 'from-right', previous: 'from-left', default: 'none' }}
                 exit={{ next: 'to-left', previous: 'to-right', default: 'none' }}
             >
-                <Preview file={file} zoom={zoom} />
+                <Preview
+                    file={file}
+                    zoom={zoom}
+                    fallback={
+                        <Button onClick={save}>
+                            <Download /> Download file
+                        </Button>
+                    }
+                />
             </ViewTransition>
             <footer>
                 <span>{bytes(file.Size)}</span>
@@ -370,7 +458,17 @@ export function Viewer({ file, volume, index, count, disabledNext, step, save }:
     );
 }
 
-export function Preview({ file, zoom, source }: { file: Item; zoom: number; source?: string }) {
+export function Preview({
+    file,
+    zoom,
+    source,
+    fallback,
+}: {
+    fallback?: ReactNode;
+    file: Item;
+    zoom: number;
+    source?: string;
+}) {
     const k = kind(file.Name),
         url = source ?? '/files/' + file.ID + '?preview',
         src = base + url;
@@ -415,7 +513,10 @@ export function Preview({ file, zoom, source }: { file: Item; zoom: number; sour
                     {k === 'audio' ? (
                         <audio controls src={src} onError={mediaError} />
                     ) : (
-                        <p>Preview unavailable for this file type</p>
+                        <>
+                            <p>Preview unavailable for this file type</p>
+                            {fallback}
+                        </>
                     )}
                 </div>
             )}

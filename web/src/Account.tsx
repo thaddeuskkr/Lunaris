@@ -5,6 +5,7 @@ import { Shortcuts } from './Shortcuts';
 import { useEffect, useRef, useState } from 'react';
 import {
     Check,
+    ChevronsUpDown,
     ChevronLeft,
     ChevronRight,
     KeyRound,
@@ -15,7 +16,7 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { api, message, type Profile, type TransferPreferences } from './api';
-import { Button, Select, LoadError } from './controls';
+import { PasswordInput, Button, Select, LoadError } from './controls';
 import { useUnsavedChanges, personalSections, type PersonalSection, type Workspace } from './navigation';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import { Avatar, themeChoices } from './ui';
@@ -83,6 +84,7 @@ export function AccountMenu({
                     <span className="sr-only">Account · </span>
                     {user.Name}
                 </strong>
+                <ChevronsUpDown className="ml-auto muted" />
             </button>
             <nav
                 id="account-menu"
@@ -297,10 +299,9 @@ function Account({ profile, signOut }: Props) {
                             </label>
                             <label>
                                 New password
-                                <input
+                                <PasswordInput
                                     name="password"
-                                    type="password"
-                                    minLength={12}
+                                    aria-label="New password"
                                     autoComplete="new-password"
                                     required
                                 />
@@ -334,7 +335,10 @@ function Account({ profile, signOut }: Props) {
                 <div className="line" key={x.id}>
                     <div className="min-w-0 flex-1">
                         <details>
-                            <summary>{x.current ? 'This session' : device(x.agent)}</summary>
+                            <summary>
+                                {x.current ? 'This session · ' : ''}
+                                {device(x.agent)} · {x.id.slice(0, 8)}
+                            </summary>
                             <small className="break-all">{x.agent}</small>
                         </details>
                         <small>Expires {new Date(x.expires * 1000).toLocaleString()}</small>
@@ -344,7 +348,11 @@ function Account({ profile, signOut }: Props) {
                             tone="secondary"
                             compact
                             aria-description={
-                                device(x.agent) + ' · ' + new Date(x.expires * 1000).toLocaleString()
+                                device(x.agent) +
+                                ' · ' +
+                                x.id.slice(0, 8) +
+                                ' · ' +
+                                new Date(x.expires * 1000).toLocaleString()
                             }
                             onClick={() =>
                                 ask({
@@ -353,7 +361,11 @@ function Account({ profile, signOut }: Props) {
                                     icon: LogOut,
                                     children: (
                                         <>
-                                            End the <b>{device(x.agent)}</b> session that expires on{' '}
+                                            End the{' '}
+                                            <b>
+                                                {device(x.agent)} · {x.id.slice(0, 8)}
+                                            </b>{' '}
+                                            session that expires on{' '}
                                             {new Date(x.expires * 1000).toLocaleString()}? Your current
                                             session will stay signed in.
                                         </>
@@ -458,26 +470,37 @@ function TransferEditor({
             </div>
             <UploadPolicy value={s} />
             <small>Replacing files and setting an expiry require Delete permission.</small>
-            <h2 className="mt-4">Transfer speed</h2>
-            <p className="muted">Set how many files and chunks can transfer at once.</p>
-            <div className="field-pair">
-                <label>
-                    Files in parallel
-                    <Select value={s.parallel} onChange={(e) => change({ ...s, parallel: +e.target.value })}>
-                        {[1, 2, 3, 4, 5, 6].map((n) => (
-                            <option key={n}>{n}</option>
-                        ))}
-                    </Select>
-                </label>
-                <label>
-                    Chunks per file
-                    <Select value={s.chunks} onChange={(e) => change({ ...s, chunks: +e.target.value })}>
-                        {[1, 2, 3, 4, 6, 8].map((n) => (
-                            <option key={n}>{n}</option>
-                        ))}
-                    </Select>
-                </label>
-            </div>
+            <details className="tuning">
+                <summary>Advanced transfer settings</summary>
+                <p className="muted">
+                    Each file can send several chunks at once. More parallel requests can speed up a fast
+                    connection or slow down other work. Reduce these values if uploads stall.
+                </p>
+                <div className="field-pair">
+                    <label>
+                        Files in parallel
+                        <Select
+                            value={s.parallel}
+                            onChange={(e) => change({ ...s, parallel: +e.target.value })}
+                        >
+                            {[1, 2, 3, 4, 5, 6].map((n) => (
+                                <option key={n}>{n}</option>
+                            ))}
+                        </Select>
+                    </label>
+                    <label>
+                        Chunks per file
+                        <Select value={s.chunks} onChange={(e) => change({ ...s, chunks: +e.target.value })}>
+                            {[1, 2, 3, 4, 6, 8].map((n) => (
+                                <option key={n}>{n}</option>
+                            ))}
+                        </Select>
+                    </label>
+                </div>
+                <Button tone="secondary" compact onClick={() => change({ ...s, parallel: 2, chunks: 3 })}>
+                    Restore speed defaults
+                </Button>
+            </details>
         </>
     );
 }
@@ -486,8 +509,8 @@ function changedFields<T extends object>(draft: T, saved: T) {
     return (Object.keys(draft) as (keyof T)[]).filter((key) => draft[key] !== saved[key]).length;
 }
 
-type SettingsProps = Props & { tab: PersonalSection; reload: () => void };
-export function PersonalSettings({ tab, profile, signOut, reload }: SettingsProps) {
+type SettingsProps = Props & { workspace: Workspace; tab: PersonalSection; reload: () => void };
+export function PersonalSettings({ workspace, tab, profile, signOut, reload }: SettingsProps) {
     const { label, icon: Icon } = personalSections[tab];
     const { ask, dialog } = useConfirmation();
     const [transfers, configure] = useState<TransferPreferences>();
@@ -543,8 +566,12 @@ export function PersonalSettings({ tab, profile, signOut, reload }: SettingsProp
                             <Icon />
                         </div>
                         <div className="min-w-0">
-                            <p className="muted">Settings</p>
                             <h1>{label}</h1>
+                            {tab === 'transfers' && (
+                                <a className="queue-link" {...workspace.link('queue')}>
+                                    View transfer queue
+                                </a>
+                            )}
                         </div>
                     </div>
                     {tab === 'shortcuts' ? (

@@ -1,11 +1,21 @@
 import type { SidebarHint } from './SidebarTooltip';
-import { useRef, type ReactNode } from 'react';
+import { useRef, useEffect, useState, type ReactNode } from 'react';
 import { Upload, RotateCcw, KeyRound } from 'lucide-react';
 import type { Profile } from './api';
 import { Button, Icon } from './controls';
 
 type Appearance = Profile['appearance'];
 export type ImageField = 'Icon' | 'Favicon' | 'ProviderIcon' | 'Wallpaper';
+
+export function ImagePreview({ image, label }: { image: Blob; label: string }) {
+    const [src, setSrc] = useState('');
+    useEffect(() => {
+        const url = URL.createObjectURL(image);
+        setSrc(url);
+        return () => URL.revokeObjectURL(url);
+    }, [image]);
+    return src && <img src={src} className="publish-preview" alt={'Selected ' + label} />;
+}
 
 // Resolve only known tokens once. Folder names can themselves contain braces.
 export function tabTitle(a: Appearance, volume?: string, path = '') {
@@ -77,26 +87,6 @@ export function LoginHeading({ appearance }: { appearance: Appearance }) {
     return (
         <div className="login-heading">
             <div className="login-mark" aria-hidden="true">
-                {!appearance.Icon && (
-                    <svg viewBox="0 0 180 64" fill="currentColor">
-                        <ellipse
-                            cx="90"
-                            cy="32"
-                            rx="65"
-                            ry="15"
-                            transform="rotate(-12 90 32)"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="0.8"
-                            opacity=".32"
-                        />
-                        <path d="M39 13q.6 6 6 6-5.4.6-6 6-.6-5.4-6-6 5.4 0 6-6M143 36q.5 5 5 5-4.5.5-5 5-.5-4.5-5-5 4.5 0 5-5" />
-                        <circle cx="45" cy="53" r="2" />
-                        <circle cx="135" cy="12" r="1.8" />
-                        <circle cx="14" cy="34" r="1" />
-                        <circle cx="165" cy="26" r="1.3" />
-                    </svg>
-                )}
                 <img src={brand.icon} alt="" />
             </div>
             <h1>{brand.heading}</h1>
@@ -172,7 +162,7 @@ export function ImagePicker({
                         aria-label={(custom ? 'Replace ' : 'Upload ') + label.toLowerCase()}
                     >
                         <Upload />
-                        {custom ? 'Replace' : 'Upload'}
+                        {custom ? 'Replace' : 'Choose image'}
                     </Button>
                     {children}
                 </div>
@@ -268,6 +258,10 @@ export function BrandingEditor({
                 {fields.slice(2).map(renderField)}
             </div>
             <small>Leave a field blank to use its default.</small>
+            <h2 className="image-publishing">Public images</h2>
+            <small>
+                Preview each image before publishing. Changes go live immediately and survive Discard.
+            </small>
             <div className="field-pair">
                 <ImagePicker
                     label="Application icon"
@@ -285,8 +279,8 @@ export function BrandingEditor({
                 />
             </div>
             <small>
-                Icons are public and update immediately. The favicon defaults to the application icon. Choose
-                a PNG, SVG, JPEG, WebP or ICO up to 8 MiB.
+                The favicon defaults to the application icon. Choose a PNG, SVG, JPEG, WebP or ICO up to 8
+                MiB.
             </small>
         </>
     );

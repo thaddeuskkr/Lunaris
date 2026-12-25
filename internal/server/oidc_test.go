@@ -56,6 +56,16 @@ func TestOIDCFlow(t *testing.T) {
 	check(e)
 	defer s.Close()
 	f := fixture{T: t, s: s}
+	testPolicy := defaults().OIDC
+	testPolicy.Issuer, testPolicy.Client, testPolicy.Only = issuer, "lunaris", true
+	testPolicy.Admin = []string{"operators"}
+	testPolicy.Allowed = []string{"operators"}
+	setAuth := func(values url.Values) {
+		mu.Lock()
+		auth = values
+		mu.Unlock()
+	}
+	testProposedIdentity(&f, testPolicy, setAuth)
 	f.call("POST", "setup", object{"token": s.SetupToken(), "volumes": []rootInput{{"Home", t.TempDir()}}, "oidc": object{"issuer": issuer, "client": "lunaris", "secret": "demo", "only": true, "admin": []string{"operators"}, "allowed": []string{"operators"}}}, 200)
 	f.call("POST", "login", object{}, 403)
 	dest := "/item/" + token()
@@ -102,6 +112,7 @@ func TestOIDCFlow(t *testing.T) {
 			t.Fatal("accepted external destination")
 		}
 	}
+	testProposedIdentity(&f, testPolicy, setAuth)
 	provider.Close()
 	settings := *s.settings.Load()
 	settings.OIDC.Name = " Pocket ID "

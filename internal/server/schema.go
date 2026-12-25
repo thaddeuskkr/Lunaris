@@ -27,6 +27,8 @@ CREATE INDEX IF NOT EXISTS shares_by_owner ON shares(uid,created);
 CREATE INDEX IF NOT EXISTS shares_by_file ON shares(fid);
 CREATE TABLE IF NOT EXISTS share_permissions(
  share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE, rights INTEGER NOT NULL CHECK(rights BETWEEN 1 AND 15));
+CREATE TABLE IF NOT EXISTS share_labels(
+ share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE, label TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS share_sessions(
  id TEXT PRIMARY KEY, share TEXT NOT NULL REFERENCES shares ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_by_share ON share_sessions(share);

@@ -24,7 +24,7 @@ export type History = {
     created: number;
 };
 type Status = { id: string; state: string; missing: number[]; target: string };
-type Handle = { createWritable: () => Promise<FileSystemWritableFileStream> };
+type Handle = { name: string; createWritable: () => Promise<FileSystemWritableFileStream> };
 export type Task = {
     key: number;
     path: string;
@@ -35,6 +35,7 @@ export type Task = {
     save?: Handle;
     source?: string;
     archive?: string[];
+    localName?: string;
     state: string;
     progress: number;
     uploaded?: number;
@@ -48,6 +49,9 @@ export type Task = {
     policy: string;
     ttl: number;
 };
+export function downloadSource(t: Task, volume: string) {
+    return t.archive && t.archive.length > 1 ? `${volume} · ${t.archive.length} items` : join(volume, t.path);
+}
 export function canPause(t: Task) {
     return !['Completed', 'Paused', 'Failed'].includes(t.state);
 }
@@ -94,7 +98,7 @@ export class Engine {
     update = () => {};
     changed = () => {};
     completed = (_task: Task) => {};
-    uploadFailed = (_name: string, _reason: string) => {};
+    uploadFailed = (_name: string, _reason: string, _key: number) => {};
     private sequence = 0;
     private running = 0;
     private tick = 0;
@@ -156,8 +160,8 @@ export class Engine {
         });
         this.pump();
     }
-    async save(volume: string, items: Item[], archiveName = 'Archive.zip') {
-        const archive = items.length > 1 || items[0].Dir;
+    async save(volume: string, items: Item[], archiveName = 'Archive.zip', format: 'auto' | 'zip' = 'auto') {
+        const archive = format === 'zip' || items.length > 1 || items[0].Dir;
         const name = archive ? archiveName : items[0].Name;
         const source = archive ? '/archive' : '/files/' + items[0].ID;
         const picker = (
@@ -182,7 +186,8 @@ export class Engine {
             save,
             source,
             archive: archive ? items.map((x) => x.Path) : undefined,
-            path: name,
+            path: items[0].Path,
+            localName: save.name || name,
             size: archive ? 0 : items[0].Size,
             state: 'Queued',
             progress: 0,
@@ -191,6 +196,7 @@ export class Engine {
             ttl: 0,
         });
         this.pump();
+        return true;
     }
     pause(tasks: Task[]) {
         for (const t of tasks) {
@@ -219,7 +225,7 @@ export class Engine {
         this.pump();
     }
     dismiss(t: Task) {
-        if (t.state !== 'Completed') return;
+        if (t.state !== 'Completed' && !t.needsSource) return;
         this.tasks = this.tasks.filter((x) => x !== t);
         this.notify(true);
     }
@@ -339,6 +345,7 @@ export class Engine {
                 }, signal);
                 await t.output.close();
                 t.output = undefined;
+                if (t.archive) t.size = t.progress;
             } else {
                 t.state = 'Hashing';
                 t.progress = 0;
@@ -427,9 +434,9 @@ export class Engine {
                 ) {
                     t.needsSource = true;
                     t.error =
-                        'Could not match this file to the saved upload. Choose the original file or refresh the history.';
+                        'Could not match this file to the saved upload. Your verified chunks are safe. Choose the original file.';
                 }
-                if (t.file) this.uploadFailed(t.file.name, t.error);
+                if (t.file && !t.needsSource) this.uploadFailed(t.file.name, t.error, t.key);
             }
         }
     }

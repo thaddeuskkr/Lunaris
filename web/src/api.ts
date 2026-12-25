@@ -1,5 +1,7 @@
 export type Volume = { ID: string; Name: string; Rights: number; Quota: number; Personal: boolean };
 export type Theme = 'light' | 'system' | 'dark';
+export type ColourRole = 'Base' | 'Accent' | 'Sidebar' | 'Surface' | 'Selection' | 'Folder';
+export type ColourKey = ColourRole | `Dark${ColourRole}`;
 export type TransferPreferences = { parallel: number; chunks: number; policy: string; ttl: number };
 export type Profile = {
     setup: boolean;
@@ -24,9 +26,7 @@ export type Profile = {
     volumes?: Volume[];
     storageLimit: number;
     archiveName?: string;
-    appearance: {
-        Base: string;
-        Accent: string;
+    appearance: Record<ColourKey, string> & {
         Font: string;
         HeadingFont: string;
         Background: string;
@@ -41,6 +41,7 @@ export type Profile = {
         Favicon: string;
         ProviderIcon: string;
         Wallpaper: string;
+        WallpaperHidden: boolean;
     };
 };
 export type Item = {

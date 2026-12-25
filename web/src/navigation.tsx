@@ -13,7 +13,7 @@ export const sections = {
 export const personalSections = {
     account: { label: 'My account', icon: Contact },
     sharing: { label: 'Sharing', icon: Share2 },
-    transfers: { label: 'Transfers', icon: ArrowDownUp },
+    transfers: { label: 'Transfer settings', icon: ArrowDownUp },
     shortcuts: { label: 'Keyboard shortcuts', icon: Keyboard },
 };
 export type Section = keyof typeof sections;
@@ -45,18 +45,29 @@ export function confirmDiscard() {
     return !hasUnsavedChanges() || window.confirm('Discard unsaved changes?');
 }
 
-function warnBeforeUnload(e: BeforeUnloadEvent) {
-    e.preventDefault();
-    e.returnValue = true;
-}
-
+let loggedOut = false;
 export function leaveAfterLogout() {
     // Sign out already confirmed the discard and invalidated the current session.
-    window.removeEventListener('beforeunload', warnBeforeUnload);
+    loggedOut = true;
     location.assign('/?logout');
 }
 
+// Separate listeners let a transfer and an unsaved form finish independently.
+export function useLeaveWarning(enabled: boolean) {
+    useEffect(() => {
+        if (!enabled) return;
+        function warn(e: BeforeUnloadEvent) {
+            if (loggedOut) return;
+            e.preventDefault();
+            e.returnValue = true;
+        }
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [enabled]);
+}
+
 export function useUnsavedChanges(dirty: boolean) {
+    useLeaveWarning(dirty);
     useEffect(() => {
         if (!dirty) return;
         function traverse(e: NavigateEvent) {
@@ -68,12 +79,8 @@ export function useUnsavedChanges(dirty: boolean) {
             )
                 e.preventDefault();
         }
-        window.addEventListener('beforeunload', warnBeforeUnload);
         window.navigation?.addEventListener('navigate', traverse);
-        return () => {
-            window.removeEventListener('beforeunload', warnBeforeUnload);
-            window.navigation?.removeEventListener('navigate', traverse);
-        };
+        return () => window.navigation?.removeEventListener('navigate', traverse);
     }, [dirty]);
     return { 'data-unsaved': dirty };
 }

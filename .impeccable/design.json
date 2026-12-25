@@ -1,0 +1,481 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-25T08:04:01.380Z",
+  "title": "Design System: Lunaris",
+  "extensions": {
+    "colorMeta": {
+      "accent": {
+        "role": "primary",
+        "displayName": "Indigo",
+        "canonical": "#4752d6",
+        "tonalRamp": [
+          "oklch(15% 0.0459 273.3)",
+          "oklch(26% 0.0884 273.3)",
+          "oklch(38% 0.1360 273.3)",
+          "oklch(49% 0.1700 273.3)",
+          "oklch(61% 0.1700 273.3)",
+          "oklch(72% 0.1275 273.3)",
+          "oklch(84% 0.0748 273.3)",
+          "oklch(95% 0.0272 273.3)"
+        ]
+      },
+      "link": {
+        "role": "primary",
+        "displayName": "Deep indigo",
+        "canonical": "#3e48bc",
+        "tonalRamp": [
+          "oklch(15% 0.0459 273.4)",
+          "oklch(26% 0.0884 273.4)",
+          "oklch(38% 0.1360 273.4)",
+          "oklch(49% 0.1700 273.4)",
+          "oklch(61% 0.1700 273.4)",
+          "oklch(72% 0.1275 273.4)",
+          "oklch(84% 0.0748 273.4)",
+          "oklch(95% 0.0272 273.4)"
+        ]
+      },
+      "focus": {
+        "role": "primary",
+        "displayName": "Selection wash",
+        "canonical": "#ebecfa",
+        "tonalRamp": [
+          "oklch(15% 0.0051 282.8)",
+          "oklch(26% 0.0098 282.8)",
+          "oklch(38% 0.0150 282.8)",
+          "oklch(49% 0.0188 282.8)",
+          "oklch(61% 0.0188 282.8)",
+          "oklch(72% 0.0141 282.8)",
+          "oklch(84% 0.0083 282.8)",
+          "oklch(95% 0.0030 282.8)"
+        ]
+      },
+      "danger": {
+        "role": "error",
+        "displayName": "Destructive red",
+        "canonical": "#bd334c",
+        "tonalRamp": [
+          "oklch(15% 0.0459 15.2)",
+          "oklch(26% 0.0884 15.2)",
+          "oklch(38% 0.1360 15.2)",
+          "oklch(49% 0.1700 15.2)",
+          "oklch(61% 0.1700 15.2)",
+          "oklch(72% 0.1275 15.2)",
+          "oklch(84% 0.0748 15.2)",
+          "oklch(95% 0.0272 15.2)"
+        ]
+      },
+      "base": {
+        "role": "neutral",
+        "displayName": "Workspace base",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 0.0)",
+          "oklch(26% 0.0000 0.0)",
+          "oklch(38% 0.0000 0.0)",
+          "oklch(49% 0.0000 0.0)",
+          "oklch(61% 0.0000 0.0)",
+          "oklch(72% 0.0000 0.0)",
+          "oklch(84% 0.0000 0.0)",
+          "oklch(95% 0.0000 0.0)"
+        ]
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "Navigation rail",
+        "canonical": "#f5f5fd",
+        "tonalRamp": [
+          "oklch(15% 0.0029 286.2)",
+          "oklch(26% 0.0055 286.2)",
+          "oklch(38% 0.0085 286.2)",
+          "oklch(49% 0.0106 286.2)",
+          "oklch(61% 0.0106 286.2)",
+          "oklch(72% 0.0080 286.2)",
+          "oklch(84% 0.0047 286.2)",
+          "oklch(95% 0.0017 286.2)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.0000 0.0)",
+          "oklch(26% 0.0000 0.0)",
+          "oklch(38% 0.0000 0.0)",
+          "oklch(49% 0.0000 0.0)",
+          "oklch(61% 0.0000 0.0)",
+          "oklch(72% 0.0000 0.0)",
+          "oklch(84% 0.0000 0.0)",
+          "oklch(95% 0.0000 0.0)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Field surface",
+        "canonical": "#f7f8fb",
+        "tonalRamp": [
+          "oklch(15% 0.0011 271.4)",
+          "oklch(26% 0.0021 271.4)",
+          "oklch(38% 0.0033 271.4)",
+          "oklch(49% 0.0041 271.4)",
+          "oklch(61% 0.0041 271.4)",
+          "oklch(72% 0.0031 271.4)",
+          "oklch(84% 0.0018 271.4)",
+          "oklch(95% 0.0007 271.4)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#1a2033",
+        "tonalRamp": [
+          "oklch(15% 0.0101 270.1)",
+          "oklch(26% 0.0194 270.1)",
+          "oklch(38% 0.0299 270.1)",
+          "oklch(49% 0.0374 270.1)",
+          "oklch(61% 0.0374 270.1)",
+          "oklch(72% 0.0280 270.1)",
+          "oklch(84% 0.0164 270.1)",
+          "oklch(95% 0.0060 270.1)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted ink",
+        "canonical": "#566078",
+        "tonalRamp": [
+          "oklch(15% 0.0110 267.2)",
+          "oklch(26% 0.0211 267.2)",
+          "oklch(38% 0.0325 267.2)",
+          "oklch(49% 0.0406 267.2)",
+          "oklch(61% 0.0406 267.2)",
+          "oklch(72% 0.0304 267.2)",
+          "oklch(84% 0.0179 267.2)",
+          "oklch(95% 0.0065 267.2)"
+        ]
+      },
+      "edge": {
+        "role": "neutral",
+        "displayName": "Divider",
+        "canonical": "#dde1eb",
+        "tonalRamp": [
+          "oklch(15% 0.0039 268.5)",
+          "oklch(26% 0.0074 268.5)",
+          "oklch(38% 0.0114 268.5)",
+          "oklch(49% 0.0143 268.5)",
+          "oklch(61% 0.0143 268.5)",
+          "oklch(72% 0.0107 268.5)",
+          "oklch(84% 0.0063 268.5)",
+          "oklch(95% 0.0023 268.5)"
+        ]
+      },
+      "stroke": {
+        "role": "neutral",
+        "displayName": "Control border",
+        "canonical": "#cdd3e1",
+        "tonalRamp": [
+          "oklch(15% 0.0055 267.3)",
+          "oklch(26% 0.0106 267.3)",
+          "oklch(38% 0.0163 267.3)",
+          "oklch(49% 0.0204 267.3)",
+          "oklch(61% 0.0204 267.3)",
+          "oklch(72% 0.0153 267.3)",
+          "oklch(84% 0.0090 267.3)",
+          "oklch(95% 0.0033 267.3)"
+        ]
+      },
+      "tint": {
+        "role": "neutral",
+        "displayName": "Button tint",
+        "canonical": "#edf0f7",
+        "tonalRamp": [
+          "oklch(15% 0.0027 267.4)",
+          "oklch(26% 0.0052 267.4)",
+          "oklch(38% 0.0079 267.4)",
+          "oklch(49% 0.0099 267.4)",
+          "oklch(61% 0.0099 267.4)",
+          "oklch(72% 0.0074 267.4)",
+          "oklch(84% 0.0044 267.4)",
+          "oklch(95% 0.0016 267.4)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Hover wash",
+        "canonical": "#e8ecf6",
+        "tonalRamp": [
+          "oklch(15% 0.0038 268.5)",
+          "oklch(26% 0.0073 268.5)",
+          "oklch(38% 0.0113 268.5)",
+          "oklch(49% 0.0141 268.5)",
+          "oklch(61% 0.0141 268.5)",
+          "oklch(72% 0.0106 268.5)",
+          "oklch(84% 0.0062 268.5)",
+          "oklch(95% 0.0023 268.5)"
+        ]
+      },
+      "folder-tab": {
+        "role": "secondary",
+        "displayName": "Folder tab",
+        "canonical": "#454cc6",
+        "tonalRamp": [
+          "oklch(15% 0.0459 274.6)",
+          "oklch(26% 0.0884 274.6)",
+          "oklch(38% 0.1360 274.6)",
+          "oklch(49% 0.1700 274.6)",
+          "oklch(61% 0.1700 274.6)",
+          "oklch(72% 0.1275 274.6)",
+          "oklch(84% 0.0748 274.6)",
+          "oklch(95% 0.0272 274.6)"
+        ]
+      },
+      "folder-sheet": {
+        "role": "secondary",
+        "displayName": "Folder insert",
+        "canonical": "#cedaff",
+        "tonalRamp": [
+          "oklch(15% 0.0142 271.1)",
+          "oklch(26% 0.0274 271.1)",
+          "oklch(38% 0.0421 271.1)",
+          "oklch(49% 0.0526 271.1)",
+          "oklch(61% 0.0526 271.1)",
+          "oklch(72% 0.0395 271.1)",
+          "oklch(84% 0.0232 271.1)",
+          "oklch(95% 0.0084 271.1)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "login": {
+        "displayName": "Login",
+        "purpose": "Wide sign-in heading"
+      },
+      "heading": {
+        "displayName": "Heading",
+        "purpose": "Page titles and directory names"
+      },
+      "section": {
+        "displayName": "Section",
+        "purpose": "Section titles"
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Explanatory text"
+      },
+      "field": {
+        "displayName": "Field",
+        "purpose": "Text entry and select values"
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Field labels and selection counts"
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Help text, paths and footer information"
+      },
+      "filename": {
+        "displayName": "Filename",
+        "purpose": "Names in listings, guest links and transfers"
+      },
+      "metadata": {
+        "displayName": "Metadata",
+        "purpose": "Dates, sizes and file types"
+      },
+      "action": {
+        "displayName": "Action",
+        "purpose": "Standard and compact button labels"
+      },
+      "column": {
+        "displayName": "Column",
+        "purpose": "Sortable column headings"
+      }
+    },
+    "shadows": [
+      {
+        "name": "segment",
+        "value": "0 1px 4px var(--shadow)",
+        "purpose": "Current view or theme"
+      },
+      {
+        "name": "file-menu",
+        "value": "0 6px 22px #090a1926",
+        "purpose": "File actions"
+      },
+      {
+        "name": "confirmation",
+        "value": "0 16px 60px #0003",
+        "purpose": "Confirmation dialog"
+      },
+      {
+        "name": "field-focus",
+        "value": "0 0 0 3px var(--focus)",
+        "purpose": "Focused field"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(0.22, 0.8, 0.22, 1)",
+        "purpose": "Drawer and control transitions"
+      },
+      {
+        "name": "open-time",
+        "value": "260ms",
+        "purpose": "Open drawer"
+      },
+      {
+        "name": "close-time",
+        "value": "200ms",
+        "purpose": "Close drawer"
+      },
+      {
+        "name": "feedback",
+        "value": "150ms",
+        "purpose": "Menu and field feedback"
+      },
+      {
+        "name": "folder",
+        "value": "220ms",
+        "purpose": "Tip the front of the folder"
+      },
+      {
+        "name": "segment",
+        "value": "240ms",
+        "purpose": "Move the view indicator"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "tools-wrap-max",
+        "value": "1080px"
+      },
+      {
+        "name": "split-login-min",
+        "value": "840px"
+      },
+      {
+        "name": "drawer-max",
+        "value": "800px"
+      },
+      {
+        "name": "compact-names-max",
+        "value": "600px"
+      },
+      {
+        "name": "compact-admin-tabs-max",
+        "value": "500px"
+      },
+      {
+        "name": "name-only-max",
+        "value": "380px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Upload",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Start the primary file action.",
+      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12M7 8l5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Upload</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--accent,#4752d6);box-shadow:inset 0 0 0 1px #0000000a;color:white}.ds-btn:enabled:hover{background:color-mix(in srgb,var(--accent,#4752d6) 90%,black)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "New",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Offer creation beside Upload.",
+      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>New</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--paper,#fff);border:1px solid var(--stroke,#cdd3e1);color:var(--ink,#1a2033)}.ds-btn:enabled:hover{background:var(--tint,#edf0f7)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Cancel",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Offer an unobtrusive exit.",
+      "html": "<button type=\"button\" class=\"ds-btn\">Cancel</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:transparent;color:var(--ink,#1a2033)}.ds-btn:enabled:hover{background:var(--hover,#e8ecf6)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Delete",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Confirm permanent deletion.",
+      "html": "<button type=\"button\" class=\"ds-btn\">Delete</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:#bd334c;box-shadow:inset 0 0 0 1px #0000000a;color:white}.ds-btn:enabled:hover{background:color-mix(in srgb,#bd334c 90%,black)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+    },
+    {
+      "name": "Text field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Edit a value with an accent focus ring.",
+      "html": "<input class=\"ds-field\" aria-label=\"Name\" value=\"Design\">",
+      "css": ".ds-field{box-sizing:border-box;width:100%;min-height:var(--control-height,2.875rem);padding:.625rem .75rem;border-radius:.55rem;background:var(--surface,#f7f8fb);color:var(--ink,#1a2033);caret-color:var(--link,#3e48bc);border:1px solid var(--edge,#dde1eb);font:430 1rem/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;transition:border-color .15s,box-shadow .15s}.ds-field:hover{cursor:text}.ds-field:focus,.ds-field:focus-visible,.ds-field:active{outline:none;border-color:var(--accent,#4752d6);box-shadow:0 0 0 3px var(--focus,#ebecfa)}@media(prefers-reduced-motion:reduce){.ds-field{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-field{min-height:max(44px,var(--control-height,2.875rem));font-size:max(1rem,16px)}}"
+    },
+    {
+      "name": "Current location",
+      "kind": "nav",
+      "refersTo": "location-current",
+      "description": "Mark the active drive in the rail.",
+      "html": "<button class=\"ds-nav\" type=\"button\" aria-current=\"page\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12l3-8h12l3 8M4 12h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2M6 16h.01M10 16h.01\"/></svg>Shared storage</button>",
+      "css": ".ds-nav{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--focus,#ebecfa);color:var(--link,#3e48bc);gap:.75rem;width:100%;padding:0 .75rem;justify-content:start;height:2.75rem;font-weight:520;letter-spacing:normal}.ds-nav:hover{cursor:pointer}.ds-nav:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-nav:enabled:active{transform:scale(.975)}.ds-nav:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-nav,.ds-folder::after{transition:none}}"
+    },
+    {
+      "name": "Folder row",
+      "kind": "custom",
+      "refersTo": "file-row",
+      "description": "Show a folder and its filename in list view.",
+      "html": "<button class=\"ds-name ds-row\" type=\"button\"><span class=\"ds-folder\" aria-hidden=\"true\"><i></i></span><span>Design</span></button>",
+      "css": ".ds-name{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));height:var(--row-height,3.65rem);padding:0 .75rem;border-bottom:1px solid color-mix(in srgb,var(--edge,#dde1eb) 72%,transparent);border-radius:0;justify-content:start;gap:.75rem;background:var(--paper,#fff);color:var(--ink,#1a2033);width:100%;font:var(--font-weight-medium,520) var(--filename-size,1rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:normal}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-folder {\n    position: relative;\n    flex: none;\n    width: 2rem;\n    height: 1.4rem;\n    margin-top: 4px;\n    border-radius: 3px;\n    background: light-dark(#454cc6, #6169eb);\n}\n.ds-folder::before,\n.ds-folder::after {\n    content: '';\n    position: absolute;\n    border-radius: inherit;\n}\n.ds-folder::before {\n    inset: -20% 0 30%;\n    background: inherit;\n    clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%);\n}\n.ds-folder i {\n    position: absolute;\n    inset: 7% 6% 4%;\n    border-radius: 2px;\n    background: #cedaff;\n}\n.ds-folder::after {\n    inset: 11% 0 0;\n    transform-origin: bottom;\n    background: linear-gradient(165deg, #90aaff 0%, #667df8 74%, #5066df);\n    clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%);\n    transition: transform 0.22s var(--ease,cubic-bezier(.22,.8,.22,1));\n}\n@media (hover: hover) {\n    .ds-name:hover .ds-folder::after {\n        transform: perspective(54px) rotateX(-16deg);\n    }\n}\n.ds-name:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-name:enabled:active{transform:scale(.975)}.ds-name:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-name,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-name{min-height:60px}}@media(max-width:600px){.ds-name{font-size:var(--label-size,.9375rem)}}"
+    },
+    {
+      "name": "Folder tile",
+      "kind": "card",
+      "refersTo": "file-tile",
+      "description": "Show a folder and its filename in grid view.",
+      "html": "<button class=\"ds-name ds-tile\" type=\"button\"><span class=\"ds-folder\" aria-hidden=\"true\"><i></i></span><span>Design</span></button>",
+      "css": ".ds-name{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));height:var(--tile-height,11rem);padding:1rem .625rem;border:1px solid var(--edge,#dde1eb);border-radius:.75rem;flex-direction:column;gap:.5rem;background:var(--paper,#fff);color:var(--ink,#1a2033);width:100%;font:var(--font-weight-medium,520) var(--filename-size,1rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:normal}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-folder {\n    position: relative;\n    flex: none;\n    width: 2rem;\n    height: 1.4rem;\n    margin-top: 4px;\n    border-radius: 3px;\n    background: light-dark(#454cc6, #6169eb);\n}\n.ds-folder::before,\n.ds-folder::after {\n    content: '';\n    position: absolute;\n    border-radius: inherit;\n}\n.ds-folder::before {\n    inset: -20% 0 30%;\n    background: inherit;\n    clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%);\n}\n.ds-folder i {\n    position: absolute;\n    inset: 7% 6% 4%;\n    border-radius: 2px;\n    background: #cedaff;\n}\n.ds-folder::after {\n    inset: 11% 0 0;\n    transform-origin: bottom;\n    background: linear-gradient(165deg, #90aaff 0%, #667df8 74%, #5066df);\n    clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%);\n    transition: transform 0.22s var(--ease,cubic-bezier(.22,.8,.22,1));\n}\n@media (hover: hover) {\n    .ds-name:hover .ds-folder::after {\n        transform: perspective(54px) rotateX(-16deg);\n    }\n}\n.ds-tile .ds-folder {\n    width: 4.5rem;\n    height: 3.25rem;\n    border-radius: 0.5rem;\n    margin-top: 0.5rem;\n}\n.ds-tile .ds-folder::before {\n    inset-block-start: -0.5rem;\n}\n.ds-tile .ds-folder::after {\n    inset-block-start: 0.5rem;\n}\n.ds-name:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-name:enabled:active{transform:scale(.975)}.ds-name:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-name,.ds-folder::after{transition:none}}@media(max-width:600px){.ds-name{font-size:var(--label-size,.9375rem)}}"
+    },
+    {
+      "name": "Selection actions",
+      "kind": "custom",
+      "refersTo": "selection",
+      "description": "Group the selected count with permitted actions.",
+      "html": "<div class=\"ds-bar\" role=\"group\" aria-label=\"Selection actions\"><button type=\"button\" class=\"ds-action\" aria-label=\"Clear selection\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 6l12 12M6 18L18 6\"/></svg></button><b>2 selected</b><button type=\"button\" class=\"ds-action\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Download</button></div>",
+      "css": ".ds-bar{display:flex;align-items:center;gap:.25rem;padding:.4rem;border-radius:.8rem;background:var(--focus,#ebecfa);color:var(--link,#3e48bc);font:400 .9375rem/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif}.ds-bar b{font-weight:var(--font-weight-label,560);margin-right:auto}.ds-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.45rem;padding:0 .8rem;height:var(--control-height,2.875rem);border:none;border-radius:.5rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:transparent;color:inherit;min-width:var(--control-height,2.875rem)}.ds-action:first-child{padding:0}.ds-action svg{width:1.25rem;height:1.25rem}.ds-action:hover{background:var(--pane,#fff)}.ds-action:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-action:enabled:active{transform:scale(.975)}.ds-action:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-action,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-action{min-height:44px;min-width:max(44px,var(--control-height,2.875rem));padding-inline:.65rem}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Photographic Contact Sheet",
+    "overview": "Lunaris gives the current directory most of the window. A cool navigation rail frames a continuous sheet of files. Names line up in the list and sit directly under the artwork in the grid. The spacing stays regular so a change in selection is easy to spot.\n\nThe default mark cuts a white crescent into a blue folder. Its folded edge reappears at a much larger scale in the sign-in landscape. Inside the workspace the simpler tabbed folders leave room for the files themselves.",
+    "keyCharacteristics": [
+      "Edge-to-edge paper and a narrow blue-grey rail",
+      "Clear filenames, fine dividers and aligned numbers",
+      "Layered folder artwork and restrained indigo actions",
+      "Contextual tools within reach of the selection"
+    ],
+    "rules": [
+      {
+        "name": "The Selection Rule",
+        "body": "Pair the tinted row with a checked box and a visible count. Keyboard focus has its own outline.",
+        "section": "colors"
+      },
+      {
+        "name": "The Filename Rule",
+        "body": "When space runs out, truncate the stem first and keep room for the extension. Search results place the parent path on a second line.",
+        "section": "typography"
+      }
+    ],
+    "dos": [
+      "Do align metadata with its column heading and keep filenames easy to scan.",
+      "Do use the configured type, accent and imagery across sign-in and the workspace.",
+      "Do preserve keyboard focus and keep phone actions reachable when selection changes."
+    ],
+    "donts": [
+      "Don't use a tinted background as the only sign of selection.",
+      "Don't give every file row a floating panel or a shadow.",
+      "Don't hide the file extension to make room for secondary metadata."
+    ]
+  }
+}

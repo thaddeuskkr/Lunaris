@@ -76,7 +76,8 @@ func (s *Server) adminRoutes() {
 		defer s.rootsMu.RUnlock()
 		volumes := s.rows("SELECT id,name,root,location,quota,enabled FROM volumes WHERE id NOT IN (SELECT vid FROM homes) ORDER BY name")
 		for _, v := range volumes {
-			v["available"] = s.roots[v["root"].(string)] != nil
+			root := s.roots[v["root"].(string)]
+			v["available"] = root != nil && root.Name() == v["location"]
 			v["root"] = v["location"]
 			delete(v, "location")
 		}
@@ -84,15 +85,16 @@ func (s *Server) adminRoutes() {
 		if r.URL.Query().Get("pictures") == "1" {
 			origins = s.pictureOrigins(u)
 		}
+		defaultLimit := s.settings.Load().DefaultStorageLimit
 		users := s.rows(`SELECT u.id,u.name,coalesce(p.username,'') username,p.picture,u.admin,u.disabled,u.subject IS NOT NULL oidc,l.bytes storageLimit,`+effectiveLimit+` effectiveLimit
- FROM users u LEFT JOIN user_limits l ON l.uid=u.id LEFT JOIN oidc_profiles p ON p.uid=u.id ORDER BY u.name,u.id`, s.settings.Load().DefaultStorageLimit)
+ FROM users u LEFT JOIN user_limits l ON l.uid=u.id LEFT JOIN oidc_profiles p ON p.uid=u.id ORDER BY u.name,u.id`, defaultLimit)
 		for _, row := range users {
 			picture, _ := row["picture"].(string)
 			if len(origins) == 0 || !slices.Contains(origins, pictureOrigin(picture)) {
 				delete(row, "picture")
 			}
 		}
-		respond(w, object{"users": users,
+		respond(w, object{"users": users, "defaultStorageLimit": defaultLimit,
 			"groups": s.rows("SELECT g.*,l.bytes storageLimit FROM groups g LEFT JOIN group_limits l ON l.gid=g.id ORDER BY name"), "members": s.rows("SELECT * FROM members"),
 			"volumes": volumes, "grants": s.rows("SELECT * FROM grants")})
 	})
@@ -102,13 +104,18 @@ func (s *Server) adminRoutes() {
 			ID, Name, Root, Password, Principal string
 			Admin, Disabled, Remove, Confirm    bool
 			Groups                              []string
+			AddMembers, RemoveMembers           []string
 			Quota                               int64
 			Rights                              int
+			ExpectedRights                      *int
 			StorageLimit                        json.RawMessage
 		}
 		decode(r, &in)
 		in.Name = strings.TrimSpace(in.Name)
 		kind := r.PathValue("kind")
+		if len(in.AddMembers)+len(in.RemoveMembers) > 0 {
+			require(kind == "group" && !in.Remove, 400, "Only local groups can change membership")
+		}
 		if kind == "volume" {
 			require(in.Remove || in.Name != "" && len(in.Name) <= 255, 400, "Enter a volume name")
 			id := s.changeVolume(volumeChange{in.ID, in.Name, in.Root, in.Quota, in.Disabled, in.Remove, in.Confirm})
@@ -176,6 +183,9 @@ func (s *Server) adminRoutes() {
 				} else {
 					run(t, "UPDATE groups SET name=? WHERE id=? AND source=''", in.Name, in.ID)
 				}
+				if len(in.AddMembers)+len(in.RemoveMembers) > 0 {
+					editMembers(t, in.ID, in.AddMembers, in.RemoveMembers)
+				}
 				if !in.Remove && in.StorageLimit != nil {
 					run(t, "DELETE FROM group_limits WHERE gid=?", in.ID)
 					if limit != nil {
@@ -187,11 +197,47 @@ func (s *Server) adminRoutes() {
 				check(t.QueryRow("SELECT EXISTS(SELECT 1 FROM homes WHERE vid=?)", in.ID).Scan(&personal))
 				require(!personal, 403, "Personal storage cannot be shared")
 				require(in.Rights >= 0 && in.Rights <= All, 400, "Invalid rights")
+				var exists bool
+				check(t.QueryRow(`SELECT EXISTS(SELECT 1 FROM volumes WHERE id=?) AND
+ (EXISTS(SELECT 1 FROM users WHERE id=?) OR EXISTS(SELECT 1 FROM groups WHERE id=?))`, in.ID, in.Principal, in.Principal).Scan(&exists))
+				require(exists, 404, "Volume, user or group no longer exists")
+				if in.ExpectedRights != nil {
+					var current int
+					check(t.QueryRow("SELECT coalesce((SELECT rights FROM grants WHERE vid=? AND principal=?),0)", in.ID, in.Principal).Scan(&current))
+					// Retrying a committed request after a lost response is safe.
+					require(current == *in.ExpectedRights || current == in.Rights, 409, "Permissions changed. Review the latest access before saving again.")
+				}
 				run(t, "INSERT OR REPLACE INTO grants VALUES(?,?,?)", in.ID, in.Principal, in.Rights)
 			default:
 				fail(404, "Unknown action")
 			}
 		})
-		respond(w, object{"id": in.ID})
+		if kind == "grant" {
+			respond(w, object{"id": in.ID, "principal": in.Principal, "rights": in.Rights})
+		} else {
+			respond(w, object{"id": in.ID})
+		}
 	})
+}
+
+// Apply only reviewed changes. Memberships added elsewhere between opening and
+// saving the group must survive, and provider-owned groups cannot be edited.
+func editMembers(t *sql.Tx, gid string, add, remove []string) {
+	var source string
+	check(t.QueryRow("SELECT source FROM groups WHERE id=?", gid).Scan(&source))
+	require(source == "", 403, "OpenID Connect controls this group’s membership")
+	seen := make(map[string]bool)
+	for _, uid := range add {
+		require(!seen[uid], 400, "Duplicate membership change")
+		seen[uid] = true
+		var exists bool
+		check(t.QueryRow("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", uid).Scan(&exists))
+		require(exists, 409, "An account no longer exists. Reopen the group and review its members.")
+		run(t, "INSERT OR IGNORE INTO members(uid,gid) VALUES(?,?)", uid, gid)
+	}
+	for _, uid := range remove {
+		require(!seen[uid], 400, "Duplicate membership change")
+		seen[uid] = true
+		run(t, "DELETE FROM members WHERE uid=? AND gid=?", uid, gid)
+	}
 }

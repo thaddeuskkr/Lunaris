@@ -32,7 +32,7 @@ Administrators set up local accounts, OpenID Connect or both. They manage shared
 
 - **Access.** Under **Locations**, the sidebar lists accessible shared drives first, followed by **Private files**. Only the owner can browse **Private files** through Lunaris. Administrators have full access to enabled shared volumes. Other users receive the combined **List**, **Read**, **Write**, **Delete** and **Share** permissions granted to them and their groups. The API enforces these rules.
 - **Transfers.** Keep the tab open for active transfers. After closing it, users can resume a recorded upload by reselecting the original file in **Transfers**. The client checks the source again and skips verified chunks. Managed download resume depends on browser support and the running tab. ZIP downloads restart from the beginning.
-- **File safety.** Deletion is permanent. **Cancel upload** discards pending work. **Undo upload** can remove an unchanged upload within 24 hours. It cannot restore overwritten contents. Detaching a volume leaves its files on disk.
+- **File safety.** Deletion is permanent. **Cancel upload** discards pending work. **Delete uploaded file** can remove an unchanged upload within 24 hours. It cannot restore overwritten contents. Detaching a volume leaves its files on disk.
 - **Future gallery.** Public portfolios and image galleries are planned. Public links grant selected guest actions on an individual file or folder. Browsing the full workspace requires sign-in. How photographers select, publish and withdraw images remains open. Keep private storage, shared access and public publication distinct.
 
 ## Brand Commitments

@@ -3,11 +3,9 @@ package server
 import (
 	"context"
 	"database/sql"
-
 	"net"
 	"net/http"
 	"regexp"
-
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -164,7 +162,63 @@ func (s *Server) authRoutes() {
 		s.provider.ServeHTTP(w, r)
 	}
 	s.mux.HandleFunc("GET /api/v1/oidc", serve)
-	s.mux.HandleFunc("GET /api/v1/oidc/callback", serve)
+	s.oidcTestRoutes(serve)
+}
+
+type identityProvider struct {
+	oidc     *oidc.Provider
+	config   oauth2.Config
+	verifier *oidc.IDTokenVerifier
+}
+
+func (s *Server) discover(o Identity) identityProvider {
+	discovery, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	p, err := oidc.NewProvider(discovery, o.Issuer)
+	require(err == nil, 400, "OIDC discovery failed. Check the issuer URL and its TLS certificate.")
+	cfg := oauth2.Config{ClientID: o.Client, ClientSecret: o.Secret, Endpoint: p.Endpoint(), RedirectURL: s.Config.URL + "/api/v1/oidc/callback", Scopes: o.Scopes}
+	verify := p.Verifier(&oidc.Config{ClientID: o.Client})
+	return identityProvider{p, cfg, verify}
+}
+
+// Both login and the administrator's dry run check the same signed claims,
+// nonce, PKCE exchange and subject before evaluating group membership.
+func (p identityProvider) identify(ctx context.Context, o Identity, code, verifier, nonce string) (string, object, []string) {
+	tok, err := p.config.Exchange(ctx, code, oauth2.VerifierOption(verifier))
+	require(err == nil, 403, "Identity exchange failed")
+	raw, _ := tok.Extra("id_token").(string)
+	id, err := p.verifier.Verify(ctx, raw)
+	require(err == nil && id.Nonce == nonce && id.Subject != "", 403, "Invalid identity token")
+	var claims object
+	check(id.Claims(&claims))
+	// Keep signed claims authoritative. UserInfo may supply profile
+	// fields even when the ID token already carries the group claim.
+	_, hasGroups := claims[o.Claim]
+	if !hasGroups || claimText(claims, "name") == "" || claimText(claims, "picture") == "" || claimText(claims, "email") == "" || claimText(claims, "preferred_username") == "" {
+		info, e := p.oidc.UserInfo(ctx, oauth2.StaticTokenSource(tok))
+		if e == nil && info.Subject == id.Subject {
+			var extra object
+			if info.Claims(&extra) == nil {
+				if !hasGroups {
+					claims[o.Claim] = extra[o.Claim]
+				}
+				for _, k := range []string{"preferred_name", "name", "given_name", "family_name", "nickname", "preferred_username", "email", "picture"} {
+					if k != o.Claim && claimText(claims, k) == "" {
+						claims[k] = extra[k]
+					}
+				}
+			}
+		}
+	}
+	groups := []string{}
+	if gs, ok := claims[o.Claim].([]any); ok {
+		for _, v := range gs {
+			if g, ok := v.(string); ok && g != "" {
+				groups = append(groups, g)
+			}
+		}
+	}
+	return id.Subject, claims, groups
 }
 
 func (s *Server) oidcHandler(o Identity) http.Handler {
@@ -172,12 +226,7 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 		return nil
 	}
 	mux := http.NewServeMux()
-	discovery, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	p, err := oidc.NewProvider(discovery, o.Issuer)
-	require(err == nil, 400, "OIDC discovery failed. Check the issuer URL and its TLS certificate.")
-	cfg := oauth2.Config{ClientID: o.Client, ClientSecret: o.Secret, Endpoint: p.Endpoint(), RedirectURL: s.Config.URL + "/api/v1/oidc/callback", Scopes: o.Scopes}
-	verify := p.Verifier(&oidc.Config{ClientID: o.Client})
+	provider := s.discover(o)
 	mux.HandleFunc("GET /api/v1/oidc", func(w http.ResponseWriter, r *http.Request) {
 		state, nonce, verifier := token(), token(), oauth2.GenerateVerifier()
 		run(s.db, "INSERT INTO flows VALUES(?,?,?,?)", digest(state), nonce, verifier, now()+600)
@@ -187,7 +236,7 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 			dest = "/"
 		}
 		s.cookie(w, "flow_destination", dest, 600)
-		http.Redirect(w, r, cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), 302)
+		http.Redirect(w, r, provider.config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), 302)
 	})
 	mux.HandleFunc("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -197,45 +246,12 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 		s.cookie(w, "flow", "", -1)
 		var nonce, verifier string
 		check(s.db.QueryRow("DELETE FROM flows WHERE id=? AND expires>? RETURNING nonce,verifier", digest(c.Value), now()).Scan(&nonce, &verifier))
-		tok, err := cfg.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(verifier))
-		require(err == nil, 403, "Identity exchange failed")
-		raw, _ := tok.Extra("id_token").(string)
-		id, err := verify.Verify(ctx, raw)
-		require(err == nil && id.Nonce == nonce && id.Subject != "", 403, "Invalid identity token")
-		var claims object
-		check(id.Claims(&claims))
-		// Keep signed claims authoritative. UserInfo may supply profile
-		// fields even when the ID token already carries the group claim.
-		_, hasGroups := claims[o.Claim]
-		if !hasGroups || claimText(claims, "name") == "" || claimText(claims, "picture") == "" || claimText(claims, "email") == "" || claimText(claims, "preferred_username") == "" {
-			info, e := p.UserInfo(ctx, oauth2.StaticTokenSource(tok))
-			if e == nil && info.Subject == id.Subject {
-				var extra object
-				if info.Claims(&extra) == nil {
-					if !hasGroups {
-						claims[o.Claim] = extra[o.Claim]
-					}
-					for _, k := range []string{"preferred_name", "name", "given_name", "family_name", "nickname", "preferred_username", "email", "picture"} {
-						if k != o.Claim && claimText(claims, k) == "" {
-							claims[k] = extra[k]
-						}
-					}
-				}
-			}
-		}
-		groups := []string{}
-		if gs, ok := claims[o.Claim].([]any); ok {
-			for _, v := range gs {
-				if g, ok := v.(string); ok && g != "" {
-					groups = append(groups, g)
-				}
-			}
-		}
-		profile := readProfile(id.Subject, claims)
+		sub, claims, groups := provider.identify(ctx, o, r.URL.Query().Get("code"), verifier, nonce)
+		profile := readProfile(sub, claims)
 		if origin := pictureOrigin(profile.Picture); strings.HasPrefix(origin, "http:") && origin != pictureOrigin(o.Issuer) {
 			profile.Picture = ""
 		}
-		uid := s.syncIdentity(id.Subject, profile, groups)
+		uid := s.syncIdentity(sub, profile, groups)
 		s.issue(w, r, uid)
 		dest := "/"
 		if c, err := r.Cookie("flow_destination"); err == nil && linkDestination.MatchString(c.Value) {
@@ -246,18 +262,21 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 	})
 	return mux
 }
+
+func matchedGroups(policy, groups []string) []string {
+	var matches []string
+	for _, group := range policy {
+		if slices.Contains(groups, group) {
+			matches = append(matches, group)
+		}
+	}
+	return matches
+}
+
 func (s *Server) syncIdentity(sub string, profile oidcProfile, gs []string) string {
 	o := s.settings.Load().OIDC
-	match := func(list []string) bool {
-		for _, g := range list {
-			if slices.Contains(gs, g) {
-				return true
-			}
-		}
-		return false
-	}
 	subject := o.Issuer + "\x00" + sub
-	allowed := len(o.Allowed) == 0 || match(o.Allowed)
+	allowed := len(o.Allowed) == 0 || len(matchedGroups(o.Allowed, gs)) > 0
 	var uid string
 	var disabled bool
 	s.mu.Lock()
@@ -268,7 +287,7 @@ func (s *Server) syncIdentity(sub string, profile oidcProfile, gs []string) stri
 			return
 		}
 		check(t.QueryRow(`INSERT INTO users(id,name,subject,admin) VALUES(?,?,?,?)
-  ON CONFLICT(subject) DO UPDATE SET name=excluded.name,admin=excluded.admin RETURNING id,disabled`, token(), profile.Name, subject, match(o.Admin)).Scan(&uid, &disabled))
+  ON CONFLICT(subject) DO UPDATE SET name=excluded.name,admin=excluded.admin RETURNING id,disabled`, token(), profile.Name, subject, len(matchedGroups(o.Admin, gs)) > 0).Scan(&uid, &disabled))
 		run(t, "INSERT OR REPLACE INTO oidc_profiles(uid,username,email,picture) VALUES(?,?,?,?)", uid, profile.Username, profile.Email, profile.Picture)
 		run(t, "DELETE FROM members WHERE uid=? AND gid IN (SELECT id FROM groups WHERE source<>'')", uid)
 		for _, g := range gs {

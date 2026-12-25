@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log"
@@ -215,6 +216,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			default:
 				log.Println("unexpected error:", v)
+			}
+			if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
+				(strings.HasPrefix(r.URL.Path, "/api/v1/downloads/") ||
+					(strings.HasPrefix(r.URL.Path, "/api/v1/public/") && strings.HasSuffix(r.URL.Path, "/download"))) {
+				href, label := "/", "Back to Files"
+				if token := r.PathValue("token"); token != "" {
+					href, label = "/s/"+url.PathEscape(token), "Back to shared files"
+				}
+				h.Del("Content-Disposition")
+				h.Del("Content-Length")
+				h.Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(f.Code)
+				fmt.Fprintf(w, `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Download unavailable</title><style>html{color-scheme:light dark}body{font:1rem/1.6 system-ui;margin:16vh auto;padding:1.5rem;max-width:32rem}h1{letter-spacing:-.03em}a{color:light-dark(#404bd3,#aab5ff)}</style>
+<main><h1>Download unavailable</h1><p>Try again or ask the sender for an updated link.</p><a href="%s">%s</a></main></html>`, html.EscapeString(href), label)
+				return
 			}
 			h.Set("Content-Type", "application/json")
 			w.WriteHeader(f.Code)

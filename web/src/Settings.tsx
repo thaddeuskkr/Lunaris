@@ -2,9 +2,13 @@ import { useConfirmation } from './Confirmation';
 import { StorageLimit, storageBytes, storageDraft } from './Storage';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import { useUnsavedChanges } from './navigation';
-import { Button, Select, Icon, Slider, LoadError } from './controls';
-import { useState, useEffect, useRef, type FormEvent, type CSSProperties } from 'react';
+import './settings.css';
+import { Button, Select, Icon, LoadError, PasswordInput } from './controls';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import {
+    Copy,
+    ExternalLink,
+    Upload,
     ArrowRight,
     Check,
     Plus,
@@ -17,8 +21,18 @@ import {
     FolderOpen,
 } from 'lucide-react';
 import { api, ApiError, message, type Profile } from './api';
-import { Brand, BrandingEditor, iconPNG, ProviderLabel, ImagePicker, type ImageField } from './Branding';
-import { Themes, fontFamily } from './ui';
+import {
+    Brand,
+    BrandingEditor,
+    iconPNG,
+    ProviderLabel,
+    ImagePicker,
+    ImagePreview,
+    type ImageField,
+} from './Branding';
+import { Themes } from './ui';
+import { StyleEditor, initialScheme, colourProblem, colourLabels } from './Appearance';
+import { hexColour, type Scheme } from './palette';
 
 type Identity = {
     Name: string;
@@ -70,39 +84,269 @@ function normalized(o: Identity) {
         Scopes: clean(o.Scopes) ?? [],
     };
 }
+function providerProblem(value: Identity): [string, string] | undefined {
+    const o = normalized(value);
+    if (!o.Issuer) return ['issuer', 'Enter an issuer URL.'];
+    if (!o.Client) return ['client', 'Enter a client ID.'];
+    if (o.Only && !o.Admin?.length) return ['admins', 'Enter an administrator group.'];
+    if (!o.Claim.trim()) return ['claim', 'Enter a group claim.'];
+    if (!o.Scopes.includes('openid')) return ['scopes', 'Include openid in the scopes.'];
+}
+
+function CallbackURL({ callback }: { callback: string }) {
+    const [notice, setNotice] = useState('');
+    const code = useRef<HTMLElement>(null);
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText(callback);
+            setNotice('Callback URL copied');
+        } catch {
+            const selection = window.getSelection();
+            if (code.current && selection) {
+                code.current.focus();
+                selection.selectAllChildren(code.current);
+                setNotice('Clipboard unavailable. Use Copy on the selected URL.');
+            } else setNotice('Clipboard unavailable. Select and copy the full URL above.');
+        }
+    }
+    return (
+        <div className="callback-url">
+            <p>Register this callback URL with your provider.</p>
+            <code ref={code} tabIndex={0}>
+                {callback}
+            </code>
+            <div className="flex flex-wrap items-center gap-2">
+                <Button tone="secondary" compact onClick={copy}>
+                    <Copy />
+                    Copy callback URL
+                </Button>
+                <span role="status">{notice}</span>
+            </div>
+        </div>
+    );
+}
+
 function Provider({
     value: o,
     set,
     callback,
     hasSecret = false,
-    setup = false,
+    token,
+    revision,
+    onStale,
     providerIcon,
+    problem,
 }: {
     value: Identity;
     set: (o: Identity) => void;
     callback: string;
     hasSecret?: boolean;
-    setup?: boolean;
+    token?: string;
+    revision?: number;
+    onStale?: (error: ApiError) => Promise<void>;
     providerIcon?: { src: string; busy: boolean; change: (file?: File | 'pocket-id') => void };
+    problem: (field: string, reason: string) => void;
 }) {
-    const change = (delta: Partial<Identity>) => set({ ...o, ...delta });
+    const setup = token !== undefined;
+    const [testing, test] = useState(false);
+    const [failure, fail] = useState<Error>();
+    const [link, fallback] = useState('');
+    const change = (delta: Partial<Identity>) => {
+        fail(undefined);
+        fallback('');
+        set({ ...o, ...delta });
+    };
+    async function testSignIn() {
+        const invalid = providerProblem(o);
+        if (invalid) return problem(...invalid);
+        const tab = window.open('', '_blank');
+        if (tab) {
+            tab.opener = null;
+            tab.document.title = 'Sign-in test';
+            tab.document.body.textContent = 'Connecting to the provider…';
+        }
+        test(true);
+        fail(undefined);
+        fallback('');
+        try {
+            const OIDC = normalized(o);
+            const { url } = await api<{ url: string }>(
+                setup ? '/setup/oidc-test' : '/admin/oidc-test',
+                setup ? { token, OIDC } : { Revision: revision, OIDC },
+            );
+            if (tab && !tab.closed) tab.location.replace(url);
+            else fallback(url);
+        } catch (e) {
+            tab?.close();
+            fail(e instanceof Error ? e : Error(message(e)));
+        } finally {
+            test(false);
+        }
+    }
     return (
-        <div className="stack provider">
-            <div className="hint">
-                Register this callback URL with your provider<code>{callback}</code>
-            </div>
-            <label>
-                Provider name
-                <input
-                    maxLength={48}
-                    placeholder="OpenID Connect"
-                    value={o.Name}
-                    onChange={(e) => change({ Name: e.target.value })}
-                />
-            </label>
-            {providerIcon ? (
-                <>
-                    <div className="field-pair provider-images">
+        <div
+            className="stack provider"
+            onInvalidCapture={(e) => (e.target as Element).closest('details')?.setAttribute('open', '')}
+        >
+            <section className="stack provider-section">
+                <h2>Provider registration</h2>
+                <CallbackURL callback={callback} />
+                <label>
+                    Issuer URL
+                    <input
+                        required
+                        type="url"
+                        placeholder="https://id.example.com"
+                        name="issuer"
+                        spellCheck={false}
+                        autoComplete="off"
+                        value={o.Issuer}
+                        onChange={(e) => change({ Issuer: e.target.value })}
+                    />
+                </label>
+            </section>
+            <section className="stack provider-section">
+                <h2>Client credentials</h2>
+                <div className="field-pair">
+                    <label>
+                        Client ID
+                        <input
+                            required
+                            autoComplete="off"
+                            name="client"
+                            spellCheck={false}
+                            value={o.Client}
+                            onChange={(e) => change({ Client: e.target.value })}
+                        />
+                    </label>
+                    <label>
+                        Client secret
+                        <input
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder={hasSecret ? 'Leave blank to keep' : 'Provider secret'}
+                            name="client-secret"
+                            value={o.Secret || ''}
+                            onChange={(e) => change({ Secret: e.target.value })}
+                        />
+                    </label>
+                </div>
+                <details>
+                    <summary>Claims and scopes</summary>
+                    <div className="field-pair mt-3">
+                        <label>
+                            Group claim
+                            <input
+                                required
+                                name="claim"
+                                value={o.Claim}
+                                onChange={(e) => change({ Claim: e.target.value })}
+                            />
+                        </label>
+                        <label>
+                            Scopes
+                            <input
+                                required
+                                name="scopes"
+                                value={o.Scopes.join(' ')}
+                                onChange={(e) => change({ Scopes: e.target.value.split(' ') })}
+                            />
+                        </label>
+                    </div>
+                </details>
+            </section>
+            <section className="stack provider-section">
+                <h2>Access policy</h2>
+                <div className="field-pair">
+                    <label>
+                        Allowed groups
+                        <input
+                            placeholder="All identities"
+                            value={o.Allowed?.join(',') || ''}
+                            onChange={(e) => change({ Allowed: e.target.value.split(',') })}
+                        />
+                    </label>
+                    <label>
+                        Administrator groups
+                        <input
+                            required={o.Only}
+                            placeholder="files-admins"
+                            name="admins"
+                            value={o.Admin?.join(',') || ''}
+                            onChange={(e) => change({ Admin: e.target.value.split(',') })}
+                        />
+                    </label>
+                </div>
+                <small>
+                    Separate names with commas. If you restrict allowed groups, administrators need a match
+                    too.
+                </small>
+                {!setup && (
+                    <label>
+                        <input
+                            type="checkbox"
+                            checked={o.Only}
+                            onChange={(e) => change({ Only: e.target.checked })}
+                        />
+                        Use OIDC only
+                    </label>
+                )}
+                <label>
+                    <input
+                        type="checkbox"
+                        checked={o.Redirect}
+                        onChange={(e) => change({ Redirect: e.target.checked })}
+                    />
+                    Redirect to provider automatically
+                </label>
+                <div className="provider-test">
+                    {o.Only && <strong>Local sign-in will be disabled.</strong>}
+                    <p>
+                        Check group matches and administrator access in a new tab. This test leaves settings
+                        and accounts unchanged.
+                    </p>
+                    <Button tone="secondary" disabled={testing} onClick={testSignIn}>
+                        <ExternalLink />
+                        {testing ? 'Connecting…' : 'Test sign-in'}
+                    </Button>
+                    {failure && <p role="alert">{failure.message}</p>}
+                    {failure instanceof ApiError && failure.status === 409 && onStale && (
+                        <Button
+                            tone="secondary"
+                            onClick={async () => {
+                                fail(undefined);
+                                await onStale(failure);
+                            }}
+                        >
+                            Review latest settings
+                        </Button>
+                    )}
+                    {link && (
+                        <a href={link} target="_blank" rel="noopener noreferrer">
+                            Open sign-in test in a new tab
+                        </a>
+                    )}
+                </div>
+            </section>
+            <section className="stack provider-section">
+                <h2>Sign-in button</h2>
+                <label>
+                    Provider name
+                    <input
+                        maxLength={48}
+                        placeholder="OpenID Connect"
+                        value={o.Name}
+                        onChange={(e) => change({ Name: e.target.value })}
+                    />
+                </label>
+                <div className={providerIcon ? 'field-pair provider-images' : 'provider-images'}>
+                    <figure className="provider-preview">
+                        <figcaption>Sign-in button preview</figcaption>
+                        <div className={'btn login-action ' + (o.Only ? 'primary' : 'secondary')}>
+                            <ProviderLabel name={o.Name} icon={providerIcon?.src} />
+                        </div>
+                    </figure>
+                    {providerIcon && (
                         <ImagePicker
                             label="Provider icon"
                             src={providerIcon.src}
@@ -120,134 +364,20 @@ function Provider({
                                 Pocket ID
                             </Button>
                         </ImagePicker>
-                        <div className="provider-preview">
-                            <div className={'btn login-action ' + (o.Only ? 'primary' : 'secondary')}>
-                                <ProviderLabel name={o.Name} icon={providerIcon.src} />
-                            </div>
-                        </div>
-                    </div>
+                    )}
+                </div>
+                {providerIcon && (
                     <small>
-                        Choose the Pocket ID logo or upload your own image up to 8 MiB. Icon changes are
-                        public and apply immediately.
+                        Use the Pocket ID logo or an image up to 8 MiB. Publishing makes the icon public
+                        immediately.
                     </small>
-                </>
-            ) : (
-                <small className="provider-label">
-                    <ProviderLabel name={o.Name} />
-                </small>
-            )}
-            <label>
-                Issuer URL
-                <input
-                    required
-                    type="url"
-                    placeholder="https://id.example.com"
-                    name="issuer"
-                    spellCheck={false}
-                    autoComplete="off"
-                    value={o.Issuer}
-                    onChange={(e) => change({ Issuer: e.target.value })}
-                />
-            </label>
-            <div className="field-pair">
-                <label>
-                    Client ID
-                    <input
-                        required
-                        autoComplete="off"
-                        name="client"
-                        spellCheck={false}
-                        value={o.Client}
-                        onChange={(e) => change({ Client: e.target.value })}
-                    />
-                </label>
-                <label>
-                    Client secret
-                    <input
-                        type="password"
-                        autoComplete="new-password"
-                        placeholder={hasSecret ? 'Leave blank to keep' : 'Provider secret'}
-                        name="client-secret"
-                        value={o.Secret || ''}
-                        onChange={(e) => change({ Secret: e.target.value })}
-                    />
-                </label>
-            </div>
-            <div className="field-pair">
-                <label>
-                    Administrator groups
-                    <input
-                        required={o.Only}
-                        placeholder="files-admins"
-                        name="admins"
-                        value={o.Admin?.join(',') || ''}
-                        onChange={(e) => change({ Admin: e.target.value.split(',') })}
-                    />
-                </label>
-                <label>
-                    Allowed groups
-                    <input
-                        placeholder="All identities"
-                        value={o.Allowed?.join(',') || ''}
-                        onChange={(e) => change({ Allowed: e.target.value.split(',') })}
-                    />
-                </label>
-            </div>
-            <small>
-                Separate names with commas. Administrators also need a match when you restrict allowed groups.
-            </small>
-            <details>
-                <summary>Claims and scopes</summary>
-                <div className="field-pair mt-3">
-                    <label>
-                        Group claim
-                        <input
-                            required
-                            name="claim"
-                            value={o.Claim}
-                            onChange={(e) => change({ Claim: e.target.value })}
-                        />
-                    </label>
-                    <label>
-                        Scopes
-                        <input
-                            required
-                            name="scopes"
-                            value={o.Scopes.join(' ')}
-                            onChange={(e) => change({ Scopes: e.target.value.split(' ') })}
-                        />
-                    </label>
-                </div>
-            </details>
-            {!setup && (
-                <label>
-                    <input
-                        type="checkbox"
-                        checked={o.Only}
-                        onChange={(e) => change({ Only: e.target.checked })}
-                    />
-                    Use OIDC only
-                </label>
-            )}
-            <label>
-                <input
-                    type="checkbox"
-                    checked={o.Redirect}
-                    onChange={(e) => change({ Redirect: e.target.checked })}
-                />
-                Redirect to provider automatically
-            </label>
-            {o.Only && (
-                <div className="hint">
-                    Local sign-in will be disabled. Confirm your provider includes the administrator group in
-                    its claims.
-                </div>
-            )}
+                )}
+            </section>
         </div>
     );
 }
 
-export function Setup({ profile, refresh }: { profile: Profile; refresh: () => void }) {
+export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (username: string) => void }) {
     const [step, go] = useState(0),
         [token, key] = useState(''),
         [username, user] = useState('admin'),
@@ -263,8 +393,10 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
     const started = useRef(false);
     const [invalid, focus] = useState('');
     useEffect(() => {
-        if (invalid)
-            document.querySelector<HTMLInputElement>('.setup-card [name="' + invalid + '"]')?.focus();
+        if (!invalid) return;
+        const input = document.querySelector<HTMLInputElement>('.setup-card [name="' + invalid + '"]');
+        input?.closest('details')?.setAttribute('open', '');
+        input?.focus();
     }, [invalid, error, step]);
     function problem(page: number, field: string, reason: string) {
         go(page);
@@ -275,7 +407,7 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
         if (started.current && !invalid) heading.current?.focus();
         started.current = true;
     }, [step]);
-    const labels = ['Access', 'Storage', 'Sign-in'];
+    const labels = ['Access', 'Storage', mode === 'local' ? 'Review' : 'Sign-in'];
     function navigate(page: number) {
         go(page);
         focus('');
@@ -289,12 +421,6 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                 const length = (s: string) => new TextEncoder().encode(s).length;
                 if (!username.trim() || length(username.trim()) > 255)
                     return problem(0, 'username', 'Use an administrator name of 1–255 bytes.');
-                if (length(password) < 12 || length(password) > 72)
-                    return problem(
-                        0,
-                        'password',
-                        'Use 12–72 bytes. Some characters take more than one byte.',
-                    );
             }
         }
         if (step === 1) {
@@ -312,6 +438,10 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
             navigate(step + 1);
             return;
         }
+        if (mode !== 'local') {
+            const issue = providerProblem({ ...o, Only: mode === 'only' });
+            if (issue) return problem(2, ...issue);
+        }
         saving(true);
         fail('');
         try {
@@ -322,7 +452,10 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                 volumes,
                 oidc: mode === 'local' ? empty : normalized({ ...o, Only: mode === 'only' }),
             });
-            refresh();
+            key('');
+            pass('');
+            provider(empty);
+            onComplete(mode === 'only' || profile.hasAdmin ? '' : username.trim());
         } catch (e) {
             const reason = message(e);
             if (e instanceof ApiError && e.failedIndex !== undefined)
@@ -354,7 +487,13 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                     ))}
                 </ol>
                 <h1 ref={heading} tabIndex={-1}>
-                    {['Set up Lunaris', 'Connect your files', 'Configure sign-in'][step]}
+                    {
+                        [
+                            'Set up Lunaris',
+                            'Connect your files',
+                            mode === 'local' ? 'Review and finish' : 'Configure sign-in',
+                        ][step]
+                    }
                 </h1>
                 <form className="stack" onSubmit={submit}>
                     {step === 0 && (
@@ -403,11 +542,10 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                                         </label>
                                         <label>
                                             Password
-                                            <input
-                                                type="password"
+                                            <PasswordInput
+                                                aria-label="Password"
                                                 autoComplete="new-password"
                                                 required
-                                                placeholder="12–72 bytes"
                                                 name="password"
                                                 value={password}
                                                 onChange={(e) => pass(e.target.value)}
@@ -516,7 +654,8 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                             </>
                         ) : (
                             <Provider
-                                setup
+                                token={token.trim()}
+                                problem={(field, reason) => problem(2, field, reason)}
                                 callback={profile.callback!}
                                 value={{ ...o, Only: mode === 'only' }}
                                 set={provider}
@@ -537,156 +676,6 @@ export function Setup({ profile, refresh }: { profile: Profile; refresh: () => v
                 </form>
             </section>
         </main>
-    );
-}
-
-function StyleEditor({
-    value: a,
-    change,
-    wallpaper,
-    busy,
-}: {
-    value: Appearance;
-    change: (a: Appearance) => void;
-    wallpaper: (f?: File) => void;
-    busy: boolean;
-}) {
-    const picker = useRef<HTMLInputElement>(null);
-    const update = (patch: Partial<Appearance>) => change({ ...a, ...patch });
-    return (
-        <>
-            <div
-                className="appearance-preview"
-                style={
-                    {
-                        background: a.Wallpaper
-                            ? 'url(' + a.Wallpaper + ') center / cover'
-                            : a.Background || 'url(/dusk.svg) center / cover',
-                        '--font': fontFamily(a.Font),
-                        '--heading-font': fontFamily(a.HeadingFont),
-                        '--base': a.Base,
-                        '--opacity': a.Opacity + '%',
-                        '--blur': a.Blur + 'px',
-                    } as CSSProperties
-                }
-            >
-                <div>
-                    <span style={{ background: a.Accent }}>
-                        <FolderOpen />
-                    </span>
-                    <div>
-                        <strong>Shared storage</strong>
-                        <small>12 items</small>
-                    </div>
-                </div>
-            </div>
-            <div className="field-pair">
-                {(['Base', 'Accent'] as const).map((k) => (
-                    <label key={k}>
-                        {k} colour
-                        <div className="picker">
-                            <input
-                                aria-label={k + ' colour'}
-                                type="color"
-                                value={a[k]}
-                                onChange={(e) => update({ [k]: e.target.value })}
-                            />
-                            <code>{a[k]}</code>
-                        </div>
-                    </label>
-                ))}
-            </div>
-            <div className="field-pair">
-                <label>
-                    Font family
-                    <input
-                        list="fonts"
-                        name="bodyFont"
-                        value={a.Font}
-                        required
-                        onChange={(e) => update({ Font: e.target.value })}
-                    />
-                </label>
-                <label>
-                    Heading font
-                    <input
-                        list="fonts"
-                        name="headingFont"
-                        value={a.HeadingFont}
-                        required
-                        onChange={(e) => update({ HeadingFont: e.target.value })}
-                    />
-                </label>
-            </div>
-            <datalist id="fonts">
-                {['DM Sans', 'Inter', 'Fraunces', 'system-ui', 'Georgia', 'Avenir Next', 'Arial'].map((f) => (
-                    <option key={f}>{f}</option>
-                ))}
-            </datalist>
-            <label>
-                Background colour or gradient
-                <input
-                    placeholder="Default illustration"
-                    name="background"
-                    value={a.Background}
-                    onChange={(e) => update({ Background: e.target.value })}
-                />
-            </label>
-            <div className="field-pair">
-                <Slider
-                    label="Opacity"
-                    unit="%"
-                    min={80}
-                    max={100}
-                    value={a.Opacity}
-                    onChange={(Opacity) => update({ Opacity })}
-                />
-                <Slider
-                    label="Blur"
-                    unit="px"
-                    min={0}
-                    max={80}
-                    value={a.Blur}
-                    onChange={(Blur) => update({ Blur })}
-                />
-            </div>
-            <div className="hint stack">
-                <div className="between">
-                    <strong>Wallpaper</strong>
-                    <div className="flex items-center gap-1">
-                        {a.Wallpaper && (
-                            <Button tone="quiet" compact disabled={busy} onClick={() => wallpaper()}>
-                                Remove
-                            </Button>
-                        )}
-                        <Button
-                            tone="secondary"
-                            compact
-                            disabled={busy}
-                            onClick={() => picker.current?.click()}
-                        >
-                            {a.Wallpaper ? 'Replace' : 'Upload image'}
-                        </Button>
-                        <input
-                            ref={picker}
-                            disabled={busy}
-                            hidden
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            onChange={(e) => {
-                                const file = e.target.files?.[0];
-                                if (file) wallpaper(file);
-                                e.target.value = '';
-                            }}
-                        />
-                    </div>
-                </div>
-                <small>
-                    Wallpaper changes are immediate and visible on the sign-in page. JPEG, PNG or WebP up to 8
-                    MiB. A wallpaper overrides the background.
-                </small>
-            </div>
-        </>
     );
 }
 
@@ -720,6 +709,191 @@ function countChanges(initial: Settings, current: Settings, enabled: boolean) {
     return tabs;
 }
 
+type Conflict = { label: string; mine: string; saved: string };
+type Answers = Record<string, 'mine' | 'saved'>;
+
+function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: View, answers: Answers = {}) {
+    const saved = latest.settings;
+    const conflicts: Conflict[] = [];
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    function merge<T>(
+        label: string,
+        before: T,
+        local: T,
+        remote: T,
+        describe: (value: T) => string = (value) =>
+            typeof value === 'boolean'
+                ? value
+                    ? 'On'
+                    : 'Off'
+                : Array.isArray(value)
+                  ? value.join(', ') || 'None'
+                  : String(value === '' || value == null ? 'Default' : value),
+        uncertain = false,
+    ) {
+        if (!uncertain && (same(local, before) || same(local, remote))) return remote;
+        if (!uncertain && same(remote, before)) return local;
+        if (!answers[label]) conflicts.push({ label, mine: describe(local), saved: describe(remote) });
+        return answers[label] === 'saved' ? remote : local;
+    }
+    const appearance = { ...saved.Appearance };
+    function mergeAppearance<K extends keyof Appearance>(key: K) {
+        // The four immediate image fields are always taken from the server.
+        if (['Icon', 'Favicon', 'ProviderIcon', 'Wallpaper'].includes(key)) return;
+        const label =
+            (
+                {
+                    AppName: 'Application name',
+                    LoginTitle: 'Sign-in heading',
+                    LoginSubtitle: 'Sign-in subtitle',
+                    TabTitle: 'Browser tab title',
+                    ShowUploadProgress: 'Show upload progress',
+                    HeadingFont: 'Heading font',
+                    Font: 'Font family',
+                    ...colourLabels,
+                    Background: 'Wallpaper colour',
+                    WallpaperHidden: 'Hide uploaded wallpaper',
+                } as Partial<Record<keyof Appearance, string>>
+            )[key] ?? key;
+        appearance[key] = merge(label, base.Appearance[key], mine.Appearance[key], saved.Appearance[key]);
+    }
+    for (const key of Object.keys(appearance) as (keyof Appearance)[]) mergeAppearance(key);
+
+    if (!appearance.Wallpaper) appearance.WallpaperHidden = false;
+
+    const providerChanged = (o: Identity) => o.Issuer !== base.OIDC.Issuer || o.Client !== base.OIDC.Client;
+    let oidc = { ...saved.OIDC };
+    let active = enabled;
+    // Never silently combine credentials or group policy from different providers.
+    if (enabled !== !!base.OIDC.Issuer || providerChanged(mine.OIDC) || providerChanged(saved.OIDC)) {
+        const summary = (o: Identity | null) =>
+            o
+                ? [
+                      o.Issuer || 'New provider',
+                      o.Client,
+                      o.Only ? 'OIDC only' : 'Local and OIDC',
+                      'Admins ' + (o.Admin?.join(', ') || 'none'),
+                      'Allowed ' + (o.Allowed?.join(', ') || 'all'),
+                  ].join(' · ')
+                : 'Disabled';
+        const chosen = merge(
+            'OpenID Connect',
+            base.OIDC.Issuer ? base.OIDC : null,
+            enabled ? mine.OIDC : null,
+            saved.OIDC.Issuer ? saved.OIDC : null,
+            summary,
+        );
+        active = !!chosen;
+        oidc = chosen ?? empty;
+    } else if (enabled) {
+        const fields = {
+            Name: 'Provider name',
+            Claim: 'Group claim',
+            Scopes: 'Scopes',
+            Allowed: 'Allowed groups',
+            Admin: 'Administrator groups',
+            Only: 'Use OIDC only',
+            Redirect: 'Automatic redirect',
+        };
+        function mergeProvider<K extends keyof typeof fields>(key: K) {
+            oidc[key] = merge(fields[key], base.OIDC[key], mine.OIDC[key], saved.OIDC[key]);
+        }
+        for (const key of Object.keys(fields) as (keyof typeof fields)[]) mergeProvider(key);
+        // A stored secret is redacted, so a concurrent rotation cannot be ruled out.
+        if (mine.OIDC.Secret)
+            oidc.Secret = merge(
+                'Client secret',
+                undefined,
+                mine.OIDC.Secret,
+                undefined,
+                (value) => (value ? 'New secret' : 'Keep saved secret'),
+                latest.hasSecret,
+            );
+    }
+    const settings: Settings = {
+        ...saved,
+        Appearance: appearance,
+        OIDC: oidc,
+        SessionHours: merge(
+            'Session lifetime',
+            base.SessionHours,
+            mine.SessionHours,
+            saved.SessionHours,
+            (x) => x + ' hours',
+        ),
+        DefaultStorageLimit: merge(
+            'Default storage limit',
+            base.DefaultStorageLimit,
+            mine.DefaultStorageLimit,
+            saved.DefaultStorageLimit,
+            (x) => (x ? x + ' bytes' : 'Unlimited'),
+        ),
+        Deduplicate: merge('Deduplicate storage', base.Deduplicate, mine.Deduplicate, saved.Deduplicate),
+    };
+    return { settings, enabled: active, conflicts };
+}
+
+function ConflictReview({
+    conflicts,
+    resolve,
+    discard,
+    image,
+}: {
+    conflicts: Conflict[];
+    resolve: (choices: Answers) => void;
+    discard: () => void;
+    image: boolean;
+}) {
+    const [choices, choose] = useState<Answers>({});
+    const heading = useRef<HTMLHeadingElement>(null);
+    useEffect(() => {
+        heading.current?.focus();
+        heading.current?.scrollIntoView({ block: 'start' });
+    }, []);
+    return (
+        <section className="stack settings-conflicts">
+            <h2 ref={heading} tabIndex={-1}>
+                Review conflicting changes
+            </h2>
+            <p>
+                Settings changed in another session. Choose which values to keep in your draft. Your other
+                edits will be kept.
+            </p>
+            {image && <p>The image was not changed. Choose it again after this review.</p>}
+            {conflicts.map(({ label, mine, saved }) => (
+                <fieldset key={label}>
+                    <legend>{label}</legend>
+                    {(['saved', 'mine'] as const).map((key) => (
+                        <label key={key}>
+                            <input
+                                type="radio"
+                                name={'conflict-' + label}
+                                checked={choices[label] === key}
+                                onChange={() => choose({ ...choices, [label]: key })}
+                            />
+                            <span>
+                                <b>{key === 'mine' ? 'My draft' : 'Latest saved'}</b>
+                                {key === 'mine' ? mine : saved}
+                            </span>
+                        </label>
+                    ))}
+                </fieldset>
+            ))}
+            <div className="flex flex-wrap gap-2">
+                <Button
+                    disabled={conflicts.some((item) => !choices[item.label])}
+                    onClick={() => resolve(choices)}
+                >
+                    Apply to draft
+                </Button>
+                <Button tone="secondary" onClick={discard}>
+                    Discard all edits
+                </Button>
+            </div>
+        </section>
+    );
+}
+
 export function ServerSettings({ refresh, footer }: { refresh: () => void; footer: HTMLDivElement | null }) {
     const { ask, dialog } = useConfirmation();
     const [view, set] = useState<View>(),
@@ -730,6 +904,8 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         [error, fail] = useState(''),
         [saved, notice] = useSaveNotice();
     const [enabled, enable] = useState(false);
+    const [scheme, setScheme] = useState<Scheme>(initialScheme);
+    const [review, setReview] = useState<{ latest: View; conflicts: Conflict[]; image: boolean }>();
 
     function load() {
         fail('');
@@ -768,45 +944,103 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         setDraft({ ...c, ...patch });
     }
     function discard() {
+        if (review) set(review.latest);
+        setReview(undefined);
         setDraft(undefined);
         setLimit(undefined);
         invalid('');
-        enable(!!initial.OIDC.Issuer);
+        enable(!!(review?.latest.settings ?? initial).OIDC.Issuer);
         fail('');
         notice('');
     }
-    function upload(field: ImageField, file?: File | 'pocket-id') {
-        if (!c.Appearance[field]) return publishImage(field, file);
+    function rebase(latest: View, image: boolean, answers?: Answers) {
+        const result = reconcile(initial, c, enabled, latest, answers);
+        if (result.conflicts.length) {
+            setReview({ latest, image, conflicts: result.conflicts });
+            return;
+        }
+        setReview(undefined);
+        set(latest);
+        setDraft(result.settings);
+        if (result.settings.DefaultStorageLimit !== c.DefaultStorageLimit) setLimit(undefined);
+        enable(result.enabled);
+        invalid('');
+        if (image) fail('Settings refreshed. The image did not change. Choose it again to publish.');
+        else if (Object.values(countChanges(latest.settings, result.settings, result.enabled)).some(Boolean))
+            fail('Settings changed elsewhere. Review your merged draft before saving.');
+        else notice('Settings are up to date.');
+    }
+    async function recover(error: ApiError, image = false) {
+        try {
+            const latest = await api<View>('/admin/settings');
+            if (latest.settings.Revision === initial.Revision) return fail(error.message);
+            refresh();
+            rebase(latest, image);
+        } catch {
+            fail('Could not load the latest settings. Your edits are still here. Try again.');
+        }
+    }
+    async function upload(field: ImageField, file?: File | 'pocket-id') {
         const label = {
             Icon: 'application icon',
             Favicon: 'favicon',
             ProviderIcon: 'provider icon',
             Wallpaper: 'wallpaper',
         }[field];
-        const action = file ? 'Replace' : field === 'Wallpaper' ? 'Remove' : 'Reset';
-        ask({
-            title: action + ' ' + label + '?',
-            action,
-            children:
-                'The current ' +
-                label +
-                ' will be removed immediately for everyone. Discard cannot restore it.',
-            confirm: () => publishImage(field, file),
-        });
-    }
-    async function publishImage(field: ImageField, file?: File | 'pocket-id') {
+        const action = file ? 'Publish image' : field === 'Wallpaper' ? 'Remove' : 'Reset';
         saving(true);
         fail('');
         notice('');
         try {
             const source = file === 'pocket-id' ? await (await fetch('/pocket-id.svg')).blob() : file;
+            if (source && source.size > 8 * 1024 * 1024) throw Error('Choose an image up to 8 MiB.');
             const image =
                 source && field !== 'Wallpaper' ? await iconPNG(source, field === 'Icon' ? 512 : 64) : source;
+            if (image && field === 'Wallpaper') {
+                const src = URL.createObjectURL(image);
+                try {
+                    const preview = new Image();
+                    preview.src = src;
+                    await preview.decode();
+                } catch {
+                    throw Error('Choose a readable PNG, JPEG or WebP image.');
+                } finally {
+                    URL.revokeObjectURL(src);
+                }
+            }
+            ask({
+                title: (image ? 'Publish' : action) + ' ' + label + '?',
+                icon: image ? Upload : undefined,
+                action,
+                children: image ? (
+                    <>
+                        <ImagePreview image={image} label={label} />
+                        <p>This image becomes public immediately. Other edits stay in your draft.</p>
+                        {c.Appearance[field] && <p>Discard cannot restore the current {label}.</p>}
+                    </>
+                ) : (
+                    'This removes the current ' +
+                    label +
+                    ' for everyone immediately. Discard cannot restore it.'
+                ),
+                confirm: () => publishImage(field, image),
+            });
+        } catch (e) {
+            fail(message(e));
+        } finally {
+            saving(false);
+        }
+    }
+    async function publishImage(field: ImageField, image?: Blob) {
+        saving(true);
+        fail('');
+        notice('');
+        try {
             const endpoint = field === 'ProviderIcon' ? 'provider-icon' : field.toLowerCase();
             const updated = await api<View>(
                 '/admin/' + endpoint + '?revision=' + c.Revision,
                 image,
-                file ? 'PUT' : 'DELETE',
+                image ? 'PUT' : 'DELETE',
             );
             // Discard must retain the image and revision that were just published.
             set(updated);
@@ -815,33 +1049,38 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                     current && {
                         ...current,
                         Revision: updated.settings.Revision,
-                        Appearance: { ...current.Appearance, [field]: updated.settings.Appearance[field] },
+                        Appearance: {
+                            ...current.Appearance,
+                            [field]: updated.settings.Appearance[field],
+                            ...(field === 'Wallpaper' && {
+                                WallpaperHidden: false,
+                                ...(current.Appearance.Background.startsWith('#') &&
+                                    !hexColour.test(current.Appearance.Background) && {
+                                        Background: updated.settings.Appearance.Background,
+                                    }),
+                            }),
+                        },
                     },
             );
             refresh();
             notice(field === 'ProviderIcon' ? 'Provider icon updated' : field + ' updated');
         } catch (e) {
-            fail(message(e));
+            if (e instanceof ApiError && e.status === 409) await recover(e, true);
+            else fail(message(e));
         } finally {
             saving(false);
         }
     }
     function save(e: FormEvent) {
         e.preventDefault();
-        if (busy || !count) return;
+        if (busy || !count || review) return;
         if (!Number.isInteger(c.SessionHours) || c.SessionHours < 1 || c.SessionHours > 8760)
             return problem('Server', '[name=hours]', 'Session lifetime must be 1–8760 whole hours.');
         if (!Number.isSafeInteger(c.DefaultStorageLimit))
             return problem('Server', '[aria-label="Storage amount"]', 'Enter a valid default storage limit.');
         if (enabled) {
-            const o = normalized(c.OIDC);
-            if (!o.Issuer) return problem('Sign-in', '[name=issuer]', 'Enter an issuer URL.');
-            if (!o.Client) return problem('Sign-in', '[name=client]', 'Enter a client ID.');
-            if (o.Only && !o.Admin?.length)
-                return problem('Sign-in', '[name=admins]', 'Enter an administrator group.');
-            if (!o.Claim.trim()) return problem('Sign-in', '[name=claim]', 'Enter a group claim.');
-            if (!o.Scopes.includes('openid'))
-                return problem('Sign-in', '[name=scopes]', 'Include openid in the scopes.');
+            const issue = providerProblem(c.OIDC);
+            if (issue) return problem('Sign-in', '[name=' + issue[0] + ']', issue[1]);
         }
         for (const [key, font] of [
             ['bodyFont', c.Appearance.Font],
@@ -850,8 +1089,11 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
             if (!font.trim() || new TextEncoder().encode(font).length > 128 || /[();{}]/.test(font))
                 return problem('Appearance', '[name=' + key + ']', 'Enter a valid font family.');
         }
-        if (c.Appearance.Background && !CSS.supports('background', c.Appearance.Background))
-            return problem('Appearance', '[name=background]', 'Enter a hex colour or gradient.');
+        const invalidColour = colourProblem(c.Appearance);
+        if (invalidColour) {
+            if (invalidColour.scheme) setScheme(invalidColour.scheme);
+            return problem('Appearance', '[name=' + invalidColour.key + ']', 'Enter a six-digit hex colour.');
+        }
         const o = enabled ? normalized(c.OIDC) : empty;
         // Display-only updates keep existing sessions. Match the server's session invalidation rule.
         const previous = normalized({ ...initial.OIDC, Name: o.Name });
@@ -883,7 +1125,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
             refresh();
         } catch (e) {
             const reason = message(e);
-            if (/gradient/i.test(reason)) problem('Appearance', '[name=background]', reason);
+            if (e instanceof ApiError && e.status === 409) await recover(e);
             else if (/issuer|provider discovery/i.test(reason)) problem('Sign-in', '[name=issuer]', reason);
             else if (/secret/i.test(reason)) problem('Sign-in', '[name=client-secret]', reason);
             else fail(reason);
@@ -893,7 +1135,15 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
     }
     return (
         <form id="settings-form" {...unsaved} onSubmit={save}>
-            <fieldset disabled={busy} className="stack settings">
+            {review && (
+                <ConflictReview
+                    conflicts={review.conflicts}
+                    image={review.image}
+                    discard={discard}
+                    resolve={(answers) => rebase(review.latest, review.image, answers)}
+                />
+            )}
+            <fieldset disabled={busy || !!review} className="stack settings">
                 <div className="settings-nav" role="group" aria-label="Server settings">
                     {[Palette, Stamp, KeyRound, Settings2].map((I, i) => {
                         const title = ['Appearance', 'Branding', 'Sign-in', 'Server'][i];
@@ -920,9 +1170,10 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                 </div>
                 {section === 'Appearance' ? (
                     <StyleEditor
+                        scheme={scheme}
+                        setScheme={setScheme}
                         value={c.Appearance}
                         change={(Appearance) => edit({ Appearance })}
-                        busy={busy}
                         wallpaper={(file) => upload('Wallpaper', file)}
                     />
                 ) : section === 'Branding' ? (
@@ -949,6 +1200,18 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                         {enabled && (
                             <Provider
                                 callback={view.callback}
+                                revision={c.Revision}
+                                onStale={async (error) => {
+                                    saving(true);
+                                    try {
+                                        await recover(error);
+                                    } finally {
+                                        saving(false);
+                                    }
+                                }}
+                                problem={(field, reason) =>
+                                    problem('Sign-in', '[name=' + field + ']', reason)
+                                }
                                 value={c.OIDC}
                                 hasSecret={view.hasSecret}
                                 providerIcon={{
@@ -1025,7 +1288,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
             {dialog}
             <SaveBar
                 target={footer}
-                count={count}
+                count={review ? 0 : count}
                 scope={Object.keys(changes)
                     .filter((tab) => changes[tab])
                     .join(' · ')}

@@ -1,10 +1,11 @@
+import { paletteStyle, wallpaperStyle } from './palette';
 import { LoginHeading, applyMetadata, ProviderLabel } from './Branding';
 import { Button, Icon, ActionLink, LoadError } from './controls';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Eye, EyeOff, ArrowRight, LockKeyhole, UserRound } from 'lucide-react';
 import { Themes, fontFamily } from './ui';
-import { api, type Profile, type Item, message, base } from './api';
+import { api, ApiError, type Profile, type Item, message, base } from './api';
 import Browser from './Browser';
 import { PublicLink, DownloadLink, LinkNotice } from './Links';
 import { engine } from './engine';
@@ -14,7 +15,15 @@ import '@fontsource-variable/fraunces/wght.css';
 import '@fontsource-variable/inter/index.css';
 import './style.css';
 
-function Login({ profile, refresh }: { profile: Profile; refresh: () => void }) {
+function Login({
+    initialName,
+    profile,
+    refresh,
+}: {
+    initialName?: string;
+    profile: Profile;
+    refresh: () => void;
+}) {
     const oidc =
         base +
         '/oidc' +
@@ -34,6 +43,11 @@ function Login({ profile, refresh }: { profile: Profile; refresh: () => void }) 
             </div>
             <div className="glass login-card">
                 <LoginHeading appearance={profile.appearance} />
+                {initialName !== undefined && (
+                    <p role="status" className="setup-complete">
+                        Setup complete.
+                    </p>
+                )}
                 {!profile.only && (
                     <form
                         className="stack"
@@ -59,6 +73,7 @@ function Login({ profile, refresh }: { profile: Profile; refresh: () => void }) 
                                 <input
                                     required
                                     name="name"
+                                    defaultValue={initialName}
                                     spellCheck={false}
                                     autoCapitalize="none"
                                     autoComplete="username"
@@ -108,6 +123,7 @@ function Login({ profile, refresh }: { profile: Profile; refresh: () => void }) 
     );
 }
 function App() {
+    const [initialName, setupComplete] = useState<string>();
     const [p, set] = useState<Profile>(),
         [error, fail] = useState('');
     const generation = useRef(0);
@@ -140,25 +156,11 @@ function App() {
                     document.documentElement.dataset.theme = p.preferences.theme;
                     engine.configure(p.preferences.transfers);
                 }
-                for (const key of ['--base', '--accent', '--font', '--heading-font', '--wall'])
-                    s.removeProperty(key);
-                if (a.Base) s.setProperty('--base', a.Base);
-                if (/^#[a-f0-9]{6}$/i.test(a.Accent)) {
-                    // Keep white button text readable, including with a very pale owner accent.
-                    const rgb = [1, 3, 5].map((i) => parseInt(a.Accent.slice(i, i + 2), 16));
-                    const light = () =>
-                        rgb.reduce(
-                            (n, c, i) =>
-                                n + [0.2126, 0.7152, 0.0722][i] * Math.pow((c / 255 + 0.055) / 1.055, 2.4),
-                            0,
-                        );
-                    while (light() > 0.18) rgb.forEach((c, i) => (rgb[i] = c * 0.95));
-                    s.setProperty('--accent', 'rgb(' + rgb.join(' ') + ')');
-                }
+                for (const key of ['--font', '--heading-font']) s.removeProperty(key);
+                for (const [key, value] of Object.entries(paletteStyle(a))) s.setProperty(key, value);
                 if (a.Font) s.setProperty('--font', fontFamily(a.Font));
                 if (a.HeadingFont) s.setProperty('--heading-font', fontFamily(a.HeadingFont));
-                if (a.Background || a.Wallpaper)
-                    s.setProperty('--wall', a.Wallpaper ? 'url(' + a.Wallpaper + ')' : a.Background);
+                s.setProperty('--wall', wallpaperStyle(a));
                 s.setProperty('--opacity', Math.min(100, Math.max(80, a.Opacity)) + '%');
                 s.setProperty('--blur', a.Blur + 'px');
                 applyMetadata(a, !p.user.ID);
@@ -197,9 +199,18 @@ function App() {
                 </div>
             </main>
         );
-    if (p.setup) return <Setup profile={p} refresh={load} />;
+    if (p.setup)
+        return (
+            <Setup
+                profile={p}
+                onComplete={(name) => {
+                    setupComplete(name);
+                    load();
+                }}
+            />
+        );
     if (location.pathname.startsWith('/s/')) return <PublicLink profile={p} />;
-    if (!p.user.ID) return <Login profile={p} refresh={load} />;
+    if (!p.user.ID) return <Login initialName={initialName} profile={p} refresh={load} />;
     return <Workspace profile={p} reload={load} />;
 }
 
@@ -208,17 +219,32 @@ function App() {
 function Workspace({ profile, reload }: { profile: Profile; reload: () => void }) {
     const [{ start, volumes }] = useState(() => ({ start: location.pathname, volumes: profile.volumes }));
     const [target, setTarget] = useState<{ volume: string; item: Item }>();
-    const [unavailable, fail] = useState(false);
+    const [unavailable, fail] = useState<'missing' | 'retry'>();
+    const [attempt, retry] = useState(0);
     useEffect(() => {
         if (!start.startsWith('/item/')) return;
         const controller = new AbortController();
         api<{ volume: string; item: Item }>('/items/' + start.slice(6), undefined, 'GET', controller.signal)
             .then(setTarget)
-            .catch(() => {
-                if (!controller.signal.aborted) fail(true);
+            .catch((e) => {
+                if (!controller.signal.aborted)
+                    fail(e instanceof ApiError && [403, 404, 400].includes(e.status) ? 'missing' : 'retry');
             });
         return () => controller.abort();
-    }, [start]);
+    }, [start, attempt]);
+    if (unavailable === 'retry')
+        return (
+            <LinkNotice back>
+                <LoadError
+                    retry={() => {
+                        fail(undefined);
+                        retry(attempt + 1);
+                    }}
+                >
+                    Couldn’t reach this item. Check your connection and try again.
+                </LoadError>
+            </LinkNotice>
+        );
     if (start.startsWith('/download/')) return <DownloadLink id={start.slice(10)} />;
     if (start.startsWith('/item/') && !target && !unavailable) return <LinkNotice>Opening item…</LinkNotice>;
     const volume = start.startsWith('/drive/') ? start.slice(7) : target?.volume;

@@ -2,7 +2,7 @@
 
 All paths below are relative to `/api/v1`. Use the server origin, a cookie jar and UTF-8 JSON. Include `X-Lunaris: 1` on every POST, PUT and DELETE. Chunk, icon and wallpaper PUTs send raw bytes. Browser mutations must come from the configured origin. There is no cross-origin API. Only the dedicated public share endpoints accept a sharing token. A future native client can use the same identifiers, access checks and transfer manifests. Native OIDC handoff and Files provider change tracking are future work.
 
-Successful commands normally return HTTP 200 with JSON `true` or an object. Errors before streaming have an `error` string. Expect 400 for malformed input, 401 for expired sessions or invalid credentials, 403 for denied operations, 404 for missing or private resources, 409 for conflicts, 413 for insufficient quota, 422 for bad chunks and 429 for throttling. Use HTTP status for control flow. Ordinary request bodies are limited to 1 MiB and manifests to 18 MiB.
+Successful commands normally return HTTP 200 with JSON `true` or an object. JSON errors before streaming have an `error` string. Browser download errors and OIDC test results can return HTML as described below. Expect 400 for malformed input, 401 for expired sessions or invalid credentials, 403 for denied operations, 404 for missing or private resources, 409 for conflicts, 413 for insufficient quota, 422 for bad chunks and 429 for throttling. Use HTTP status for control flow. Ordinary request bodies are limited to 1 MiB and manifests to 18 MiB.
 
 ## First-time setup
 
@@ -17,7 +17,7 @@ When GET /me returns `setup: true`, sign-in is unavailable. The public response 
 }
 ```
 
-At least one volume is required unless the database already contains volumes. Pass an optional `oidc` object using the fields under Runtime settings. For OIDC-only mode set Only to true, supply an administrator group and omit the local credentials. A successful call commits setup once, invalidates the token and returns true. Sign in separately. Further setup attempts return 409. If validation of a specific volume fails, the error carries its zero-based index in the `X-Lunaris-Failed-Index` response header. Setup remains uncommitted.
+New local passwords must contain 12–72 UTF-8 bytes, including during setup, account creation and password changes. At least one volume is required unless the database already contains volumes. Pass an optional `oidc` object using the fields under Runtime settings. For OIDC-only mode set Only to true, supply an administrator group and omit the local credentials. A successful call commits setup once, invalidates the token and returns true. Sign in separately. Further setup attempts return 409. If validation of a specific volume fails, the error carries its zero-based index in the `X-Lunaris-Failed-Index` response header. Setup remains uncommitted.
 
 ## Authentication
 
@@ -36,6 +36,19 @@ At least one volume is required unless the database already contains volumes. Pa
 
 For OIDC accounts, `user.Name` is the display name. The fallback order is `preferred_name`, `name`, combined `given_name` and `family_name`, `nickname`, `preferred_username`, `email`, then subject. `Username`, `Email` and `Picture` contain the preferred username, email and profile image URL when available, or empty strings. The profile refreshes on sign-in. Only UserInfo for the verified subject can supply missing claims. Use HTTPS for pictures. HTTP is accepted only on the same loopback origin as a development issuer. Local accounts use their login name for `Name`.
 
+### Test a draft OIDC configuration
+
+Use the `OIDC` object under Runtime settings. The two entry points use the normal mutation headers.
+
+| Request | Authorization and body |
+| --- | --- |
+| POST /setup/oidc-test | Before installation, send `{token, OIDC}` with the valid setup token. Retain the `setup_test` cookie. Testing leaves the setup token valid. |
+| POST /admin/oidc-test | An administrator sends `{Revision, OIDC}` with the current settings revision. An unchanged issuer and client can reuse the saved secret. |
+
+Both return `{url}`. Open the URL in a new tab in the same browser and complete provider sign-in using the registered callback at `/api/v1/oidc/callback`. The server keeps each test in memory for up to ten minutes. The state is bound to the initiating browser and can be used once. A stale revision can return 409. At most 32 tests can be pending at once. Further starts return 429.
+
+The callback shows an HTML result with matching allowed and administrator groups and the projected outcome for that identity (disabled, denied, standard or administrator). The test leaves accounts, memberships, sessions, normal login flows and settings unchanged.
+
 ## Personal settings
 
 Signed-in GET /me responses include `preferences` with `theme` and `transfers`. Apply the top-level `appearance` to every account. Only administrators can edit it through the server settings. Each PUT replaces one preference for the authenticated account and returns `true`. There is no user ID or server settings revision in the request.
@@ -45,7 +58,7 @@ Signed-in GET /me responses include `preferences` with `theme` and `transfers`. 
 | PUT /preferences/theme      | A JSON string, `"system"` (default), `"light"` or `"dark"`.                                                                                                                                                                                                              |
 | PUT /preferences/transfers  | An object such as the default `{"parallel":2,"chunks":3,"policy":"rename","ttl":0}`. Accepts 1–6 parallel files, 1, 2, 3, 4, 6 or 8 chunks per file, policy `rename`, `replace` or `fail`, and TTL in seconds of 0, 3600, 86400, 604800 or 2592000.                      |
 
-The former PUT /preferences/appearance endpoint returns 404 for signed-in clients. Startup removes saved personal styles. A server wallpaper takes precedence over the server background. Transfer clients include policy and ttl in new upload requests. Existing permissions still apply.
+The former PUT /preferences/appearance endpoint returns 404 for signed-in clients. Startup removes saved personal styles. Use the server wallpaper when set and WallpaperHidden is false. Otherwise use Background or the bundled illustration. Transfer clients include policy and ttl in new upload requests. Existing permissions still apply.
 
 ## Files
 
@@ -84,16 +97,26 @@ For a non-root listing, `folderID` identifies the current directory. It is empty
 | GET /items/{id} | Returns `{volume, item}` with the current path and listing metadata. Requires List, plus Read for a file. |
 | GET or HEAD /downloads/{id} | Returns a file attachment with Range support (Read) or a folder ZIP rooted at its basename (List and Read). |
 
+For `GET /downloads/{id}` and `GET /public/{token}/download`, a request accepting `text/html` receives an HTML page with a return link on errors before streaming. The HTTP error status is preserved. API clients can request `application/json` for error details. Successful requests still return file or ZIP content. A HEAD request checks access without generating a folder ZIP.
+
 ## Public links
 
 The creator needs List, Read and Share. Existing grants retain their original bits. The owner of a personal drive has all five permissions. Every guest operation checks the creator’s current account and permissions, expiry and target identity. A link has its own `permissions` mask, separate from volume grants. Combine **Read = 1** (browse and preview), **Get = 2** (file and ZIP downloads), **Write = 4** (upload new files into folders) and **Delete = 8** (individual files only). Zero and unknown bits are rejected. Write and Delete also require those volume grants at creation, update and use. A file link cannot have Write. An existing link without a mask migrates to Get only.
 
+For a single file with an unsupported preview type, both creation and updates reject Read without Get (400). To grant downloads, select Get explicitly. Folder links may still grant Read without Get. Previewing an unsupported child returns 415.
+
+A private `label` can contain up to 80 Unicode characters after trimming. Use one line with no NUL characters. Only the owner receives it. Use the full non-secret management `id` to edit or revoke a link. Labels need not be unique and neither labels nor management IDs unlock a link.
+
 | Authenticated request | Behaviour |
 | --- | --- |
-| POST /shares | Send `{"id":"<file or folder ID>","permissions":3,"ttl":604800,"password":""}`. Omitted permissions retain the original Get-only API default. Optional ttl in seconds from 0 to 31536000. Zero or omitted means no expiry. A nonempty password must be 12–72 UTF-8 bytes. Returns `{id,url,expires,permissions}`. Keep the returned URL secret. Only its token digest is stored. |
-| GET /shares | Lists the current account’s unexpired links with management id, fid, created and expires (Unix seconds, 0 for no expiry), protected and folder (0 or 1), permissions, and the location and available grant mask when the volume can still be listed. |
-| PUT /shares/{id} | Send `{"permissions":4}` to replace the mask on an owned link. Keeps its token, expiry and password. |
+| POST /shares | Send `{"id":"<file or folder ID>","permissions":3,"ttl":604800,"password":"","label":"Review"}`. Omitted permissions retain the original Get-only API default. Optional ttl in seconds from 0 to 31536000. Zero or omitted means no expiry. A nonempty password must be 12–72 UTF-8 bytes. The label is optional. Returns `{id,label,url,expires,permissions}`. Keep the returned URL secret. Only its token digest is stored. |
+| GET /shares | Lists the current account’s unexpired links with management id, fid, created and expires (Unix seconds, 0 for no expiry), protected and folder (0 or 1), `label`, configured `permissions` and `effective` permissions. When the volume can still be listed, also returns `location` and the `available` mask. |
+| PUT /shares/{id} | Send `{"permissions":4,"label":"Submissions"}` to replace the mask on an owned link. Omit `label` to retain it or send an empty string to clear it. The token, expiry and password stay unchanged. |
 | DELETE /shares/{id} | Revoke one owned link and its unlock sessions using the management ID. |
+
+In GET /shares, `available` reflects the owner’s current grants, target identity and preview support. Missing or replaced targets have no available actions. The `effective` mask is the bitwise intersection of configured and available permissions, or zero if the location is inaccessible. The owner can still revoke a listed link.
+
+POST /shares/status requires List on the volume. Send `{"volume":"<volume ID>","paths":["work","work/draft.txt"]}` with 1–201 volume-relative paths. The response maps each matching path to `{direct,inherited,permissions,ancestor?}`. The counts cover the caller’s active links on the item and its ancestor folders. `ancestor` names the nearest contributing folder. Blind uploads apply only to the linked folder. The mask combines permissions across matching links. Each link still enforces its own mask and target restrictions. Omitted paths have no matching links visible to this caller. Other owners' links are outside this response.
 
 The URL returned on creation opens the public page at `/s/{token}`. These API requests need no account session. Keep tokens out of logs. Use the same origin and mutation headers as for other requests.
 
@@ -157,17 +180,21 @@ The server verifies each chunk while writing to a private reserved name, syncs b
 
 ## Administration
 
-GET /admin returns users, local and synchronized groups, memberships, shared volumes with their directory paths and availability and grants. User and group rows include `storageLimit` and users also include `effectiveLimit` and `username` (the OIDC preferred username when available). GET /admin?pictures=1 also includes an optional `picture` URL on user rows when the photo is hosted at the OIDC issuer’s origin or the signed-in administrator’s own profile photo origin. Omit the referrer when requesting images and fall back to initials if unavailable. Neither response includes the profile email field.
+GET /admin returns `users`, local and synchronized `groups`, memberships in `members`, shared `volumes` with their directory paths and availability, `grants` and `defaultStorageLimit` in bytes. User and group rows include `storageLimit` and users also include `effectiveLimit` and `username` (the OIDC preferred username when available). GET /admin?pictures=1 also includes an optional `picture` URL on user rows when the photo is hosted at the OIDC issuer’s origin or the signed-in administrator’s own profile photo origin. Omit the referrer when requesting images and fall back to initials if unavailable. Neither response includes the profile email field.
 
 POST /admin/{kind} returns id. Omit id for creation. For updates submit the complete editable fields. Boolean flags default to false.
 
 | Kind   | Fields                                                                                                                                                                                         |
 | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | user   | id, name, password (required on creation), admin, disabled, groups (local group IDs), storageLimit. Provider names, mapped administrator status and provider groups are synchronized on login. |
-| group  | id, name, storageLimit. The issuer manages synchronized group names and memberships. Administrators can set their limits.                                                                      |
+| group  | id, name, storageLimit, optional addMembers and removeMembers (user ID arrays). The issuer manages synchronized group names and memberships. Administrators can set their limits.                                                                      |
 | volume | id, name, root (directory path), quota (bytes), disabled. To change the path include confirm=true. To detach send id, remove=true and confirm=true.                                            |
-| grant  | id (volume ID), principal (user or group ID), rights. List = 1, Read = 2, Write = 4, Delete = 8, Share = 16. Combine by addition. Zero clears a grant.                                                     |
+| grant  | id (volume ID), principal (user or group ID), rights, optional expectedRights. List = 1, Read = 2, Write = 4, Delete = 8, Share = 16. Combine by addition. Zero clears a grant.                                                     |
 | revoke | id (user ID). Invalidates all their sessions.                                                                                                                                                  |
+
+For a local group, `addMembers` and `removeMembers` change only the named memberships. The server commits changes to the group and its members together. Omission leaves membership unchanged. Duplicate IDs within or across these arrays return 400. Membership changes to a synchronized group return 403.
+
+A grant request replaces one direct mask and returns `{id,principal,rights}` after commit. To detect concurrent edits, pass the previous direct mask as `expectedRights` (zero if absent). A different stored mask returns 409 unless the requested value is already saved. Refresh the affected row before retrying. Separate requests commit independently. Calculate user access by taking the bitwise union of direct and group grants. Administrators have all rights on available, enabled shared volumes. Disabled accounts cannot use those rights.
 
 Set `storageLimit` to a whole number of bytes from 0 through 9007199254740991. Zero explicitly means unlimited, JSON null removes the override and omission preserves the existing setting. User overrides take precedence over group overrides. Of multiple configured groups, the smallest finite limit wins, or unlimited if all overrides are zero. With no overrides the server uses DefaultStorageLimit.
 
@@ -177,7 +204,7 @@ Replacing or detaching a directory clears old file IDs, grants and history. The 
 
 ## Runtime settings
 
-GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the parent directory of `.lunaris-homes`, empty before provisioning) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.ProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Reload before editing again.
+GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the parent directory of `.lunaris-homes`, empty before provisioning) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.ProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
 
 ```json
 {
@@ -194,14 +221,25 @@ GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase
     "Icon": "",
     "Favicon": "",
     "ProviderIcon": "",
-    "Base": "#eef2ff",
-    "Accent": "#5955db",
-    "Font": "DM Sans",
-    "HeadingFont": "Fraunces",
+    "Base": "#ffffff",
+    "Accent": "#4752d6",
+    "Sidebar": "",
+    "Surface": "",
+    "Selection": "",
+    "Folder": "",
+    "DarkBase": "#191c25",
+    "DarkAccent": "#4752d6",
+    "DarkSidebar": "",
+    "DarkSurface": "",
+    "DarkSelection": "",
+    "DarkFolder": "",
+    "Font": "Inter",
+    "HeadingFont": "Inter",
     "Wallpaper": "",
+    "WallpaperHidden": false,
     "Background": "",
-    "Blur": 26,
-    "Opacity": 82
+    "Blur": 22,
+    "Opacity": 100
   },
   "OIDC": {
     "Name": "Pocket ID",
@@ -220,7 +258,11 @@ GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase
 
 Omit Secret to retain it for an unchanged issuer and client. To disable OIDC submit an empty OIDC object. Changing only OIDC.Name leaves sessions and pending flows intact. Other provider changes require successful discovery and invalidate affected sessions. SessionHours affects newly issued sessions.
 
-Appearance.Font sets the interface font (default DM Sans). Appearance.HeadingFont sets page titles and the sign-in heading (default Fraunces). Both accept CSS font families up to 128 bytes. Omitting HeadingFont on update preserves the current value.
+Appearance.Base and Accent are the Light workspace and action colours. DarkBase and DarkAccent apply to Dark mode. Each is a six-digit hex colour with a leading #. Sidebar, Surface (fields and table headings), Selection and Folder, and their Dark-prefixed equivalents, accept the same format or an empty string for automatic colours. Omitting the new palette fields preserves their saved values. Clients can adjust rendered colours for contrast without modifying the saved values.
+
+Appearance.Background is the solid wallpaper colour (#RRGGBB) or an empty string for the bundled illustration. Existing CSS gradients are supported for compatibility. Set WallpaperHidden to true to use Background while retaining an uploaded Wallpaper. This requires an existing image and does not make it private. Omitting WallpaperHidden preserves its value. Opacity is 80–100 percent and Blur is 0–80 pixels.
+
+Appearance.Font sets the interface font. Appearance.HeadingFont sets page titles and the sign-in heading. Both default to Inter and accept CSS font families up to 128 bytes. Omitting HeadingFont on update preserves the current value.
 
 Public display fields are trimmed, single-line strings. AppName and OIDC.Name allow 48 characters each, TabTitle and LoginTitle allow 80 and LoginSubtitle allows 160. Empty strings restore defaults. Clients should use OpenID Connect for an empty providerName and fall back to the application icon for an empty favicon.
 
@@ -228,4 +270,4 @@ TabTitle supports `{app}`, `{volume}`, `{folder}` and `{path}`. Substitute once,
 
 PUT /admin/icon?revision=N, PUT /admin/provider-icon?revision=N and PUT /admin/favicon?revision=N accept raw PNG files up to 2 MiB and 512 × 512 pixels. The web client converts images before upload. DELETE on any of these paths removes the corresponding image. Both methods require administrator access and return an updated settings view. Use the revisioned asset URLs in `appearance` from GET /me.
 
-PUT /admin/wallpaper?revision=N uploads a raw JPEG, PNG or WebP image up to 8 MiB. DELETE on the same path removes it. Both return the updated administrator settings view. GET /wallpaper is public. Only the generated image URL appears in /me.
+PUT /admin/wallpaper?revision=N uploads a raw JPEG, PNG or WebP image up to 8 MiB. DELETE on the same path removes it. Both clear WallpaperHidden and return the updated administrator settings view. GET /wallpaper is public even while hidden. Only the generated image URL appears in /me.

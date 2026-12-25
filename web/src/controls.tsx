@@ -1,5 +1,14 @@
-import type { ComponentProps, ReactNode } from 'react';
-import { ChevronDown, CircleAlert, CircleCheck, Info, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import {
+    Eye,
+    EyeOff,
+    ChevronDown,
+    CircleAlert,
+    CircleCheck,
+    Info,
+    TriangleAlert,
+    type LucideIcon,
+} from 'lucide-react';
 
 const noticeIcons = { success: CircleCheck, info: Info, warning: TriangleAlert, error: CircleAlert };
 export type NoticeStatus = keyof typeof noticeIcons;
@@ -47,6 +56,73 @@ export function Button({
     ...props
 }: ActionStyle & ComponentProps<'button'>) {
     return <button type={type} className={actionStyle({ tone, compact, className })} {...props} />;
+}
+
+export function PasswordInput({ onChange, value, ...props }: ComponentProps<'input'>) {
+    const [show, reveal] = useState(false);
+    const [invalid, warn] = useState(false);
+    const [length, setLength] = useState(0);
+    const field = useRef<HTMLInputElement>(null);
+    const hint = useId();
+    function validate(input: HTMLInputElement) {
+        const bytes = new TextEncoder().encode(input.value).length;
+        setLength(bytes);
+        const problem = bytes > 72 || (bytes > 0 && bytes < 12);
+        input.setCustomValidity(problem ? 'Password must contain 12–72 bytes.' : '');
+        if (!problem) warn(false);
+    }
+    useLayoutEffect(() => {
+        const input = field.current!;
+        validate(input);
+        const form = input.form;
+        const clear = () => {
+            reveal(false);
+            warn(false);
+            setLength(0);
+            input.setCustomValidity('');
+        };
+        form?.addEventListener('reset', clear);
+        return () => form?.removeEventListener('reset', clear);
+    }, [value]);
+    return (
+        <>
+            <span className="password-field">
+                <input
+                    {...props}
+                    value={value}
+                    ref={field}
+                    type={show ? 'text' : 'password'}
+                    spellCheck={false}
+                    aria-describedby={hint}
+                    aria-invalid={invalid}
+                    onChange={(e) => {
+                        validate(e.currentTarget);
+                        onChange?.(e);
+                    }}
+                    onInvalid={(e) => warn(e.currentTarget.validity.customError)}
+                />
+                <Icon
+                    label={show ? 'Hide password' : 'Show password'}
+                    icon={show ? EyeOff : Eye}
+                    onClick={() => reveal(!show)}
+                />
+            </span>
+            <small id={hint} role={invalid ? 'alert' : undefined}>
+                {length === 0 ? (
+                    'Use 12–72 bytes. Some characters use multiple bytes.'
+                ) : (
+                    <>
+                        {length} of 72 bytes.{' '}
+                        {length < 12
+                            ? 'Add at least ' + (12 - length) + (length === 11 ? ' byte.' : ' bytes.')
+                            : length > 72
+                              ? 'Remove at least ' + (length - 72) + (length === 73 ? ' byte.' : ' bytes.')
+                              : 'Length accepted.'}
+                    </>
+                )}
+            </small>
+        </>
+    );
 }
 
 export function Select(props: ComponentProps<'select'>) {
@@ -140,7 +216,7 @@ export function Slider({ label, unit, min, max, value, onChange }: SliderProps) 
                 value={value}
                 style={{
                     backgroundImage:
-                        'linear-gradient(to right, var(--accent) ' + fill + ', var(--edge) ' + fill + ')',
+                        'linear-gradient(to right, var(--control) ' + fill + ', var(--edge) ' + fill + ')',
                 }}
                 onChange={(e) => onChange(e.target.valueAsNumber)}
             />

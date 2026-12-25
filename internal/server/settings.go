@@ -34,12 +34,22 @@ type Appearance struct {
 	AppName, TabTitle, LoginTitle, LoginSubtitle string
 	Icon, Favicon, ProviderIcon                  string
 	Style
-	Wallpaper string
+	Wallpaper       string
+	WallpaperHidden bool
 }
 
 type Style struct {
 	Base, Accent, Font, HeadingFont, Background string
 	Blur, Opacity                               int
+	Palette
+}
+
+// Base and Accent remain the light theme's required fields. An empty
+// optional colour follows the base or accent of its own theme.
+type Palette struct {
+	DarkBase, DarkAccent                                string
+	Sidebar, Surface, Selection, Folder                 string
+	DarkSidebar, DarkSurface, DarkSelection, DarkFolder string
 }
 
 // Published snapshots are immutable. The client receives a copy without credentials.
@@ -54,7 +64,10 @@ type Settings struct {
 
 func defaults() Settings {
 	return Settings{SessionHours: 168, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
-		Appearance: Appearance{ShowUploadProgress: true, Style: Style{Base: "#eef2ff", Accent: "#5955db", Font: "DM Sans", HeadingFont: "Fraunces", Blur: 26, Opacity: 82}}}
+		Appearance: Appearance{ShowUploadProgress: true, Style: Style{
+			Base: "#ffffff", Accent: "#4752d6", Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
+			Palette: Palette{DarkBase: "#191c25", DarkAccent: "#4752d6"},
+		}}}
 }
 func canonical(p string) string {
 	abs, e := filepath.Abs(p)
@@ -106,7 +119,20 @@ func (s *Server) loadSettings() {
 		s.setupToken = token()
 	} else {
 		check(e)
+		// A legacy Base tinted only the sidebar. Keep the original white
+		// workspace for the old default, and carry custom colours forward.
+		c.Appearance.DarkBase = ""
 		check(json.Unmarshal([]byte(raw), &c))
+		if c.Appearance.DarkBase == "" {
+			a := &c.Appearance
+			a.DarkAccent = a.Accent
+			if strings.EqualFold(a.Base, "#e7ebfd") {
+				a.Base = defaults().Appearance.Base
+				a.DarkBase = defaults().Appearance.DarkBase
+			} else {
+				a.DarkBase = a.Base
+			}
+		}
 		require(c.Revision > 0, 500, "Invalid stored settings")
 	}
 	s.settings.Store(&c)
@@ -137,7 +163,12 @@ func displayText(value string, limit int) string {
 	return value
 }
 func validateStyle(a *Style) {
-	require(color.MatchString(a.Base) && color.MatchString(a.Accent), 400, "Use six-digit hex colours")
+	for _, value := range []string{a.Base, a.Accent, a.DarkBase, a.DarkAccent} {
+		require(color.MatchString(value), 400, "Use six-digit hex colours")
+	}
+	for _, value := range []string{a.Sidebar, a.Surface, a.Selection, a.Folder, a.DarkSidebar, a.DarkSurface, a.DarkSelection, a.DarkFolder} {
+		require(value == "" || color.MatchString(value), 400, "Use six-digit hex colours or leave the colour automatic")
+	}
 	require(a.Opacity >= 80 && a.Opacity <= 100 && a.Blur >= 0 && a.Blur <= 80, 400, "Invalid opacity or blur")
 	a.Font = strings.TrimSpace(a.Font)
 	a.HeadingFont = strings.TrimSpace(a.HeadingFont)
@@ -173,6 +204,12 @@ func validate(c *Settings) {
 
 type rootInput struct{ Name, Path string }
 
+// Call with settingsMu held.
+func (s *Server) requireSetupToken(value string) {
+	require(s.settings.Load().Revision == 0, 409, "Setup has already been completed")
+	require(s.setupToken != "" && subtle.ConstantTimeCompare([]byte(s.setupToken), []byte(value)) == 1, 403, "Invalid setup token. Check the server log.")
+}
+
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Token, Username, Password string
@@ -184,8 +221,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	decode(r, &in)
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	require(s.settings.Load().Revision == 0, 409, "Setup has already been completed")
-	require(s.setupToken != "" && subtle.ConstantTimeCompare([]byte(s.setupToken), []byte(in.Token)) == 1, 403, "Invalid setup token. Check the server log.")
+	s.requireSetupToken(in.Token)
 	c.OIDC = in.OIDC
 	validate(&c)
 	provider := s.oidcHandler(c.OIDC)
@@ -243,22 +279,29 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	respond(w, true)
 }
 
+func (o *Identity) retainSecret(previous Identity) {
+	if o.Secret == "" && o.Issuer != "" && previous.Secret != "" {
+		require(o.Issuer == previous.Issuer && o.Client == previous.Client, 400, "Re-enter the secret when changing issuer or client ID")
+		o.Secret = previous.Secret
+	}
+}
+
 func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	require(u.Admin, 403, "Administrator required")
 	var in Settings
-	// Preserve the heading font when an older client saves its appearance snapshot.
-	in.Appearance.HeadingFont = s.settings.Load().Appearance.HeadingFont
+	old := s.settings.Load()
+	// Older clients omit these fields from a full settings snapshot.
+	in.Appearance.HeadingFont = old.Appearance.HeadingFont
+	in.Appearance.Palette = old.Appearance.Palette
+	in.Appearance.WallpaperHidden = old.Appearance.WallpaperHidden
 	decode(r, &in)
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
-	old := s.settings.Load()
-	require(in.Revision == old.Revision, 409, "Settings changed. Reopen settings and try again.")
+	require(in.Revision == old.Revision && old.Revision == s.settings.Load().Revision, 409, "Settings changed. Reopen settings and try again.")
 	require(in.Appearance.Wallpaper == old.Appearance.Wallpaper, 400, "Use the wallpaper endpoint to change the image")
+	require(!in.Appearance.WallpaperHidden || in.Appearance.Wallpaper != "", 400, "No uploaded wallpaper to hide")
 	require(in.Appearance.Icon == old.Appearance.Icon && in.Appearance.Favicon == old.Appearance.Favicon && in.Appearance.ProviderIcon == old.Appearance.ProviderIcon, 400, "Use the corresponding image endpoint to change icons")
-	if in.OIDC.Secret == "" && in.OIDC.Issuer != "" && old.OIDC.Secret != "" {
-		require(in.OIDC.Issuer == old.OIDC.Issuer && in.OIDC.Client == old.OIDC.Client, 400, "Re-enter the secret when changing issuer or client ID")
-		in.OIDC.Secret = old.OIDC.Secret
-	}
+	in.OIDC.retainSecret(old.OIDC)
 	validate(&in)
 	// Display-only changes must not invalidate OIDC flows or sessions.
 	previous := old.OIDC
@@ -324,6 +367,7 @@ func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kin
 				run(t, "INSERT INTO wallpaper VALUES(?)", image)
 			}
 			c.Appearance.Wallpaper = path
+			c.Appearance.WallpaperHidden = false
 		} else {
 			run(t, "DELETE FROM icons WHERE kind=?", kind)
 			if image != nil {

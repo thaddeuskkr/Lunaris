@@ -9,6 +9,7 @@ import (
 	"path"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -58,7 +59,26 @@ func linkedDownload(w http.ResponseWriter, r *http.Request, v volume, p string, 
 	// Pin the shared directory, even if it moves during a long ZIP download.
 	v = folderScope(v, p, st)
 	defer v.Root.Close()
+	if r.Method == http.MethodHead {
+		// Validate a browser download without walking or compressing the folder.
+		w.Header().Set("Content-Type", "application/zip")
+		return
+	}
 	streamArchive(w, r, v, []string{""}, path.Base(p)+".zip", path.Base(p))
+}
+
+func shareLabel(value string) string {
+	value = strings.TrimSpace(value)
+	require(utf8.RuneCountInString(value) <= 80 && !strings.ContainsAny(value, "\x00\r\n"), 400, "Use one line of up to 80 characters for the label")
+	return value
+}
+
+func saveShareLabel(t *sql.Tx, id, label string) {
+	if label == "" {
+		run(t, "DELETE FROM share_labels WHERE share=?", id)
+	} else {
+		run(t, "INSERT INTO share_labels VALUES(?,?) ON CONFLICT(share) DO UPDATE SET label=excluded.label", id, label)
+	}
 }
 
 func (s *Server) linkRoutes() {
@@ -74,18 +94,19 @@ func (s *Server) linkRoutes() {
 	})
 	s.storageRoute("POST /api/v1/shares", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct {
-			ID, Password string
-			TTL          int64
-			Permissions  *int
+			ID, Password, Label string
+			TTL                 int64
+			Permissions         *int
 		}
 		decode(r, &in)
+		label := shareLabel(in.Label)
 		require(in.TTL >= 0 && in.TTL <= 365*86400, 400, "Choose an expiry within one year or no expiry")
-		v, _, st := s.linkedItem(u, in.ID, List|Read|Share)
+		v, p, st := s.linkedItem(u, in.ID, List|Read|Share)
 		rights := guestGet
 		if in.Permissions != nil {
 			rights = *in.Permissions
 		}
-		checkPermissions(v, st.IsDir(), rights)
+		checkPermissions(v, p, st.IsDir(), rights)
 		identity := linkIdentity(st)
 		hash := ""
 		if in.Password != "" {
@@ -101,23 +122,33 @@ func (s *Server) linkRoutes() {
 			run(t, "INSERT INTO shares(id,secret,uid,fid,identity,password,created,expires) VALUES(?,?,?,?,?,?,?,?)",
 				id, digest(secret), u.ID, in.ID, identity, hash, created, expires)
 			run(t, "INSERT INTO share_permissions VALUES(?,?)", id, rights)
+			saveShareLabel(t, id, label)
 		})
-		respond(w, object{"id": id, "url": s.Config.URL + "/s/" + secret, "expires": expires, "permissions": rights})
+		respond(w, object{"id": id, "label": label, "url": s.Config.URL + "/s/" + secret, "expires": expires, "permissions": rights})
 	})
 	s.storageRoute("PUT /api/v1/shares/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
-		var in struct{ Permissions int }
+		var in struct {
+			Permissions int
+			Label       *string
+		}
 		decode(r, &in)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		var fid, identity string
 		id := r.PathValue("id")
 		check(s.db.QueryRow("SELECT fid,identity FROM shares WHERE id=? AND uid=? AND (expires=0 OR expires>?)", id, u.ID, now()).Scan(&fid, &identity))
-		v, _, st := s.linkedItem(u, fid, List|Read|Share)
+		v, p, st := s.linkedItem(u, fid, List|Read|Share)
 		require(linkIdentity(st) == identity, 404, "Link unavailable")
-		checkPermissions(v, st.IsDir(), in.Permissions)
-		run(s.db, "UPDATE share_permissions SET rights=? WHERE share=?", in.Permissions, id)
+		checkPermissions(v, p, st.IsDir(), in.Permissions)
+		s.tx(func(t *sql.Tx) {
+			run(t, "UPDATE share_permissions SET rights=? WHERE share=?", in.Permissions, id)
+			if in.Label != nil {
+				saveShareLabel(t, id, shareLabel(*in.Label))
+			}
+		})
 		respond(w, true)
 	})
+	s.storageRoute("POST /api/v1/shares/status", s.shareStatus)
 	s.storageRoute("GET /api/v1/shares", func(w http.ResponseWriter, r *http.Request, u user) {
 		// Keep revocation available even after a grant is removed. Do not return
 		// filenames from drives the caller may no longer be allowed to list.
@@ -127,15 +158,20 @@ func (s *Server) linkRoutes() {
 				drives[v.ID] = v
 			}
 		}
-		links := s.rows(`SELECT l.id,l.fid,l.created,l.expires,l.password<>'' AS protected,f.vid,f.path,l.identity LIKE 'dir:%' AS folder, g.rights AS permissions
+		links := s.rows(`SELECT l.id,l.fid,l.created,l.expires,l.password<>'' AS protected,f.vid,f.path,l.identity,l.identity LIKE 'dir:%' AS folder, g.rights AS permissions,COALESCE(b.label,'') AS label
  FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON g.share=l.id
- WHERE l.uid=? AND (l.expires=0 OR l.expires>?) ORDER BY l.created DESC`, u.ID, now())
+ LEFT JOIN share_labels b ON b.share=l.id
+ WHERE l.uid=? AND (l.expires=0 OR l.expires>?) ORDER BY l.created DESC,l.id`, u.ID, now())
 		for _, link := range links {
+			link["effective"] = 0
 			if v, ok := drives[link["vid"].(string)]; ok {
-				name := v.Name
-				link["available"] = guestPermissions(v, link["folder"].(int64) != 0)
-				link["location"] = name + " / " + link["path"].(string)
+				p := link["path"].(string)
+				available := shareAvailable(v, p, link["identity"].(string))
+				link["available"] = available
+				link["effective"] = int(link["permissions"].(int64)) & available
+				link["location"] = v.Name + " / " + p
 			}
+			delete(link, "identity")
 			delete(link, "vid")
 			delete(link, "path")
 		}
@@ -152,6 +188,100 @@ func (s *Server) linkRoutes() {
 	})
 	s.guestRoutes()
 	s.mux.HandleFunc("POST /api/v1/public/{token}", s.unlockLink)
+}
+
+// Listing must still permit revocation if a target has gone away or is blocked.
+// The caller verified List access. Never expose metadata from a replacement.
+func shareAvailable(v volume, p, identity string) int {
+	defer func() {
+		switch e := recover().(type) {
+		case nil, fault, *os.PathError:
+			// A failed inspection means no actions are currently available.
+		default:
+			panic(e)
+		}
+	}()
+	st := v.inspect(p, true)
+	if st == nil || linkIdentity(st) != identity {
+		return 0
+	}
+	rights := guestPermissions(v, st.IsDir())
+	if !st.IsDir() && !guestPreviewable(p) {
+		rights &^= guestRead
+	}
+	return rights
+}
+
+type linkAccess struct {
+	Direct      int    `json:"direct"`
+	Inherited   int    `json:"inherited"`
+	Permissions int    `json:"permissions"`
+	Ancestor    string `json:"ancestor,omitempty"`
+}
+
+// Return only the caller's active links relevant to a page of directory entries.
+// Resolve parents at path boundaries, including for search results from other folders.
+func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
+	var in struct {
+		Volume string
+		Paths  []string
+	}
+	decode(r, &in)
+	v := s.access(u, in.Volume, List)
+	require(len(in.Paths) > 0 && len(in.Paths) <= 201, 400, "Choose up to 201 paths")
+	wanted := make(map[string]bool)
+	for _, p := range in.Paths {
+		valid(p)
+		for ; p != "" && !wanted[p]; p = parent(p) {
+			wanted[p] = true
+		}
+	}
+	direct := make(map[string]linkAccess)
+	folders := make(map[string]linkAccess)
+	for _, link := range s.rows(`SELECT f.path,l.identity,g.rights FROM shares l
+ JOIN files f ON f.id=l.fid JOIN share_permissions g ON g.share=l.id
+ WHERE l.uid=? AND f.vid=? AND (l.expires=0 OR l.expires>?)`, u.ID, v.ID, now()) {
+		p := link["path"].(string)
+		if !wanted[p] {
+			continue
+		}
+		identity := link["identity"].(string)
+		rights := int(link["rights"].(int64)) & shareAvailable(v, p, identity)
+		if rights == 0 {
+			continue
+		}
+		entry := direct[p]
+		entry.Direct++
+		entry.Permissions |= rights
+		direct[p] = entry
+		if strings.HasPrefix(identity, "dir:") && rights != guestWrite {
+			// Blind uploads can only write directly into the shared folder.
+			if rights&guestRead == 0 {
+				rights &^= guestWrite
+			}
+			folder := folders[p]
+			folder.Inherited++
+			folder.Permissions |= rights
+			folders[p] = folder
+		}
+	}
+	result := make(map[string]linkAccess)
+	for _, p := range in.Paths {
+		entry := direct[p]
+		for dir := parent(p); dir != ""; dir = parent(dir) {
+			if folder, ok := folders[dir]; ok {
+				entry.Inherited += folder.Inherited
+				entry.Permissions |= folder.Permissions
+				if entry.Ancestor == "" {
+					entry.Ancestor = dir
+				}
+			}
+		}
+		if entry.Inherited > 0 || entry.Direct > 0 {
+			result[p] = entry
+		}
+	}
+	respond(w, result)
 }
 
 type publicShare struct {

@@ -33,10 +33,20 @@ func guestPermissions(v volume, folder bool) int {
 	}
 	return rights
 }
-func checkPermissions(v volume, folder bool, rights int) {
+func guestPreviewable(p string) bool {
+	ext := strings.ToLower(path.Ext(p))
+	switch ext {
+	case ".txt", ".md", ".log", ".ts", ".js", ".jsx", ".tsx", ".yaml", ".yml", ".go", ".py", ".rs", ".rb", ".csv", ".json", ".sql", ".sh", ".css", ".html", ".xml", ".toml", ".ini", ".conf", ".env":
+		return true
+	}
+	return previewTypes[ext] != ""
+}
+
+func checkPermissions(v volume, p string, folder bool, rights int) {
 	require(rights > 0 && rights <= 15, 400, "Select at least one valid permission")
 	require(folder || rights&guestWrite == 0, 400, "Uploads require a folder")
 	require(rights&^guestPermissions(v, folder) == 0, 403, "You cannot grant these permissions")
+	require(folder || rights&guestRead == 0 || rights&guestGet != 0 || guestPreviewable(p), 400, "This file cannot be previewed. Select Download to share its contents.")
 }
 
 type guestTarget struct {
@@ -135,14 +145,9 @@ func guestPreview(w http.ResponseWriter, r *http.Request, g guestTarget) {
 		check(err)
 		require(linkIdentity(opened) == linkIdentity(st), 404, "File changed")
 		var content io.ReadSeeker = file
-		ext := strings.ToLower(path.Ext(p))
-		if previewTypes[ext] == "" {
-			switch ext {
-			case ".txt", ".md", ".log", ".ts", ".js", ".jsx", ".tsx", ".yaml", ".yml", ".go", ".py", ".rs", ".rb", ".csv", ".json", ".sql", ".sh", ".css", ".html", ".xml", ".toml", ".ini", ".conf", ".env":
-				content = io.NewSectionReader(file, 0, min(opened.Size(), 262144))
-			default:
-				fail(415, "Preview unavailable for this file type")
-			}
+		require(guestPreviewable(p), 415, "Preview unavailable for this file type")
+		if previewTypes[strings.ToLower(path.Ext(p))] == "" {
+			content = io.NewSectionReader(file, 0, min(opened.Size(), 262144))
 		}
 		serve(w, r, p, opened, content, true)
 	})

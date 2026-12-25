@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "web/src/style.css"
+        ],
+        "createdAt": "2026-12-25T07:52:23.608Z",
+        "reason": "Agent: .shell > aside.glass uses a 1px neutral --edge divider between the square sidebar and workspace, as specified in DESIGN.md and verified in the desktop layout."
+      }
+    ]
+  }
+}

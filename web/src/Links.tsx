@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Download, Link2, LockKeyhole, Share2 } from 'lucide-react';
-import { api, base, bytes, download, message, type Item, type Profile } from './api';
-import { Button, ActionLink, LoadError, Select } from './controls';
+import { api, ApiError, base, download, kind, message, request, type Item, type Profile } from './api';
+import { Button, ActionLink, LoadError, Select, PasswordInput } from './controls';
 import { Brand } from './Branding';
 import { GuestPage, guest, type GuestInfo } from './GuestPage';
 import { useConfirmation } from './Confirmation';
+import './guest.css';
 
 function expiry(value: number) {
     return value ? 'Expires ' + new Date(value * 1000).toLocaleString() : 'No expiry';
@@ -46,14 +47,16 @@ function LinkDialog({
     );
 }
 
-function CopyField({ href, close }: { href: string; close: () => void }) {
+function CopyField({ href, close, saved }: { href: string; close: () => void; saved?: () => void }) {
     const field = useRef<HTMLInputElement>(null);
     const [status, set] = useState('');
     async function copy() {
         try {
             await navigator.clipboard.writeText(href);
             set('Copied');
+            saved?.();
         } catch {
+            field.current?.focus();
             field.current?.select();
             set('Select and copy the link above.');
         }
@@ -66,6 +69,10 @@ function CopyField({ href, close }: { href: string; close: () => void }) {
                 value={href}
                 readOnly
                 onFocus={(e) => e.target.select()}
+                onCopy={(e) => {
+                    const field = e.currentTarget;
+                    if (field.selectionStart === 0 && field.selectionEnd === href.length) saved?.();
+                }}
             />
             {status && <small role="status">{status}</small>}
             <div className="confirmation-actions">
@@ -91,9 +98,137 @@ export function CopyDialog({ href, close }: { href: string; close: () => void })
     );
 }
 
-const permissionNames = ['Read', 'Get', 'Write', 'Delete'];
-function labels(mask: number) {
-    return permissionNames.filter((_, i) => mask & (1 << i)).join(', ');
+function permissionNames(folder: boolean) {
+    return [
+        folder ? 'Browse and preview' : 'Preview',
+        'Download',
+        'Upload new files',
+        folder ? 'Delete files' : 'Delete this file',
+    ];
+}
+export type LinkAccess = {
+    direct: number;
+    inherited: number;
+    ancestor?: string;
+    permissions: number;
+    failed?: boolean;
+};
+type AccessMap = Record<string, LinkAccess | undefined>;
+
+export function useLinkStatus(volume: string, items: Item[], path: string, paused: boolean) {
+    const [snapshot, set] = useState<{ volume: string; path: string; items: Item[]; results: AccessMap }>();
+    useEffect(() => {
+        if (!volume || (paused && snapshot?.volume === volume && snapshot.results[path])) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        async function load() {
+            const results: AccessMap = Object.create(null);
+            // Only Load more preserves earlier row objects. Refreshes, edits and a
+            // return from sharing must check existing links again, even at the same path.
+            const appended =
+                snapshot?.volume === volume &&
+                snapshot.path === path &&
+                snapshot.items.length > 0 &&
+                snapshot.items.length < items.length &&
+                snapshot.items.every((row, i) => row === items[i]);
+            if (appended) Object.assign(results, snapshot.results);
+            const names = [path, ...items.map((item) => item.Path)].filter(
+                (name) => !results[name] || results[name]?.failed,
+            );
+            for (let i = 0; i < names.length; i += 201) {
+                const paths = names.slice(i, i + 201);
+                try {
+                    const page = await api<AccessMap>('/shares/status', { volume, paths }, 'POST', signal);
+                    for (const name of paths)
+                        results[name] = Object.hasOwn(page, name)
+                            ? page[name]
+                            : { direct: 0, inherited: 0, permissions: 0 };
+                } catch {
+                    if (signal.aborted) return;
+                    for (const name of paths)
+                        results[name] = { failed: true, direct: 0, inherited: 0, permissions: 0 };
+                }
+                if (signal.aborted) return;
+            }
+            set({ volume, path, items, results });
+        }
+        load();
+        return () => controller.abort();
+    }, [volume, items, path, paused]);
+    return snapshot?.volume === volume ? snapshot.results : (Object.create(null) as AccessMap);
+}
+
+function summary(access: LinkAccess) {
+    const { direct, inherited, ancestor } = access;
+    const parts = [];
+    if (direct) parts.push(direct + ' direct public link' + (direct === 1 ? '' : 's'));
+    if (inherited)
+        parts.push(inherited + ' via ' + ancestor + (inherited > 1 ? ' or other parent folders' : ''));
+    return parts.join(' · ');
+}
+
+export function LinkStatus({
+    access,
+    manage,
+    folder = true,
+}: {
+    access?: LinkAccess;
+    manage?: ComponentProps<'a'>;
+    folder?: boolean;
+}) {
+    const description = access && summary(access);
+    if (!manage)
+        return description ? (
+            <span
+                className="link-indicator"
+                role="img"
+                aria-label={'Your public links · ' + description}
+                title={'Your public links · ' + description}
+            >
+                <Link2 aria-hidden="true" />
+            </span>
+        ) : null;
+    return (
+        <section className="link-detail">
+            <h3>Your public links</h3>
+            <p>
+                {!access
+                    ? 'Checking links…'
+                    : access.failed
+                      ? 'Couldn’t check your links.'
+                      : description || 'No active links from your account.'}
+            </p>
+            {access && !!access.permissions && (
+                <small>Across these links · {labels(access.permissions, folder)}</small>
+            )}
+            <a {...manage}>Manage public links</a>
+        </section>
+    );
+}
+
+function PrivateLabel({ value, change }: { value: string; change: (value: string) => void }) {
+    return (
+        <label>
+            Private label (optional)
+            <input
+                name="label"
+                placeholder="e.g. Design review"
+                maxLength={80}
+                value={value}
+                onChange={(e) => change(e.target.value)}
+            />
+        </label>
+    );
+}
+type Reference = { id: string; label: string };
+function reference(link: Reference) {
+    return (link.label || 'Link') + ' · #' + link.id.slice(0, 10);
+}
+
+function labels(mask: number, folder: boolean) {
+    return permissionNames(folder)
+        .filter((_, i) => mask & (1 << i))
+        .join(', ');
 }
 function Permissions({
     folder,
@@ -115,9 +250,15 @@ function Permissions({
     return (
         <fieldset className="guest-permissions">
             <legend>Guest permissions</legend>
-            {permissionNames.map((name, i) => {
+            {permissionNames(folder).map((name, i) => {
                 const bit = 1 << i;
                 if (bit === guest.write && !folder) return null;
+                if (!folder && bit === guest.read && !(available & bit))
+                    return (
+                        <p key={name} className="muted">
+                            No preview for this file type. Select Download to let guests open a copy.
+                        </p>
+                    );
                 return (
                     <label key={name}>
                         <input
@@ -135,9 +276,12 @@ function Permissions({
                 );
             })}
             {!value ? (
-                <small role="alert">Select at least one permission.</small>
+                <small>Select at least one action.</small>
             ) : value === guest.write ? (
-                <small>Upload only. Guests won’t see any files in this folder.</small>
+                <small>
+                    Upload only. This link cannot show other files. People with access through another link or
+                    account may see new uploads.
+                </small>
             ) : (
                 !!(value & guest.read) &&
                 !(value & guest.get) && <small>Guests can still save content their browser previews.</small>
@@ -146,38 +290,102 @@ function Permissions({
     );
 }
 
-export function ShareDialog({ item, rights, close }: { item: Item; rights: number; close: () => void }) {
-    const [permissions, change] = useState(guest.read | guest.get);
-    const [created, set] = useState<{ url: string; expires: number }>();
+function focusReview(element: HTMLElement | null) {
+    element?.focus();
+}
+
+export function ShareDialog({
+    item,
+    rights,
+    close,
+    access,
+}: {
+    item: Item;
+    rights: number;
+    close: () => void;
+    access?: LinkAccess;
+}) {
+    const preview =
+        item.Dir ||
+        (item.Name.includes('.') && ['image', 'video', 'audio', 'text'].includes(kind(item.Name)));
+    const available = (rights & (guest.write | guest.delete)) | guest.get | (preview ? guest.read : 0);
+    const [label, rename] = useState('');
+    const [permissions, change] = useState(preview ? guest.read | guest.get : 0);
+    const [created, set] = useState<Reference & { url: string; expires: number }>();
     const [error, fail] = useState('');
     const [busy, save] = useState(false);
     const [protect, toggle] = useState(false);
+    const [saved, markSaved] = useState(false);
+    const [review, checkClose] = useState(false);
+    const dismiss = () => (created && !saved ? checkClose(true) : close());
+    useEffect(() => {
+        if (!created || saved) return;
+        const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [created, saved]);
     return (
-        <LinkDialog close={close} busy={busy}>
+        <LinkDialog close={dismiss} busy={busy}>
             <div className="confirmation-title">
                 <Share2 />
                 <h2 id="link-title">
                     {created ? 'Public link created' : 'Share ' + (item.Dir ? 'folder' : 'file')}
                 </h2>
             </div>
-            <strong className="block my-3 wrap-anywhere">{item.Name}</strong>
+            <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
             {created ? (
                 <>
+                    <p className="wrap-anywhere">{reference(created)}</p>
                     <p className="muted mb-4">
-                        {labels(permissions)} · {expiry(created.expires)}
+                        {labels(permissions, item.Dir)} · {expiry(created.expires)}
                         {protect ? ' · Password protected' : ''}
                     </p>
                     <p className="mb-3">
-                        Copy this link before closing. You can edit permissions or revoke it under Settings →
-                        Sharing.
+                        This address is shown only once. Manage access under Settings → Sharing.
                     </p>
-                    <CopyField href={created.url} close={close} />
+                    <CopyField
+                        href={created.url}
+                        close={dismiss}
+                        saved={() => {
+                            markSaved(true);
+                            checkClose(false);
+                        }}
+                    />
+                    {review && (
+                        <div className="link-review" tabIndex={-1} ref={focusReview}>
+                            <p role="alert">
+                                Did you save the address? You won’t be able to recover it after closing.
+                            </p>
+                            <div className="confirmation-actions">
+                                <Button tone="secondary" disabled={busy} onClick={close}>
+                                    I saved the link
+                                </Button>
+                                <Button
+                                    tone="danger"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                        save(true);
+                                        try {
+                                            await api('/shares/' + created.id, undefined, 'DELETE');
+                                            close();
+                                        } catch (e) {
+                                            fail(message(e));
+                                            save(false);
+                                        }
+                                    }}
+                                >
+                                    Revoke and close
+                                </Button>
+                            </div>
+                        </div>
+                    )}
+                    {error && <p role="alert">{error}</p>}
                 </>
             ) : (
                 <form
                     onSubmit={async (e) => {
                         e.preventDefault();
-                        if (busy) return;
+                        if (busy || !permissions) return;
                         const data = new FormData(e.currentTarget);
                         save(true);
                         fail('');
@@ -185,6 +393,7 @@ export function ShareDialog({ item, rights, close }: { item: Item; rights: numbe
                             set(
                                 await api('/shares', {
                                     id: item.ID,
+                                    label,
                                     permissions,
                                     password: data.get('password') || '',
                                     ttl: Number(data.get('ttl')),
@@ -198,21 +407,39 @@ export function ShareDialog({ item, rights, close }: { item: Item; rights: numbe
                     }}
                 >
                     <p className="muted mb-3">
-                        Anyone with this link can use the selected permissions without an account.
+                        Anyone with this link{protect && ' and password'} can use these actions without an
+                        account.
                         {item.Dir && ' This includes files added later.'}
                     </p>
                     <fieldset className="stack" disabled={busy}>
-                        <Permissions folder={item.Dir} available={rights} value={permissions} set={change} />
-                        <label>
-                            Link expires
-                            <Select name="ttl" defaultValue="604800">
-                                <option value="3600">In 1 hour</option>
-                                <option value="86400">In 1 day</option>
-                                <option value="604800">In 7 days</option>
-                                <option value="2592000">In 30 days</option>
-                                <option value="0">Never</option>
-                            </Select>
-                        </label>
+                        {access && !!access.permissions && (
+                            <p className="link-overlap">
+                                Your existing links · {summary(access)}
+                                <small>
+                                    Already allowed across them · {labels(access.permissions, item.Dir)}
+                                </small>
+                            </p>
+                        )}
+                        {access?.failed && <small>Couldn’t check your other public links.</small>}
+                        <Permissions
+                            folder={item.Dir}
+                            available={available}
+                            value={permissions}
+                            set={change}
+                        />
+                        <div className="link-settings">
+                            <PrivateLabel value={label} change={rename} />
+                            <label>
+                                Link expires
+                                <Select name="ttl" defaultValue="604800">
+                                    <option value="3600">In 1 hour</option>
+                                    <option value="86400">In 1 day</option>
+                                    <option value="604800">In 7 days</option>
+                                    <option value="2592000">In 30 days</option>
+                                    <option value="0">Never</option>
+                                </Select>
+                            </label>
+                        </div>
                         <label>
                             <input
                                 type="checkbox"
@@ -224,13 +451,12 @@ export function ShareDialog({ item, rights, close }: { item: Item; rights: numbe
                         {protect && (
                             <label>
                                 Link password
-                                <input
+                                <PasswordInput
+                                    aria-label="Link password"
                                     name="password"
                                     type="password"
                                     required
-                                    minLength={12}
                                     autoComplete="new-password"
-                                    placeholder="At least 12 characters"
                                 />
                             </label>
                         )}
@@ -250,7 +476,8 @@ export function ShareDialog({ item, rights, close }: { item: Item; rights: numbe
     );
 }
 
-type Share = {
+type Share = Reference & {
+    effective: number;
     permissions: number;
     available?: number;
     folder: number;
@@ -260,17 +487,10 @@ type Share = {
     expires: number;
     protected: number;
 };
-function EditPermissions({
-    link,
-    close,
-    saved,
-}: {
-    link: Share;
-    close: () => void;
-    saved: (rights: number) => void;
-}) {
+function EditPermissions({ link, close, saved }: { link: Share; close: () => void; saved: () => void }) {
     const available = link.available || 0;
-    const [value, set] = useState(link.permissions & available);
+    const [value, set] = useState(link.effective);
+    const [label, rename] = useState(link.label);
     const [busy, save] = useState(false);
     const [error, fail] = useState('');
     return (
@@ -280,10 +500,17 @@ function EditPermissions({
                 <h2 id="link-title">Edit permissions</h2>
             </div>
             <strong className="my-3" title={link.location}>
-                {link.location}
+                {link.location} · {reference(link)}
             </strong>
             <p className="muted mb-3">Changes apply to everyone with this link.</p>
-            <fieldset disabled={busy}>
+            {link.permissions !== link.effective && (
+                <p className="mb-3">
+                    Saving replaces the previous selection, including unavailable actions (
+                    {labels(link.permissions & ~link.effective, !!link.folder)}).
+                </p>
+            )}
+            <fieldset className="stack" disabled={busy}>
+                <PrivateLabel value={label} change={rename} />
                 <Permissions folder={!!link.folder} available={available} value={value} set={set} />
             </fieldset>
             {error && <p role="alert">{error}</p>}
@@ -292,12 +519,12 @@ function EditPermissions({
                     Cancel
                 </Button>
                 <Button
-                    disabled={busy || !value || value === link.permissions}
+                    disabled={busy || !value || (value === link.permissions && label.trim() === link.label)}
                     onClick={async () => {
                         save(true);
                         try {
-                            await api('/shares/' + link.id, { permissions: value }, 'PUT');
-                            saved(value);
+                            await api('/shares/' + link.id, { permissions: value, label }, 'PUT');
+                            saved();
                         } catch (e) {
                             fail(message(e));
                             save(false);
@@ -336,23 +563,40 @@ export function PublicLinks() {
                     </p>
                 )
             )}
+            {!!shares?.length && (
+                <p className="muted mt-2">
+                    Only links you created appear here. Guests can’t see your labels or reference numbers.
+                </p>
+            )}
             {shares?.map((link) => (
                 <div className="line public-link-row" key={link.id}>
                     <div className="min-w-0 flex-1 wrap-anywhere">
-                        <strong title={link.location}>{link.location || 'Unavailable item'}</strong>
+                        <strong>{reference(link)}</strong>
+                        <p>{link.location || 'Unavailable item'}</p>
+                        <p>{labels(link.effective, !!link.folder) || 'No actions available'}</p>
+                        {link.effective !== link.permissions && (
+                            <small>Configured · {labels(link.permissions, !!link.folder)}</small>
+                        )}
                         <small>
-                            {labels(link.permissions)} · Created{' '}
-                            {new Date(link.created * 1000).toLocaleString()} · {expiry(link.expires)}
+                            Created {new Date(link.created * 1000).toLocaleString()} · {expiry(link.expires)}
                             {link.protected ? ' · Password protected' : ''}
                         </small>
                     </div>
                     {!!link.available && (
-                        <Button compact tone="secondary" onClick={() => edit(link)}>
+                        <Button
+                            compact
+                            tone="secondary"
+                            aria-label={'Edit permissions for ' + reference(link) + ' · ' + link.location}
+                            onClick={() => edit(link)}
+                        >
                             Edit permissions
                         </Button>
                     )}
                     <Button
                         compact
+                        aria-label={
+                            'Revoke link ' + reference(link) + ' · ' + (link.location || 'Unavailable item')
+                        }
                         tone="secondary"
                         onClick={() =>
                             ask({
@@ -360,8 +604,9 @@ export function PublicLinks() {
                                 action: 'Revoke link',
                                 children: (
                                     <>
-                                        Anyone using this link to <b>{link.location || 'this item'}</b> will
-                                        lose access. Other links will keep working.
+                                        Anyone using <b>{reference(link)}</b> for{' '}
+                                        <b>{link.location || 'this item'}</b> will lose access. Other links
+                                        will keep working.
                                     </>
                                 ),
                                 confirm: async () => {
@@ -379,8 +624,8 @@ export function PublicLinks() {
                 <EditPermissions
                     link={editing}
                     close={() => edit(undefined)}
-                    saved={(permissions) => {
-                        set((old) => old?.map((x) => (x.id === editing.id ? { ...x, permissions } : x)));
+                    saved={() => {
+                        load();
                         edit(undefined);
                     }}
                 />
@@ -408,15 +653,39 @@ export function LinkNotice({ children, back = false }: { children: ReactNode; ba
 // The embedded server handles signed-in downloads directly. After a local
 // sign-in (and on the dev server), start the same download from the client.
 export function DownloadLink({ id }: { id: string }) {
-    const href = base + '/downloads/' + id;
-    useEffect(() => download(href), [href]);
+    const path = '/downloads/' + id;
+    const [error, fail] = useState('');
+    const [busy, wait] = useState(true);
+    async function start() {
+        fail('');
+        wait(true);
+        try {
+            await request(path, undefined, 'HEAD');
+            download(base + path);
+        } catch (e) {
+            fail(
+                e instanceof ApiError && e.status < 500
+                    ? 'Download unavailable. Check the address and your access with the sender.'
+                    : 'Couldn’t reach the server. Check your connection and try again.',
+            );
+        } finally {
+            wait(false);
+        }
+    }
+    useEffect(() => {
+        start();
+    }, [path]);
     return (
         <LinkNotice back>
-            <p>If your download hasn’t started, try again.</p>
-            <ActionLink href={href}>
+            {error ? (
+                <p role="alert">{error}</p>
+            ) : (
+                <p>{busy ? 'Checking download…' : 'If your download hasn’t started, try again.'}</p>
+            )}
+            <Button onClick={start} disabled={busy}>
                 <Download />
-                Download
-            </ActionLink>
+                {error ? 'Try again' : 'Download'}
+            </Button>
         </LinkNotice>
     );
 }
@@ -428,11 +697,16 @@ export function PublicLink({ profile }: { profile: Profile }) {
     const [error, fail] = useState('');
     const [busy, submit] = useState(false);
     async function load() {
+        fail('');
         try {
             set(await api<SharedItem>(path));
-        } catch {
+        } catch (e) {
             set(undefined);
-            fail('This link is unavailable. It may have expired or been revoked.');
+            fail(
+                e instanceof ApiError && e.status < 500
+                    ? 'This link is unavailable. Ask the sender for a new link.'
+                    : 'Couldn’t open this link. Check your connection and try again.',
+            );
         }
     }
     useEffect(() => {
@@ -475,7 +749,8 @@ export function PublicLink({ profile }: { profile: Profile }) {
             ) : (
                 !error && <span role="status">Opening link…</span>
             )}
-            {error && <p role="alert">{error}</p>}
+            {error &&
+                (info?.locked ? <p role="alert">{error}</p> : <LoadError retry={load}>{error}</LoadError>)}
         </LinkNotice>
     );
 }

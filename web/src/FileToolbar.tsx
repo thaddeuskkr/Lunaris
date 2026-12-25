@@ -1,12 +1,11 @@
-import { useState, type DragEvent } from 'react';
+import { useState, type ReactNode, type DragEvent } from 'react';
 import type { Volume } from './api';
 import type { useFileMenu } from './FileMenu';
 import {
-    ArrowUpDown,
+    ArrowDownWideNarrow,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
-    ClipboardPaste,
     HardDrive,
     Info,
     LayoutGrid,
@@ -25,11 +24,15 @@ type LocationProps = {
     drop: (event: DragEvent, path: string) => void;
 };
 
-function Breadcrumbs({ volume, parts, open, drop }: LocationProps) {
+function Breadcrumbs({ volume, parts, open, drop, searching }: LocationProps & { searching: boolean }) {
     const [expanded, expand] = useState(false);
     const RootIcon = volume?.Personal ? Lock : HardDrive;
     return (
-        <nav className={'crumbs' + (expanded ? ' expanded' : '')} aria-label="Folder path">
+        <nav
+            className={'crumbs' + (expanded ? ' expanded' : '')}
+            data-search={searching || undefined}
+            aria-label="Folder path"
+        >
             {parts.length > 0 && (
                 <button
                     className="trail-toggle"
@@ -65,11 +68,12 @@ type ToolbarProps = LocationProps & {
     toggleDetails?: () => void;
     write: boolean;
     storageFull: boolean;
+    sortDescription: string;
     itemCount: string;
     q: string;
     grid: boolean;
     view: (grid: boolean) => void;
-    paste?: () => void;
+    status?: ReactNode;
     refresh: () => void;
     trigger: ReturnType<typeof useFileMenu>['trigger'];
 };
@@ -86,8 +90,9 @@ export function FileToolbar({
     toggleDetails,
     write,
     storageFull,
+    sortDescription,
     itemCount,
-    paste,
+    status,
     refresh,
     trigger,
 }: ToolbarProps) {
@@ -105,53 +110,59 @@ export function FileToolbar({
                 <h1 title={q ? 'Search results' : path || volume?.Name} key={path + ':' + q}>
                     {q ? 'Search results' : parts.at(-1) || volume?.Name || 'Files'}
                 </h1>
+                {status}
             </div>
 
-            <div className="file-tools">
-                {path || q ? (
-                    <Breadcrumbs key={path} {...{ parts, open, drop, volume }} />
-                ) : (
-                    <span className="root-count" role="status">
-                        {itemCount}
-                    </span>
-                )}
-                <div className="view-actions">
-                    {paste && (
-                        <Button compact aria-label="Paste" title="Paste" onClick={paste}>
-                            <ClipboardPaste />
-                            <span>Paste</span>
-                        </Button>
+            {toggleDetails && (
+                <div className="file-tools">
+                    {path || q ? (
+                        <Breadcrumbs key={path} {...{ parts, open, drop, volume }} searching={!!q} />
+                    ) : (
+                        <span className="root-count" role="status">
+                            {itemCount}
+                        </span>
                     )}
-                    {toggleDetails && (
-                        <Icon
-                            label="Toggle details"
-                            icon={Info}
-                            active={inspecting}
-                            aria-pressed={inspecting}
-                            onClick={toggleDetails}
+                    <div className="view-actions">
+                        {toggleDetails && (
+                            <Icon
+                                label="Toggle details"
+                                icon={Info}
+                                active={inspecting}
+                                aria-pressed={inspecting}
+                                onClick={toggleDetails}
+                            />
+                        )}
+                        <Icon label="Refresh" icon={RefreshCw} onClick={refresh} />
+                        <button
+                            className="sort"
+                            aria-label="Sort"
+                            aria-description={sortDescription}
+                            title={sortDescription}
+                            {...trigger('sort')}
+                        >
+                            <ArrowDownWideNarrow />
+                            <span>Sort</span>
+                        </button>
+                        <Segments
+                            label="File view"
+                            choices={[
+                                { value: 'list', label: 'List view', icon: List },
+                                { value: 'grid', label: 'Grid view', icon: LayoutGrid },
+                            ]}
+                            value={grid ? 'grid' : 'list'}
+                            onChange={(mode) => {
+                                view(mode === 'grid');
+                                localStorage.view = mode;
+                            }}
                         />
-                    )}
-                    <Icon label="Refresh" icon={RefreshCw} onClick={refresh} />
-                    <button className="sort" aria-label="Sort" title="Sort" {...trigger('sort')}>
-                        <ArrowUpDown />
-                        <span>Sort</span>
-                    </button>
-                    <Segments
-                        label="File view"
-                        choices={[
-                            { value: 'list', label: 'List view', icon: List },
-                            { value: 'grid', label: 'Grid view', icon: LayoutGrid },
-                        ]}
-                        value={grid ? 'grid' : 'list'}
-                        onChange={(mode) => {
-                            view(mode === 'grid');
-                            localStorage.view = mode;
-                        }}
-                    />
+                    </div>
                 </div>
-            </div>
+            )}
             {write && (
                 <div className="create-actions">
+                    {storageFull && (
+                        <small className="capacity-message">Storage full. Free up space to upload.</small>
+                    )}
                     <Button tone="secondary" title="New" aria-label="New" {...trigger('new')}>
                         <Plus />
                         <span>New</span>
