@@ -1,0 +1,20 @@
+services:
+  lunaris:
+    build: .
+    user: "${LUNARIS_UID:-1000}:${LUNARIS_GID:-1000}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      LUNARIS_LISTEN: 0.0.0.0:8080
+      LUNARIS_PUBLIC_URL: "${LUNARIS_PUBLIC_URL:-http://127.0.0.1:8080}"
+      LUNARIS_DATA_DIR: /app/data
+      LUNARIS_STORAGE_BASE: /app/storage
+    volumes:
+      - ./data:/app/data
+      - ./storage:/app/storage
+    tmpfs:
+      - /tmp:size=64m,mode=1777

@@ -1,0 +1,236 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path"
+	"strings"
+	"time"
+)
+
+// These bits are local to public links. They never grant workspace access.
+const (
+	guestRead = 1 << iota
+	guestGet
+	guestWrite
+	guestDelete
+)
+
+func guestPermissions(v volume, folder bool) int {
+	if v.Rights&(List|Read|Share) != List|Read|Share {
+		return 0
+	}
+	rights := guestRead | guestGet
+	if folder && v.Rights&Write != 0 {
+		rights |= guestWrite
+	}
+	if v.Rights&Delete != 0 {
+		rights |= guestDelete
+	}
+	return rights
+}
+func checkPermissions(v volume, folder bool, rights int) {
+	require(rights > 0 && rights <= 15, 400, "Select at least one valid permission")
+	require(folder || rights&guestWrite == 0, 400, "Uploads require a folder")
+	require(rights&^guestPermissions(v, folder) == 0, 403, "You cannot grant these permissions")
+}
+
+type guestTarget struct {
+	link  publicShare
+	drive volume
+	root  string
+	info  fs.FileInfo
+}
+
+// Caller holds rootsMu. Reopen the creator's storage and intersect the grant
+// with current rights, including when the visitor is signed in as an admin.
+func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn func(guestTarget)) {
+	link := s.lookupShare(r)
+	if link.hash != "" {
+		c, err := r.Cookie("unlocked")
+		if err != nil || len(s.rows("SELECT 1 FROM share_sessions WHERE id=? AND share=? AND expires>?", digest(c.Value), link.id, now())) == 0 {
+			require(need == 0, 403, "Password required")
+			respond(w, object{"locked": true})
+			return
+		}
+	}
+	link.owner.home = s.openHome(link.owner.ID)
+	if link.owner.home != nil {
+		defer link.owner.home.Root.Close()
+	}
+	v, p, st := s.linkedItem(link.owner, link.fid, List|Read|Share)
+	require(linkIdentity(st) == link.identity, 404, "Link unavailable")
+	link.permissions &= guestPermissions(v, st.IsDir())
+	require(link.permissions != 0 && link.permissions&need == need, 403, "Permission denied")
+	fn(guestTarget{link, v, p, st})
+}
+
+func (s *Server) guestRoutes() {
+	const base = "/api/v1/public/{token}"
+	route := func(pattern string, need int, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
+		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			s.rootsMu.RLock()
+			defer s.rootsMu.RUnlock()
+			if r.Method == "DELETE" {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+			}
+			s.withGuest(w, r, need, func(g guestTarget) { fn(w, r, g) })
+		})
+	}
+	route("GET "+base, 0, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		metadata := object{"name": path.Base(g.root), "folder": g.info.IsDir(), "permissions": g.link.permissions, "expires": g.link.expires}
+		if !g.info.IsDir() {
+			metadata["size"] = g.info.Size()
+		}
+		respond(w, metadata)
+	})
+	route("GET "+base+"/files", guestRead, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		require(g.info.IsDir(), 400, "Select a folder")
+		v := folderScope(g.drive, g.root, g.info)
+		defer v.Root.Close()
+		p := r.URL.Query().Get("path")
+		if st := v.inspect(p, false); !st.IsDir() {
+			respond(w, object{"item": item{Name: st.Name(), Path: p, Size: st.Size(), Modified: st.ModTime().UnixMilli()}})
+			return
+		}
+		page, total, cursor := v.listPage(r, p, "", false)
+		respond(w, object{"items": page, "total": total, "cursor": cursor})
+	})
+	route("GET "+base+"/download", guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		g.target(r.URL.Query().Get("path"), func(v volume, p string, st fs.FileInfo) {
+			linkedDownload(w, r, v, p, st)
+		})
+	})
+	route("GET "+base+"/preview", guestRead, guestPreview)
+	route("DELETE "+base+"/file", guestDelete, s.guestDeleteFile)
+	route("PUT "+base+"/file", guestWrite, s.guestUpload)
+}
+
+// A single-file link accepts only its exact target. For folders, resolve
+// every guest path inside a separate directory handle pinned to the share.
+func (g guestTarget) target(rel string, fn func(volume, string, fs.FileInfo)) {
+	if rel == "" {
+		fn(g.drive, g.root, g.info)
+		return
+	}
+	require(g.info.IsDir(), 400, "Invalid file link")
+	v := folderScope(g.drive, g.root, g.info)
+	defer v.Root.Close()
+	fn(v, rel, v.inspect(rel, false))
+}
+
+func guestPreview(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	rel := r.URL.Query().Get("path")
+	g.target(rel, func(v volume, p string, st fs.FileInfo) {
+		require(!st.IsDir(), 400, "Choose a file")
+		file, err := v.Root.Open(p)
+		check(err)
+		defer file.Close()
+		opened, err := file.Stat()
+		check(err)
+		require(linkIdentity(opened) == linkIdentity(st), 404, "File changed")
+		var content io.ReadSeeker = file
+		ext := strings.ToLower(path.Ext(p))
+		if previewTypes[ext] == "" {
+			switch ext {
+			case ".txt", ".md", ".log", ".ts", ".js", ".jsx", ".tsx", ".yaml", ".yml", ".go", ".py", ".rs", ".rb", ".csv", ".json", ".sql", ".sh", ".css", ".html", ".xml", ".toml", ".ini", ".conf", ".env":
+				content = io.NewSectionReader(file, 0, min(opened.Size(), 262144))
+			default:
+				fail(415, "Preview unavailable for this file type")
+			}
+		}
+		serve(w, r, p, opened, content, true)
+	})
+}
+
+func (s *Server) guestDeleteFile(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	rel := r.URL.Query().Get("path")
+	g.target(rel, func(v volume, p string, st fs.FileInfo) {
+		require(!st.IsDir(), 400, "Only individual files can be deleted")
+		check(v.Root.Remove(p))
+		run(s.db, "DELETE FROM files WHERE vid=? AND path=?", v.ID, path.Join(g.root, rel))
+	})
+	respond(w, true)
+}
+
+// Blind uploads always target the shared folder. Only browsers with Read
+// can select a subdirectory. Never accept an absolute drive path or policy.
+func (g guestTarget) destination(r *http.Request) string {
+	q := r.URL.Query()
+	dir, name := q.Get("path"), q.Get("name")
+	require(g.info.IsDir() && safeName(name), 400, "Choose a valid filename")
+	require(dir == "" || g.link.permissions&guestRead != 0, 403, "Cannot select a subfolder")
+	valid(dir)
+	folder := path.Join(g.root, dir)
+	require(g.drive.inspect(folder, false).IsDir(), 400, "Choose a folder")
+	target := path.Join(folder, name)
+	valid(target)
+	return target
+}
+
+// Reserve before reading the request body, then reauthorize before publishing.
+// Staged guest data cannot be resumed or accessed through the user's queue.
+func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	size := r.ContentLength
+	require(size >= 0 && size <= 8<<40, 400, "Provide a file size up to 8 TiB")
+	j := job{ID: token(), Size: size, Policy: "guest"}
+	v := g.drive
+	target := g.destination(r)
+	func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.quota(r.Context(), g.link.owner, v, size, "")
+		run(s.db, `INSERT INTO uploads(id,uid,vid,path,size,mtime,chunk,hashes,key,policy,ttl,state,created)
+   VALUES(?,?,?,?,?,0,1048576,'','','guest',0,'guest',?)`, j.ID, g.link.owner.ID, v.ID, target, size, now())
+	}()
+	defer func() {
+		v.Root.Remove(j.part())
+		run(s.db, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
+	}()
+	f, err := v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	check(err)
+	defer f.Close()
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Hour))
+	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+	n, err := io.Copy(f, io.LimitReader(r.Body, size+1))
+	require(err == nil && n == size, 400, "Incomplete upload")
+	check(f.Sync())
+	st, err := f.Stat()
+	check(err)
+	check(f.Close())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withGuest(w, r, guestWrite, func(g guestTarget) {
+		require(g.drive.ID == v.ID && g.destination(r) == target, 409, "Shared folder moved. Retry the upload.")
+		s.quota(r.Context(), g.link.owner, g.drive, size, j.ID)
+		// Atomic link creation never overwrites. Return the same response on
+		// collisions so an upload-only visitor does not learn existing names.
+		dst := target
+		for i := 1; ; i++ {
+			valid(dst)
+			run(s.db, "UPDATE uploads SET state='publishing',target=?,stamp=? WHERE id=?", dst, stamp(st), j.ID)
+			err := v.Root.Link(j.part(), dst)
+			if err == nil {
+				break
+			}
+			run(s.db, "UPDATE uploads SET state='guest' WHERE id=?", j.ID)
+			if !errors.Is(err, fs.ErrExist) {
+				check(err)
+			}
+			ext := path.Ext(target)
+			dst = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(target, ext), i, ext)
+		}
+		removePart(v, j)
+		if dir, err := v.Root.Open(path.Dir(dst)); err == nil {
+			_ = dir.Sync()
+			dir.Close()
+		}
+		s.complete(v, j)
+	})
+	respond(w, true)
+}

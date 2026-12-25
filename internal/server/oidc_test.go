@@ -1,0 +1,125 @@
+package server
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"golang.org/x/oauth2"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+
+	"sync"
+	"testing"
+	"testing/fstest"
+)
+
+// Signed local provider exercises real discovery, authorization redirect, PKCE,
+// token validation, account provisioning and replay rejection without a tenant.
+func TestOIDCFlow(t *testing.T) {
+	key, e := rsa.GenerateKey(rand.Reader, 2048)
+	check(e)
+	encode := base64.RawURLEncoding.EncodeToString
+	segment := func(v object) string { b, e := json.Marshal(v); check(e); return encode(b) }
+	var auth url.Values
+	var mu sync.Mutex
+	mux := http.NewServeMux()
+	provider := httptest.NewServer(mux)
+	defer provider.Close()
+	issuer := provider.URL
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, object{"issuer": issuer, "authorization_endpoint": issuer + "/auth", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, object{"keys": []object{{"kty": "RSA", "alg": "RS256", "kid": "local", "n": encode(key.N.Bytes()), "e": "AQAB"}}})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.FormValue("code") != "demo" || oauth2.S256ChallengeFromVerifier(r.FormValue("code_verifier")) != auth.Get("code_challenge") {
+			t.Error("PKCE failed")
+		}
+		signed := segment(object{"alg": "RS256", "kid": "local"}) + "." + segment(object{"iss": issuer, "sub": "abc", "aud": "lunaris", "iat": now(), "exp": now() + 60, "nonce": auth.Get("nonce"), "groups": []string{"operators"}, "preferred_username": "operator"})
+		sum := sha256.Sum256([]byte(signed))
+		sig, e := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		check(e)
+		respond(w, object{"access_token": "demo-token", "token_type": "Bearer", "id_token": signed + "." + encode(sig)})
+	})
+	dir := t.TempDir()
+	t.Setenv("LUNARIS_DATA_DIR", dir+"/db")
+	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example")
+	t.Setenv("LUNARIS_STORAGE_BASE", "")
+	s, e := New(fstest.MapFS{})
+	check(e)
+	defer s.Close()
+	f := fixture{T: t, s: s}
+	f.call("POST", "setup", object{"token": s.SetupToken(), "volumes": []rootInput{{"Home", t.TempDir()}}, "oidc": object{"issuer": issuer, "client": "lunaris", "secret": "demo", "only": true, "admin": []string{"operators"}, "allowed": []string{"operators"}}}, 200)
+	f.call("POST", "login", object{}, 403)
+	dest := "/item/" + token()
+	w := f.call("GET", "oidc?return="+url.QueryEscape(dest), nil, 302)
+	location, e := url.Parse(w.Header().Get("Location"))
+	check(e)
+	mu.Lock()
+	auth = location.Query()
+	mu.Unlock()
+	if auth.Get("nonce") == "" || auth.Get("code_challenge_method") != "S256" {
+		t.Fatal("bad authorization request")
+	}
+	r := f.request("GET", "oidc/callback?code=demo&state="+auth.Get("state"), nil)
+	for _, cookie := range w.Result().Cookies() {
+		r.AddCookie(cookie)
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 303 || w.Header().Get("Location") != dest {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "lunaris" && c.Secure {
+			f.cookie = c.Value
+		}
+	}
+	u := s.current(f.request("GET", "me", nil))
+	if !u.Admin || u.Name != "operator" {
+		t.Fatalf("wrong account %+v", u)
+	}
+	home := f.home()
+	gid := s.rows("SELECT id FROM groups WHERE name='operators'")[0]["id"]
+	f.post("admin/group", object{"id": gid, "name": "operators", "storageLimit": 123})
+	f.usage(0, 123)
+	s.syncIdentity("abc", oidcProfile{Name: "renamed"}, []string{"operators"})
+	if f.home() != home {
+		t.Fatal("OIDC identity lost its personal volume")
+	}
+	f.usage(0, 123)
+	// A display-only rename should work even while discovery is offline.
+	redirect := f.call("GET", "oidc?return=//other.example", nil, 302)
+	for _, cookie := range redirect.Result().Cookies() {
+		if cookie.Name == "flow_destination" && cookie.Value != "/" {
+			t.Fatal("accepted external destination")
+		}
+	}
+	provider.Close()
+	settings := *s.settings.Load()
+	settings.OIDC.Name = " Pocket ID "
+	settings.OIDC.Secret = ""
+	f.call("PUT", "admin/settings", settings, 200)
+	f.call("GET", "admin/settings", nil, 200)
+	if len(s.rows("SELECT 1 FROM flows")) != 1 || s.settings.Load().OIDC.Secret != "demo" {
+		t.Fatal("provider rename disrupted pending login or secret")
+	}
+	f.cookie = ""
+	var public struct{ ProviderName string }
+	check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &public))
+	if public.ProviderName != "Pocket ID" {
+		t.Fatal("missing provider name")
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code < 400 {
+		t.Fatal("state reused")
+	}
+}

@@ -1,0 +1,97 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"io/fs"
+	"os"
+	"strings"
+)
+
+// Shared paths may disappear or change outside Lunaris. As with listing,
+// ignore links and special files. Never descend through a replaced parent.
+func sharedFile(root *os.Root, p string) (fs.FileInfo, error) {
+	var st fs.FileInfo
+	var err error
+	prefix := ""
+	for _, name := range strings.Split(p, "/") {
+		if !safeName(name) || st != nil && !st.IsDir() {
+			return nil, nil
+		}
+		prefix += name
+		st, err = root.Lstat(prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		prefix += "/"
+	}
+	if !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	return st, nil
+}
+
+// Import legacy publications once. An old path alone is insufficient
+// evidence of ownership, especially after replacement or external edits.
+func (s *Server) importOwnership() {
+	if len(s.rows("SELECT 1 FROM settings WHERE key='ownership'")) > 0 {
+		return
+	}
+	s.tx(func(t *sql.Tx) {
+		rows, e := t.Query(`SELECT v.root,j.vid,j.target,j.uid,j.stamp FROM uploads j
+ JOIN volumes v ON v.id=j.vid WHERE j.state='done' AND j.vid NOT IN (SELECT vid FROM homes)
+ ORDER BY j.rowid`)
+		check(e)
+		defer rows.Close()
+		for rows.Next() {
+			var key, vid, p, uid, stored string
+			check(rows.Scan(&key, &vid, &p, &uid, &stored))
+			if root := s.roots[key]; root != nil {
+				if st, e := sharedFile(root, p); e == nil && st != nil && stamp(st) == stored {
+					attribute(t, vid, p, uid, st.Size())
+				}
+			}
+		}
+		check(rows.Err())
+		run(t, "INSERT INTO settings VALUES('ownership','1')")
+	})
+}
+
+// The stable file ID carries ownership across moves. Removing an ID (delete,
+// undo, expiry or volume replacement) cascades to its accounting record.
+func attribute(t *sql.Tx, vid, path, uid string, size int64) {
+	run(t, "INSERT OR IGNORE INTO files VALUES(?,?,?)", token(), vid, path)
+	run(t, `INSERT OR REPLACE INTO ownership(fid,uid,size)
+ SELECT id,?,? FROM files WHERE vid=? AND path=?`, uid, size, vid, path)
+}
+
+func (s *Server) used(ctx context.Context, u user) int64 {
+	require(u.home != nil, 409, "Personal storage unavailable")
+	used := u.home.size(ctx, "")
+	rows, e := s.db.QueryContext(ctx, `SELECT v.root,f.path,o.size FROM ownership o
+ JOIN files f ON f.id=o.fid JOIN volumes v ON v.id=f.vid WHERE o.uid=?`, u.ID)
+	check(e)
+	defer rows.Close()
+	for rows.Next() {
+		var key, p string
+		var size int64
+		check(rows.Scan(&key, &p, &size))
+		// Retain the recorded allocation while a shared mount is offline.
+		if root := s.roots[key]; root != nil {
+			st, e := sharedFile(root, p)
+			if e == nil {
+				if st == nil {
+					continue
+				}
+				size = st.Size()
+			}
+		}
+		used += size
+	}
+	check(rows.Err())
+	return used
+}

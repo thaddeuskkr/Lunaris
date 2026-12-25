@@ -1,0 +1,84 @@
+package server
+
+import (
+	"cmp"
+	"database/sql"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"unicode"
+)
+
+type oidcProfile struct {
+	Name, Username, Email, Picture string
+}
+
+func claimText(claims object, key string) string {
+	text, _ := claims[key].(string)
+	text = strings.TrimSpace(text)
+	if len(text) > 4096 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		return ""
+	}
+	return text
+}
+
+// The browser loads the picture directly, without a server-side URL fetch.
+var pictureHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`)
+
+func pictureOrigin(raw string) string {
+	u, e := url.Parse(raw)
+	if e != nil || u.User != nil || !pictureHost.MatchString(u.Host) {
+		return ""
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")) {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+func readProfile(sub string, claims object) oidcProfile {
+	value := func(k string) string { return claimText(claims, k) }
+	username, email := value("preferred_username"), value("email")
+	full := strings.TrimSpace(value("given_name") + " " + value("family_name"))
+	name := cmp.Or(value("preferred_name"), value("name"), full, value("nickname"), username, email, sub)
+	picture := value("picture")
+	if pictureOrigin(picture) == "" {
+		picture = ""
+	}
+	return oidcProfile{name, username, email, picture}
+}
+
+func (s *Server) accountProfile(u *user) {
+	if !u.OIDC {
+		return
+	}
+	err := s.db.QueryRow("SELECT username,email,picture FROM oidc_profiles WHERE uid=?", u.ID).Scan(&u.Username, &u.Email, &u.Picture)
+	if err != sql.ErrNoRows {
+		check(err)
+	}
+}
+
+// A member's picture claim must never add a new host to an administrator's
+// image policy. Trust the configured issuer and the viewer's own photo host.
+func (s *Server) pictureOrigins(u user) []string {
+	s.accountProfile(&u)
+	var origins []string
+	own := pictureOrigin(u.Picture)
+	if own != "" {
+		origins = append(origins, own)
+	}
+	if u.Admin {
+		if issuer := pictureOrigin(s.settings.Load().OIDC.Issuer); issuer != "" && issuer != own {
+			origins = append(origins, issuer)
+		}
+	}
+	return origins
+}
+
+func (s *Server) allowProfilePicture(w http.ResponseWriter, r *http.Request) {
+	if origins := s.pictureOrigins(s.current(r)); len(origins) > 0 {
+		h := w.Header()
+		h.Set("Content-Security-Policy", strings.Replace(h.Get("Content-Security-Policy"), "img-src 'self'", "img-src 'self' "+strings.Join(origins, " "), 1))
+	}
+}

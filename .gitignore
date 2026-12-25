@@ -1,0 +1,9 @@
+/lunaris
+/config.yaml
+/data/
+/storage/
+/web/dist/*
+!/web/dist/.keep
+/web/node_modules/
+.DS_Store
+*.log
