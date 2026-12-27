@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { exercise } from './testserver.mjs';
+
+await exercise('resume', async ({ p, api, vid, url, storage, shot }) => {
+    // A different API client started this upload. Its boundaries differ from
+    // those the browser would choose, and its rounded totals look identical.
+    const parts = [randomBytes(1048576), randomBytes(5392)];
+    const path = 'Field notes.bin';
+    const buffer = Buffer.concat(parts);
+    const { id } = await api('uploads', {
+        volume: vid,
+        path,
+        size: buffer.length,
+        chunk: parts[0].length,
+        hashes: parts.map((b) => createHash('sha256').update(b).digest('hex')),
+        policy: 'fail',
+        mtime: Date.now(),
+    });
+    await api('uploads/' + id + '/0', parts[0], 'PUT');
+    assert.equal((await api('uploads')).find((row) => row.id === id).chunk, parts[0].length);
+    const writes = [];
+    p.on('request', (r) => {
+        if (r.method() === 'PUT' && r.url().includes('/uploads/')) writes.push(r.url());
+    });
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.goto(url + '/transfers');
+    await p.getByText(/5.3 KB remaining/).waitFor();
+    await shot(p, 'partial');
+    const picker = p.locator('.pick input');
+    await picker.setInputFiles({
+        name: path,
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.alloc(buffer.length),
+    });
+    await p.getByText(/Could not match this file/).waitFor();
+    await p.getByText(/5.3 KB remaining/).waitFor();
+    assert.deepEqual(writes, []);
+    await picker.setInputFiles({ name: path, mimeType: 'application/octet-stream', buffer });
+    await p.getByText('1 upload completed').waitFor();
+    await p.getByText(/1 resumed/).waitFor();
+    assert.equal(await p.getByText(/0 uploaded/).count(), 0);
+    assert.deepEqual(writes, [url + '/api/v1/uploads/' + id + '/1']);
+    assert.deepEqual(await readFile(join(storage, path)), buffer);
+    await shot(p, 'done');
+});

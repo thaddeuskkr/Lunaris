@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -46,28 +47,108 @@ func (s *Server) personalBase() string {
 	return base
 }
 
+// Retain mount protection for removed accounts as well. Their files stay
+// on disk but their locations no longer participate in default moves.
+const privateBases = `SELECT value AS base FROM settings WHERE key='personalBase'
+ UNION SELECT base FROM home_locations`
+
+const privateMounts = `SELECT b.base,coalesce(m.marker,'') marker FROM (` + privateBases + `) b
+ LEFT JOIN storage_markers m ON m.location=b.base ORDER BY b.base`
+
+const activePrivateMounts = `SELECT b.base,coalesce(m.marker,'') marker FROM (
+ SELECT value base FROM settings WHERE key='personalBase'
+ UNION SELECT h.base FROM home_locations h JOIN users u ON u.id=h.uid) b
+ LEFT JOIN storage_markers m ON m.location=b.base ORDER BY b.base`
+
 func (s *Server) checkSharedPath(real string) {
 	for _, part := range strings.Split(real, "/") {
 		require(!strings.EqualFold(part, personalDir), 400, "Personal storage cannot be shared")
 	}
-	if base := s.personalBase(); base != "" {
-		require(!containsDir(real, base) || strings.EqualFold(real, base), 400, "Directory contains personal storage")
+	for _, r := range s.rows(privateBases) {
+		checkBaseOverlap(real, r["base"].(string))
 	}
+}
+
+func checkBaseOverlap(a, b string) {
+	require(a == b || !containsDir(a, b) && !containsDir(b, a), 400, "Use a separate directory or the exact root of an existing drive")
+}
+
+type privateBase struct {
+	root   *os.Root
+	marker string
+}
+
+func (b privateBase) save(t *sql.Tx, uid string, custom bool) {
+	require(mounted(b.root, b.root.Name(), b.marker), 409, "Private storage disconnected during the change")
+	storeMarker(t, b.root, b.marker)
+	if uid == "" {
+		run(t, "INSERT INTO settings VALUES('personalBase',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", b.root.Name())
+	} else {
+		run(t, `INSERT INTO home_locations(uid,base,custom) VALUES(?,?,?)
+        ON CONFLICT(uid) DO UPDATE SET base=excluded.base,custom=excluded.custom`, uid, b.root.Name(), custom)
+	}
+}
+
+// Resolve and check every overlap before touching the selected directory.
+// Only a shared root itself is safe to reuse: its reserved child is hidden.
+func (s *Server) prepareBase(p string, shared []string) privateBase {
+	root := s.openRoot(p, []string{s.Config.Data})
+	ok := false
+	defer func() {
+		if !ok {
+			root.Close()
+		}
+	}()
+	real := root.Name()
+	for _, part := range strings.Split(real, "/") {
+		require(!strings.HasPrefix(strings.ToLower(part), stage), 400, "Choose the parent directory outside reserved Lunaris folders")
+	}
+	for _, other := range shared {
+		checkBaseOverlap(real, other)
+	}
+	for _, row := range s.rows(privateBases) {
+		checkBaseOverlap(real, row["base"].(string))
+	}
+	marker := s.rootMarker(root, true)
+	ensureHomes(root)
+	// Existing installations may have a readable but unwritable homes folder.
+	probe := filepath.Join(personalDir, token())
+	require(root.Mkdir(probe, 0700) == nil, 409, "Cannot write to private storage. Check directory permissions.")
+	check(root.Remove(probe))
+	ok = true
+	return privateBase{root, marker}
+}
+
+func ensureHomes(parent *os.Root) {
+	if e := parent.Mkdir(personalDir, 0700); !errors.Is(e, fs.ErrExist) {
+		require(e == nil, 409, "Cannot create the private storage directory. Check directory permissions.")
+	}
+	st, e := parent.Lstat(personalDir)
+	require(e == nil && st.IsDir(), 409, "Invalid personal storage directory")
 }
 
 // Called with rootsMu held. Generate names independently of user names and
 // provider subjects. Never adopt an existing directory for a new account.
 func (s *Server) provision(uid string) {
-	if len(s.rows("SELECT 1 FROM homes WHERE uid=?", uid)) != 0 {
+	if s.exists("SELECT 1 FROM homes WHERE uid=?", uid) {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.rows("SELECT 1 FROM homes WHERE uid=?", uid)) != 0 {
+	if s.exists("SELECT 1 FROM homes WHERE uid=?", uid) {
 		return
 	}
-	base := s.personalBase()
-	if base == "" {
+	var base string
+	err := s.db.QueryRow("SELECT base FROM home_locations WHERE uid=?", uid).Scan(&base)
+	if err == sql.ErrNoRows {
+		moving := s.moving.Load()
+		require(moving == nil || moving.uid != "", 409, "Private storage is moving. Sign in again after the move.")
+		base = s.personalBase()
+	} else {
+		check(err)
+	}
+	fallback := base == ""
+	if fallback {
 		var key string
 		e := s.db.QueryRow("SELECT root,location FROM volumes WHERE enabled=1 AND id NOT IN (SELECT vid FROM homes) ORDER BY rowid LIMIT 1").Scan(&key, &base)
 		if e != sql.ErrNoRows {
@@ -84,13 +165,8 @@ func (s *Server) provision(uid string) {
 	}
 	parent := s.openRoot(base, []string{s.Config.Data})
 	defer parent.Close()
-	require(parent.Name() == base, 409, "Personal storage path changed")
-	if e := parent.Mkdir(personalDir, 0700); !errors.Is(e, fs.ErrExist) {
-		check(e)
-	}
-	st, e := parent.Lstat(personalDir)
-	check(e)
-	require(st.IsDir(), 409, "Invalid personal storage directory")
+	require(mounted(parent, base, s.marker(base)), 409, "Personal storage unavailable")
+	ensureHomes(parent)
 	id := token()
 	rel := filepath.Join(personalDir, id)
 	check(parent.Mkdir(rel, 0700))
@@ -101,18 +177,31 @@ func (s *Server) provision(uid string) {
 		}
 	}()
 	s.tx(func(t *sql.Tx) {
-		run(t, "INSERT OR IGNORE INTO settings VALUES('personalBase',?)", base)
+		if fallback {
+			run(t, "INSERT INTO settings VALUES('personalBase',?)", base)
+		}
+		run(t, "INSERT OR IGNORE INTO home_locations(uid,base) VALUES(?,?)", uid, base)
 		run(t, "INSERT INTO volumes(id,name,root,location) VALUES(?,?,?,?)", id, personalDir+"-"+id, id, filepath.Join(base, rel))
 		run(t, "INSERT INTO homes(uid,vid) VALUES(?,?)", uid, id)
 	})
 	committed = true
+	s.refreshIndex(id)
 }
 
 // Pin only the requesting account's directory for the lifetime of a request.
 // Opening every account at startup would consume a descriptor per user.
 func (s *Server) openHome(uid string) *volume {
-	var id, location, base string
-	e := s.db.QueryRow("SELECT v.id,v.location,(SELECT value FROM settings WHERE key='personalBase') FROM homes h JOIN volumes v ON v.id=h.vid WHERE h.uid=?", uid).Scan(&id, &location, &base)
+	if moving := s.moving.Load(); moving != nil && moving.affected[uid] {
+		return nil
+	}
+	return s.storedHome(uid)
+}
+
+func (s *Server) storedHome(uid string) *volume {
+	var id, location, base, marker string
+	e := s.db.QueryRow(`SELECT v.id,v.location,b.base,coalesce(m.marker,'') FROM homes h
+ JOIN volumes v ON v.id=h.vid JOIN home_locations b ON b.uid=h.uid
+ LEFT JOIN storage_markers m ON m.location=b.base WHERE h.uid=?`, uid).Scan(&id, &location, &base, &marker)
 	if e == sql.ErrNoRows {
 		return nil
 	}
@@ -127,6 +216,9 @@ func (s *Server) openHome(uid string) *volume {
 			}
 		}
 	}()
+	if !homeBaseReady(base, marker) {
+		return nil
+	}
 	root := s.openRoot(location, []string{s.Config.Data})
 	if root.Name() != location {
 		root.Close()

@@ -28,9 +28,9 @@ func TestAccountPreferences(t *testing.T) {
 	f.call("PUT", "admin/settings", *f.s.settings.Load(), 403)
 	// Simulate an existing installation with personal styles for both roles.
 	run(f.s.db, `INSERT INTO preferences(uid,kind,value) SELECT id,'appearance','{"HeadingFont":"Inter","Background":"#222222"}' FROM users`)
-	transfers := transferPreferences{4, 8, "replace", 86400}
+	transfers := transferPreferences{0, 0, 4, 8, "replace", 86400}
 	f.call("PUT", "preferences/transfers", transfers, 200)
-	for _, bad := range []transferPreferences{{0, 3, "rename", 0}, {2, 5, "rename", 0}, {4, 3, "bad", 0}, {2, 3, "rename", -1}} {
+	for _, bad := range []transferPreferences{{0, 0, 0, 3, "rename", 0}, {0, 0, 2, 5, "rename", 0}, {0, 0, 4, 3, "bad", 0}, {0, 0, 2, 3, "rename", -1}} {
 		f.call("PUT", "preferences/transfers", bad, 400)
 	}
 	f.call("PUT", "preferences/transfers", object{"uid": "someone"}, 400)

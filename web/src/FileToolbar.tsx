@@ -1,4 +1,4 @@
-import { useState, type ReactNode, type DragEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type DragEvent } from 'react';
 import type { Volume } from './api';
 import type { useFileMenu } from './FileMenu';
 import {
@@ -6,6 +6,7 @@ import {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    Ellipsis,
     HardDrive,
     Info,
     LayoutGrid,
@@ -24,8 +25,17 @@ type LocationProps = {
     drop: (event: DragEvent, path: string) => void;
 };
 
-function Breadcrumbs({ volume, parts, open, drop, searching }: LocationProps & { searching: boolean }) {
-    const [expanded, expand] = useState(false);
+function Breadcrumbs({
+    volume,
+    parts,
+    open,
+    drop,
+    searching,
+    clipped,
+}: LocationProps & { searching: boolean; clipped: boolean }) {
+    const [showAll, expand] = useState(false);
+    const collapsible = parts.length > 1 || (parts.length === 1 && (searching || clipped));
+    const expanded = collapsible && showAll;
     const RootIcon = volume?.Personal ? Lock : HardDrive;
     return (
         <nav
@@ -33,14 +43,14 @@ function Breadcrumbs({ volume, parts, open, drop, searching }: LocationProps & {
             data-search={searching || undefined}
             aria-label="Folder path"
         >
-            {parts.length > 0 && (
+            {collapsible && (
                 <button
                     className="trail-toggle"
                     aria-label="Full folder path"
                     aria-expanded={expanded}
                     onClick={() => expand(!expanded)}
                 >
-                    …
+                    <Ellipsis />
                 </button>
             )}
             {[volume?.Name, ...parts].map((name, i) => {
@@ -67,15 +77,21 @@ type ToolbarProps = LocationProps & {
     inspecting: boolean;
     toggleDetails?: () => void;
     write: boolean;
+    canUpload: boolean;
+    uploadDestination?: string;
     storageFull: boolean;
     sortDescription: string;
+    selectionMenu: ReactNode;
+    navigation?: ReactNode;
     itemCount: string;
-    q: string;
+    mobile: boolean;
+    searching: boolean;
     grid: boolean;
     view: (grid: boolean) => void;
     status?: ReactNode;
     refresh: () => void;
     trigger: ReturnType<typeof useFileMenu>['trigger'];
+    triggerNew: ReturnType<typeof useFileMenu>['trigger'];
 };
 
 export function FileToolbar({
@@ -83,20 +99,44 @@ export function FileToolbar({
     volume,
     open,
     drop,
-    q,
+    searching,
     grid,
     view,
     inspecting,
     toggleDetails,
     write,
+    canUpload,
+    uploadDestination,
     storageFull,
     sortDescription,
+    selectionMenu,
+    navigation,
     itemCount,
+    mobile,
     status,
     refresh,
     trigger,
+    triggerNew,
 }: ToolbarProps) {
+    const uploadLabel = uploadDestination ? 'Upload to ' + uploadDestination : 'Upload';
     const path = parts.join('/');
+    const heading = useRef<HTMLHeadingElement>(null);
+    const [clipped, setClipped] = useState(false);
+    // The heading already shows the only folder unless the name is truncated.
+    useLayoutEffect(() => {
+        const title = heading.current;
+        if (!title || searching || parts.length !== 1) return;
+        const measure = () => setClipped(title.scrollWidth > title.clientWidth);
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(title);
+        return () => observer.disconnect();
+    }, [path, searching]);
+    const count = toggleDetails && mobile && !searching && (
+        <span role="status" className="folder-count">
+            {itemCount}
+        </span>
+    );
     return (
         <div className="titlebar">
             <div className="heading">
@@ -107,20 +147,46 @@ export function FileToolbar({
                         onClick={() => open(parts.slice(0, -1).join('/'))}
                     />
                 )}
-                <h1 title={q ? 'Search results' : path || volume?.Name} key={path + ':' + q}>
-                    {q ? 'Search results' : parts.at(-1) || volume?.Name || 'Files'}
+                <h1
+                    ref={heading}
+                    title={searching ? 'Search results' : path || volume?.Name}
+                    key={path + ':' + searching}
+                >
+                    {searching ? 'Search results' : parts.at(-1) || volume?.Name || 'Files'}
                 </h1>
-                {status}
+                {navigation}
+                {count && !write ? (
+                    <div className="folder-access">
+                        {status}
+                        {count}
+                    </div>
+                ) : (
+                    <>
+                        {!(mobile && searching) && status}
+                        {count}
+                    </>
+                )}
             </div>
 
             {toggleDetails && (
                 <div className="file-tools">
-                    {path || q ? (
-                        <Breadcrumbs key={path} {...{ parts, open, drop, volume }} searching={!!q} />
-                    ) : (
+                    {path || searching ? (
+                        <Breadcrumbs
+                            key={path + ':' + searching}
+                            {...{ parts, open, drop, volume, searching, clipped }}
+                        />
+                    ) : mobile ? null : (
                         <span className="root-count" role="status">
                             {itemCount}
                         </span>
+                    )}
+                    {mobile && searching && (
+                        <div className="mobile-search-status">
+                            <span role="status" className="folder-count">
+                                {itemCount}
+                            </span>
+                            {status}
+                        </div>
                     )}
                     <div className="view-actions">
                         {toggleDetails && (
@@ -133,52 +199,73 @@ export function FileToolbar({
                             />
                         )}
                         <Icon label="Refresh" icon={RefreshCw} onClick={refresh} />
+                        {selectionMenu}
                         <button
                             className="sort"
-                            aria-label="Sort"
+                            aria-label="View and sort"
                             aria-description={sortDescription}
                             title={sortDescription}
                             {...trigger('sort')}
                         >
                             <ArrowDownWideNarrow />
-                            <span>Sort</span>
+                            <span>View and sort</span>
                         </button>
-                        <Segments
-                            label="File view"
-                            choices={[
-                                { value: 'list', label: 'List view', icon: List },
-                                { value: 'grid', label: 'Grid view', icon: LayoutGrid },
-                            ]}
-                            value={grid ? 'grid' : 'list'}
-                            onChange={(mode) => {
-                                view(mode === 'grid');
-                                localStorage.view = mode;
-                            }}
-                        />
+                        <ViewSwitch grid={grid} view={view} />
                     </div>
                 </div>
             )}
-            {write && (
-                <div className="create-actions">
+            {(write || canUpload) && (
+                <div className="create-actions" data-targeted={!!uploadDestination || undefined}>
                     {storageFull && (
                         <small className="capacity-message">Storage full. Free up space to upload.</small>
                     )}
-                    <Button tone="secondary" title="New" aria-label="New" {...trigger('new')}>
+                    <Button
+                        tone="secondary"
+                        disabled={!canUpload}
+                        title={uploadDestination ? 'New in ' + uploadDestination : 'New'}
+                        aria-label="New"
+                        {...triggerNew('new')}
+                    >
                         <Plus />
                         <span>New</span>
                         <ChevronDown />
                     </Button>
                     <Button
-                        disabled={storageFull}
-                        title={storageFull ? 'Storage full. Free up space before uploading.' : 'Upload'}
-                        aria-label="Upload"
+                        disabled={storageFull || !canUpload}
+                        title={
+                            !canUpload
+                                ? uploadDestination + ' is read-only'
+                                : storageFull
+                                  ? 'Storage full. Free up space before uploading.'
+                                  : uploadLabel
+                        }
+                        aria-label={uploadLabel}
+                        aria-description={!canUpload ? 'This folder is read-only.' : undefined}
                         {...trigger('upload')}
                     >
                         <Upload />
-                        <span>Upload</span>
+                        <span className="truncate">
+                            {uploadDestination ? 'Upload to ' + uploadDestination.split('/').pop() : 'Upload'}
+                        </span>
                     </Button>
                 </div>
             )}
         </div>
+    );
+}
+
+export function ViewSwitch({ grid, view }: Pick<ToolbarProps, 'grid' | 'view'>) {
+    return (
+        <Segments
+            label="File view"
+            choices={[
+                { value: 'list', label: 'List view', icon: List },
+                { value: 'grid', label: 'Grid view', icon: LayoutGrid },
+            ]}
+            value={grid ? 'grid' : 'list'}
+            onChange={(mode) => {
+                view(mode === 'grid');
+            }}
+        />
     );
 }

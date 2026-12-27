@@ -22,6 +22,7 @@ type user struct {
 	Admin                    bool
 	OIDC                     bool
 	home                     *volume
+	device                   *deviceGrant
 }
 
 func password(p string) string {
@@ -33,32 +34,68 @@ func password(p string) string {
 func (s *Server) cookie(w http.ResponseWriter, name, val string, seconds int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(s.Config.URL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: seconds})
 }
-func session(r *http.Request) string {
-	c, e := r.Cookie("lunaris")
-	if e != nil {
+
+// Authentication cookies must identify one browser credential. Different
+// names (including an unlocked share and a workspace session) can coexist.
+func cookieValue(r *http.Request, name string) string {
+	cookies := r.CookiesNamed(name)
+	if len(cookies) != 1 {
 		return ""
 	}
-	return digest(c.Value)
+	return cookies[0].Value
 }
+
+func session(r *http.Request) string {
+	if key := cookieValue(r, "lunaris"); key != "" {
+		return digest(key)
+	}
+	return ""
+}
+
 func (s *Server) current(r *http.Request) (u user) {
 	if s.settings.Load().Revision == 0 {
 		return
 	}
+	if auth := r.Header.Get("Authorization"); auth != "" {
+		if !strings.HasPrefix(auth, "Bearer ") || !deviceEndpoint(r) {
+			return
+		}
+		return s.deviceUser(strings.TrimPrefix(auth, "Bearer "))
+	}
+	key := session(r)
+	if key == "" {
+		return
+	}
 	err := s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL FROM users u JOIN sessions s ON u.id=s.uid
- WHERE s.id=? AND expires>? AND disabled=0 AND (?=0 OR subject IS NOT NULL)`, session(r), now(), s.settings.Load().OIDC.Only).Scan(&u.ID, &u.Name, &u.Admin, &u.OIDC)
+ WHERE s.id=? AND expires>? AND disabled=0 AND (?=0 OR subject IS NOT NULL)`, key, now(), s.settings.Load().OIDC.Only).Scan(&u.ID, &u.Name, &u.Admin, &u.OIDC)
 	if err != sql.ErrNoRows {
 		check(err)
 	}
 	return
 }
+
+// OIDC sign-in has already verified the identity and group policy.
 func (s *Server) issue(w http.ResponseWriter, r *http.Request, id string) {
+	s.issueSession(w, r, id, "")
+}
+
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, id, localHash string) {
 	s.rootsMu.RLock()
 	defer s.rootsMu.RUnlock()
 	s.provision(id)
 	key := token()
 	life := s.settings.Load().SessionHours * 3600
-	run(s.db, "INSERT INTO sessions VALUES(?,?,?,?)", digest(key), id, r.UserAgent(), now()+int64(life))
+	// Bind the write to the account and credential that were verified
+	// before provisioning. Password hashing stays outside the write lock.
+	res := run(s.db, `INSERT INTO sessions(id,uid,agent,expires)
+ SELECT ?,id,?,? FROM users WHERE id=? AND disabled=0 AND
+ ((subject IS NOT NULL AND ?5='') OR (subject IS NULL AND ?5<>'' AND password=?5))`,
+		digest(key), r.UserAgent(), now()+int64(life), id, localHash)
+	n, err := res.RowsAffected()
+	check(err)
+	require(n == 1, 401, "Sign in again")
 	s.cookie(w, "lunaris", key, life)
+	s.audit(id, "Sign in", "")
 }
 func (s *Server) passwordGate(r *http.Request, purpose string) func() {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
@@ -80,14 +117,15 @@ func (s *Server) passwordGate(r *http.Request, purpose string) func() {
 var linkDestination = regexp.MustCompile(`^/(item|drive|download)/[a-zA-Z0-9_-]{1,128}$`)
 
 func (s *Server) authRoutes() {
-	s.mux.HandleFunc("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
+	s.entryRoute("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
 		u := s.current(r)
 		s.accountProfile(&u)
 		c := s.settings.Load()
 		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance}
 		if c.Revision == 0 {
 			result["callback"] = s.Config.URL + "/api/v1/oidc/callback"
-			result["hasVolumes"] = len(s.rows("SELECT 1 FROM volumes LIMIT 1")) != 0
+			result["hasVolumes"] = s.exists("SELECT 1 FROM volumes LIMIT 1")
+			result["hasHomes"] = s.exists("SELECT 1 FROM homes LIMIT 1")
 			result["hasAdmin"] = s.hasLocalAdmin()
 		}
 		if u.ID != "" {
@@ -101,14 +139,17 @@ func (s *Server) authRoutes() {
 				u.home.Quota = limit
 			}
 			result["preferences"] = s.preferences(u.ID)
+			result["bandwidth"] = s.bandwidthCap(u.ID)
+			result["browsing"] = c.Browsing
 			result["storageLimit"] = limit
 			result["volumes"] = s.profileVolumes(u)
+			result["protocols"] = s.protocolInfo()
 			result["archiveName"] = c.Appearance.archiveName()
 		}
 		respond(w, result)
 	})
 	dummy := password(token())
-	s.mux.HandleFunc("POST /api/v1/login", func(w http.ResponseWriter, r *http.Request) {
+	s.entryRoute("POST /api/v1/login", func(w http.ResponseWriter, r *http.Request) {
 		var in struct{ Name, Password string }
 		decode(r, &in)
 		s.authMu.RLock()
@@ -118,11 +159,21 @@ func (s *Server) authRoutes() {
 		var id string
 		hash := dummy
 		err := s.db.QueryRow("SELECT id,password FROM users WHERE lower(name)=lower(?) AND subject IS NULL AND disabled=0", in.Name).Scan(&id, &hash)
-		require(bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) == nil && err == nil && len(in.Password) <= 72, 401, "Incorrect username or password")
-		s.issue(w, r, id)
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil || err != nil || len(in.Password) > 72 {
+			if id != "" {
+				s.audit(id, "Failed sign-in", "")
+			} else {
+				s.audit("", "Failed sign-in", "")
+			}
+			fail(401, "Incorrect username or password")
+		}
+		s.issueSession(w, r, id, hash)
 		respond(w, true)
 	})
-	s.mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
+	s.entryRoute("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
+		if actor := s.current(r); actor.ID != "" {
+			s.audit(actor.ID, "Sign out", "")
+		}
 		run(s.db, "DELETE FROM sessions WHERE id=?", session(r))
 		s.cookie(w, "lunaris", "", -1)
 		respond(w, true)
@@ -132,19 +183,19 @@ func (s *Server) authRoutes() {
 	})
 	s.route("DELETE /api/v1/sessions/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		run(s.db, "DELETE FROM sessions WHERE uid=? AND id=?", u.ID, r.PathValue("id"))
+		s.audit(u.ID, "End session", "")
 		respond(w, true)
 	})
 	s.route("POST /api/v1/password", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct{ Current, Password string }
 		decode(r, &in)
+		defer s.passwordGate(r, "change password")()
 		var old string
 		check(s.db.QueryRow("SELECT password FROM users WHERE id=? AND subject IS NULL", u.ID).Scan(&old))
-		require(bcrypt.CompareHashAndPassword([]byte(old), []byte(in.Current)) == nil, 403, "Incorrect password")
+		require(len(in.Current) <= 72 && bcrypt.CompareHashAndPassword([]byte(old), []byte(in.Current)) == nil, 403, "Incorrect password")
 		next := password(in.Password)
-		s.tx(func(t *sql.Tx) {
-			run(t, "UPDATE users SET password=? WHERE id=?", next, u.ID)
-			run(t, "DELETE FROM sessions WHERE uid=? AND id<>?", u.ID, session(r))
-		})
+		s.replacePassword(u.ID, session(r), old, next)
+		s.audit(u.ID, "Change password", "")
 		respond(w, true)
 	})
 	serve := func(w http.ResponseWriter, r *http.Request) {
@@ -161,8 +212,23 @@ func (s *Server) authRoutes() {
 		require(s.provider != nil, 404, "OIDC is disabled")
 		s.provider.ServeHTTP(w, r)
 	}
-	s.mux.HandleFunc("GET /api/v1/oidc", serve)
+	s.entryRoute("GET /api/v1/oidc", serve)
 	s.oidcTestRoutes(serve)
+}
+
+// Commit only while the verified password and this browser session
+// are still current. A stale change must never revoke newer credentials.
+func (s *Server) replacePassword(id, key, old, next string) {
+	s.tx(func(t *sql.Tx) {
+		res := run(t, `UPDATE users SET password=?
+ WHERE id=? AND subject IS NULL AND disabled=0 AND password=?
+ AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND uid=users.id AND expires>?)`, next, id, old, key, now())
+		n, err := res.RowsAffected()
+		check(err)
+		require(n == 1, 401, "Sign in again")
+		run(t, "DELETE FROM sessions WHERE uid=? AND id<>?", id, key)
+		run(t, "DELETE FROM app_passwords WHERE uid=?", id)
+	})
 }
 
 type identityProvider struct {
@@ -236,16 +302,16 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 			dest = "/"
 		}
 		s.cookie(w, "flow_destination", dest, 600)
-		http.Redirect(w, r, provider.config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), 302)
+		http.Redirect(w, r, provider.config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 	})
 	mux.HandleFunc("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
-		c, err := r.Cookie("flow")
-		require(err == nil && c.Value == r.URL.Query().Get("state"), 403, "Invalid login state")
+		state := cookieValue(r, "flow")
+		require(state != "" && state == r.URL.Query().Get("state"), 403, "Invalid login state")
 		s.cookie(w, "flow", "", -1)
 		var nonce, verifier string
-		check(s.db.QueryRow("DELETE FROM flows WHERE id=? AND expires>? RETURNING nonce,verifier", digest(c.Value), now()).Scan(&nonce, &verifier))
+		check(s.db.QueryRow("DELETE FROM flows WHERE id=? AND expires>? RETURNING nonce,verifier", digest(state), now()).Scan(&nonce, &verifier))
 		sub, claims, groups := provider.identify(ctx, o, r.URL.Query().Get("code"), verifier, nonce)
 		profile := readProfile(sub, claims)
 		if origin := pictureOrigin(profile.Picture); strings.HasPrefix(origin, "http:") && origin != pictureOrigin(o.Issuer) {
@@ -254,11 +320,11 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 		uid := s.syncIdentity(sub, profile, groups)
 		s.issue(w, r, uid)
 		dest := "/"
-		if c, err := r.Cookie("flow_destination"); err == nil && linkDestination.MatchString(c.Value) {
-			dest = c.Value
+		if target := cookieValue(r, "flow_destination"); linkDestination.MatchString(target) {
+			dest = target
 		}
 		s.cookie(w, "flow_destination", "", -1)
-		http.Redirect(w, r, dest, 303)
+		http.Redirect(w, r, dest, http.StatusSeeOther)
 	})
 	return mux
 }
@@ -284,6 +350,7 @@ func (s *Server) syncIdentity(sub string, profile oidcProfile, gs []string) stri
 	s.tx(func(t *sql.Tx) {
 		if !allowed {
 			run(t, "DELETE FROM sessions WHERE uid IN (SELECT id FROM users WHERE subject=?)", subject)
+			run(t, "DELETE FROM app_passwords WHERE uid IN (SELECT id FROM users WHERE subject=?)", subject)
 			return
 		}
 		check(t.QueryRow(`INSERT INTO users(id,name,subject,admin) VALUES(?,?,?,?)

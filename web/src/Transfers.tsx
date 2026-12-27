@@ -1,4 +1,15 @@
-import { memo, useEffect, useLayoutEffect, useState, useRef, type RefObject } from 'react';
+import { ServerJobs, type useJobs } from './Jobs';
+import { IncomingTransfers, useIncoming } from './Activity';
+import {
+    memo,
+    useEffect,
+    useMemo,
+    useLayoutEffect,
+    useState,
+    useRef,
+    type ReactNode,
+    type RefObject,
+} from 'react';
 import {
     ArrowDownUp,
     CircleAlert,
@@ -7,29 +18,48 @@ import {
     Pause,
     Play,
     RotateCw,
-    Settings2,
     Trash2,
     Upload,
     X,
 } from 'lucide-react';
-import { api, base, bytes, download, message, type Profile } from './api';
+import { api, base, bytes, download, message, type Profile, type Volume } from './api';
 import { ActionLink, Button, Icon, LoadError, ProgressRing } from './controls';
 import { Confirmation, useConfirmation } from './Confirmation';
 import { canPause, canRetry, downloadSource, engine, type Task, type History } from './engine';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
 import type { Workspace } from './navigation';
 
+export type UploadCheck = {
+    id: string;
+    batch: { file: File; path: string }[];
+    dest: string;
+    drive: Volume;
+    dirs: string[];
+    name: string;
+    failure?: string;
+};
+
 export function TransferIndicator({
+    checks,
     active,
     link,
     unfinished,
 }: {
+    checks: UploadCheck[];
     unfinished: number;
     active: Task[];
     link: Workspace['link'];
 }) {
     const transfers = { ...link('queue'), 'aria-label': 'Transfers' };
-    const pending = unfinished ? unfinished + ' unfinished' : '';
+    const failures = checks.filter((c) => c.failure).length;
+    const pending = [
+        failures && failures + ' not started',
+        checks.length > failures && 'Checking',
+        unfinished && unfinished + ' unfinished',
+    ]
+        .filter(Boolean)
+        .join(' · ');
+    const badge = pending && <b>{pending}</b>;
     if (!active.length) {
         return (
             <ActionLink
@@ -41,16 +71,25 @@ export function TransferIndicator({
             >
                 <ArrowDownUp />
                 <span>Transfers</span>
-                {unfinished > 0 && <b>{pending}</b>}
+                {badge}
             </ActionLink>
         );
     }
-    const failed = active.filter((t) => t.state === 'Failed').length,
-        paused = active.filter((t) => t.state === 'Paused').length;
-    const total = active.reduce((n, t) => n + t.size, 0);
-    const done = active.reduce((n, t) => n + (t.source ? t.progress : (t.uploaded ?? 0)), 0);
+    let failed = 0,
+        paused = 0,
+        total = 0,
+        done = 0,
+        downloads = 0;
+    let unknown = false;
+    for (const task of active) {
+        if (task.state === 'Failed') failed++;
+        if (task.state === 'Paused') paused++;
+        if (task.source) downloads++;
+        if (task.archive) unknown = true;
+        total += task.size;
+        done += task.source ? task.progress : (task.uploaded ?? 0);
+    }
     const percent = total ? Math.min(99, Math.floor((done * 100) / total)) : 0;
-    const unknown = active.some((t) => t.archive);
     const label =
         failed || paused
             ? [failed && failed + ' failed', paused && paused + ' paused'].filter(Boolean).join(' · ')
@@ -65,9 +104,9 @@ export function TransferIndicator({
         ? CircleAlert
         : paused
           ? Pause
-          : active.every((t) => t.source)
+          : downloads === active.length
             ? Download
-            : active.every((t) => !t.source)
+            : !downloads
               ? Upload
               : ArrowDownUp;
     const status = active.length + ' ' + (active.length === 1 ? 'file' : 'files') + ' · ' + label;
@@ -81,8 +120,12 @@ export function TransferIndicator({
         >
             <Glyph />
             <span>{status}</span>
-            {failed > 0 && <b className="transfer-failures">{failed} failed</b>}
-            {unfinished > 0 && <b>{pending}</b>}
+            {(pending || failed > 0 || paused > 0) && (
+                <strong className="transfer-compact">
+                    {failed ? failed + ' failed' : paused ? paused + ' paused' : label}
+                </strong>
+            )}
+            {badge}
             <progress aria-label="Transfer progress" max={100} value={unknown ? undefined : percent} />
             <ProgressRing percent={percent} />
         </ActionLink>
@@ -143,31 +186,48 @@ function TransferPath({ volume, path }: { volume: string; path: string }) {
 
 type Ask = ReturnType<typeof useConfirmation>['ask'];
 
+function archiveLabel(t: Task) {
+    return (t.format || 'zip').toUpperCase();
+}
+
 function pause(tasks: Task[], ask: Ask) {
     const archives = tasks.filter((t) => t.archive).length;
     if (!archives) return engine.pause(tasks);
     const single = tasks.length === 1;
-    const downloads = archives === 1 ? '1 ZIP download' : `${archives} ZIP downloads`;
+    const downloads = archives === 1 ? '1 archive download' : `${archives} archive downloads`;
+    const format = single ? archiveLabel(tasks[0]) : 'archive';
     ask({
-        title: single ? 'Pause ZIP download?' : `Pause ${tasks.length} transfers?`,
+        title: single ? `Pause ${format} download?` : `Pause ${tasks.length} transfers?`,
         icon: Pause,
-        action: single ? 'Pause ZIP' : 'Pause transfers',
+        action: single ? `Pause ${format}` : 'Pause transfers',
         cancel: single ? 'Keep downloading' : 'Keep transferring',
         confirm: async () => engine.pause(tasks),
         children: (
             <>
-                Pausing discards ZIP progress. <b>{single ? <bdi>{tasks[0].localName}</bdi> : downloads}</b>{' '}
-                will restart from the beginning.
+                Pausing discards {format} progress.{' '}
+                <b>{single ? <bdi>{tasks[0].localName}</bdi> : downloads}</b> will restart from the beginning.
                 {tasks.length > archives && ' Other transfers can resume.'}
             </>
         ),
     });
 }
 
+function confirmed(received: number, size: number) {
+    if (received === size) return bytes(size) + ' received · Final verification pending';
+    const progress = bytes(received) + ' confirmed by server';
+    return bytes(received) === bytes(size)
+        ? progress + ' · ' + bytes(size - received) + ' remaining'
+        : bytes(received) + ' of ' + bytes(size) + ' confirmed by server';
+}
+
 function taskProgress(t: Task, received: number) {
     if (!t.source && !t.id) return (t.state === 'Hashing' ? '' : bytes(t.size) + ' · ') + 'Only in this tab';
+    if (!t.source)
+        return t.state === 'Verifying'
+            ? bytes(received) + ' confirmed by server'
+            : confirmed(received, t.size);
     const total = t.size && t.state !== 'Completed' ? ' / ' + bytes(t.size) : '';
-    return bytes(received) + total + (t.source ? '' : ' confirmed by server');
+    return bytes(received) + total;
 }
 
 function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; volume: string; ask: Ask }) {
@@ -197,7 +257,7 @@ function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; vo
                                 <bdi>{t.localName}</bdi>
                             </strong>
                             <small>
-                                ZIP from <bdi>{source}</bdi>
+                                {archiveLabel(t)} from <bdi>{source}</bdi>
                             </small>
                         </>
                     ) : (
@@ -274,7 +334,7 @@ function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; vo
                                 aria-description={destination}
                                 onClick={() => engine.resume([t])}
                             >
-                                <RotateCw /> Restart ZIP
+                                <RotateCw /> Restart {archiveLabel(t)}
                             </Button>
                         ) : retry || t.state === 'Paused' ? (
                             <Icon
@@ -347,12 +407,14 @@ const HistoryRow = memo(function HistoryRow({
     h,
     volume,
     rights,
+    retained,
     showInFolder,
     refresh,
 }: {
     h: History;
     volume: string;
     rights: number;
+    retained?: boolean;
     showInFolder?: (path: string, volume: string) => void;
     refresh: () => void;
 }) {
@@ -370,7 +432,7 @@ const HistoryRow = memo(function HistoryRow({
                     <small>
                         {done
                             ? new Date(h.finished * 1000).toLocaleString() + ' · ' + bytes(h.size)
-                            : bytes(h.received) + ' of ' + bytes(h.size) + ' confirmed by server'}
+                            : confirmed(h.received, h.size)}
                         {done && h.ttl
                             ? ' · Expires ' + new Date((h.finished + h.ttl) * 1000).toLocaleString()
                             : ''}
@@ -397,7 +459,6 @@ const HistoryRow = memo(function HistoryRow({
                                 className="destructive"
                                 ref={trigger}
                                 aria-description={destination}
-                                aria-label="Delete uploaded file"
                                 onClick={open}
                             >
                                 <Trash2 /> Delete file
@@ -413,7 +474,7 @@ const HistoryRow = memo(function HistoryRow({
                             choose={(f) => {
                                 if (f.size !== h.size)
                                     return fail('The size differs. Choose the original file.');
-                                engine.add(f, h.vid, h.path, h.id, h.received);
+                                engine.add(h.vid, [{ file: f, path: h.path, saved: h }]);
                             }}
                         />
                         <UploadMenu
@@ -450,7 +511,7 @@ const HistoryRow = memo(function HistoryRow({
                     }}
                 >
                     {done
-                        ? 'Permanently delete ' +
+                        ? (retained ? 'Move to Trash · ' : 'Permanently delete ') +
                           destination +
                           '? This action is available for 24 hours after upload. It cannot restore overwritten contents.'
                         : 'Discard the uploaded chunks for ' +
@@ -506,7 +567,7 @@ function BulkActions({ tasks, filtered, ask }: { tasks: Task[]; filtered: boolea
             )}
             {!!archives.length && (
                 <Button tone="secondary" onClick={() => engine.resume(archives)}>
-                    <RotateCw /> Restart {archives.length} {archives.length === 1 ? 'ZIP' : 'ZIPs'}
+                    <RotateCw /> Restart {archives.length} {archives.length === 1 ? 'archive' : 'archives'}
                 </Button>
             )}
             <Button
@@ -538,6 +599,12 @@ function BulkActions({ tasks, filtered, ask }: { tasks: Task[]; filtered: boolea
     );
 }
 
+export function activeUploadIDs(tasks: Task[]) {
+    const ids = new Set<string>();
+    for (const task of tasks) if (task.id !== undefined) ids.add(task.id);
+    return ids;
+}
+
 export function useUploadHistory(version: number, queue: boolean) {
     const [history, set] = useState<History[]>(),
         [error, fail] = useState('');
@@ -559,7 +626,102 @@ export function useUploadHistory(version: number, queue: boolean) {
     return { history, error };
 }
 
+type Totals = {
+    sent: number;
+    received: number;
+    verified: number;
+    reused: number;
+    sendMS: number;
+    receiveMS: number;
+};
+function TransferStatistics({ profile, version }: { profile: Profile; version: number }) {
+    const [open, toggle] = useState(false),
+        [stats, set] = useState<Totals>(),
+        [error, fail] = useState('');
+    useEffect(() => {
+        if (!open) return;
+        const c = new AbortController();
+        let timer: number;
+        async function load() {
+            try {
+                const data = await api<Totals>('/transfers/stats', undefined, 'GET', c.signal);
+                if (c.signal.aborted) return;
+                set(data);
+                fail('');
+            } catch (e) {
+                if (c.signal.aborted) return;
+                fail(message(e));
+            }
+            timer = window.setTimeout(load, 15000);
+        }
+        void load();
+        return () => {
+            c.abort();
+            clearTimeout(timer);
+        };
+    }, [open, version]);
+    const { uploadLimit, downloadLimit } = profile.preferences.transfers;
+    const rate = (n: number, ms: number) => (ms ? bytes(Math.round((n * 1000) / ms)) + '/s average' : '');
+    return (
+        <details className="transfer-statistics" onToggle={(e) => toggle(e.currentTarget.open)}>
+            <summary>
+                Transfer statistics
+                {(!!uploadLimit || !!downloadLimit) && (
+                    <small>
+                        {[
+                            uploadLimit && uploadLimit.toLocaleString() + ' KiB/s up',
+                            downloadLimit && downloadLimit.toLocaleString() + ' KiB/s down',
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </small>
+                )}
+            </summary>
+            {error ? (
+                <p role="alert">{error}</p>
+            ) : stats ? (
+                <>
+                    <dl>
+                        {[
+                            ['Sent', bytes(stats.sent), rate(stats.sent, stats.sendMS)],
+                            ['Downloaded', bytes(stats.received), rate(stats.received, stats.receiveMS)],
+                            ['Completed uploads', bytes(stats.verified), 'After final verification'],
+                            [
+                                'Reused',
+                                bytes(stats.reused),
+                                stats.sent && stats.reused
+                                    ? 'About ' +
+                                      left(((stats.reused / stats.sent) * stats.sendMS) / 1000) +
+                                      ' saved'
+                                    : 'Server copies and repeated chunks',
+                            ],
+                        ].map(([label, value, help]) => (
+                            <div key={label}>
+                                <dt>{label}</dt>
+                                <dd>
+                                    {value}
+                                    <small>{help}</small>
+                                </dd>
+                            </div>
+                        ))}
+                    </dl>
+                    <small>
+                        Last 30 days across your signed-in web transfers. Averages use time per request. Sent
+                        bytes include retries. Downloads exclude previews.
+                    </small>
+                </>
+            ) : (
+                <small>Loading statistics…</small>
+            )}
+        </details>
+    );
+}
 export function Transfers({
+    jobs,
+    checks,
+    forgetCheck,
+    retryCheck,
+    back,
     profile,
     active,
     query,
@@ -567,16 +729,19 @@ export function Transfers({
     uploads,
     showInFolder,
     refresh,
-    link,
 }: {
+    checks: UploadCheck[];
+    forgetCheck: (id: string) => void;
+    retryCheck: (id: string) => void;
+    back: ReactNode;
     profile: Profile;
     active: Task[];
     query: string;
-    focusKey?: number;
+    focusKey?: number | string;
+    jobs: ReturnType<typeof useJobs>;
     uploads: ReturnType<typeof useUploadHistory>;
     showInFolder: (path: string, volume: string) => void;
     refresh: () => void;
-    link: Workspace['link'];
 }) {
     const { history, error } = uploads;
     const page = useRef<HTMLDivElement>(null);
@@ -591,7 +756,7 @@ export function Transfers({
         row?.focus({ preventScroll: true });
         row?.scrollIntoView({ block: 'center' });
     }, [focusKey]);
-    const volumes = new Map(profile.volumes?.map((v) => [v.ID, v]));
+    const volumes = useMemo(() => new Map(profile.volumes?.map((v) => [v.ID, v])), [profile.volumes]);
     const location = (id: string) => volumes.get(id)?.Name ?? 'Unavailable volume';
     const rights = (id: string) => volumes.get(id)?.Rights ?? 0;
     const matches = (id: string, path: string) =>
@@ -600,26 +765,114 @@ export function Transfers({
         !term ||
         t.localName?.toLowerCase().includes(term) ||
         (t.archive ? t.archive.some((path) => matches(t.volume, path)) : matches(t.volume, t.path));
-    const current = active.filter(matchesTask);
+    const incoming = useIncoming(profile);
+    const shared = term ? incoming.data.filter((x) => matches(x.vid, x.path)) : incoming.data;
+    const planning = term ? checks.filter((c) => matches(c.drive.ID, c.dest + '/' + c.name)) : checks;
+    const current = term ? active.filter(matchesTask) : active;
     const recorded = current.some((t) => t.id);
-    const downloads = engine.tasks.filter((t) => t.source && t.state === 'Completed' && matchesTask(t));
+    const downloads: Task[] = [];
+    let skipped = 0,
+        uploaded = 0,
+        resumed = 0,
+        avoided = 0;
+    for (const task of engine.tasks) {
+        if (task.state !== 'Completed' || !matchesTask(task)) continue;
+        if (task.source) {
+            downloads.push(task);
+            continue;
+        }
+        if (task.skipped) skipped++;
+        else uploaded++;
+        if (task.resumed) resumed++;
+        avoided += Math.max(0, task.size - (task.sent ?? 0));
+    }
+    const completed = skipped + uploaded;
     // A filtered-out task still owns its server row until the transfer finishes.
-    const activeIds = new Set(active.map((t) => t.id));
-    const remaining = history?.filter((h) => !activeIds.has(h.id) && matches(h.vid, h.target || h.path));
-    const waiting = remaining?.filter((h) => h.state !== 'done') ?? [];
-    const past = remaining?.filter((h) => h.state === 'done');
-    const empty = term && !error && remaining && !remaining.length && !current.length && !downloads.length;
+    const activeIds = activeUploadIDs(active);
+    const waiting: History[] = [];
+    const past: History[] | undefined = history && [];
+    for (const row of history ?? []) {
+        if (activeIds.has(row.id) || !matches(row.vid, row.target || row.path)) continue;
+        if (row.state === 'done') past?.push(row);
+        else waiting.push(row);
+    }
+    const empty =
+        term &&
+        !error &&
+        history &&
+        !jobs.jobs.some((j) => [j.kind, j.state, j.label].join(' ').toLowerCase().includes(term)) &&
+        !waiting.length &&
+        !past?.length &&
+        !shared.length &&
+        !planning.length &&
+        !current.length &&
+        !downloads.length &&
+        !completed;
     return (
         <div className="admin-page" tabIndex={-1} ref={page}>
             <div className="admin-content transfers">
-                <div className="between transfer-heading">
-                    <h1>Transfers</h1>
-                    <ActionLink tone="secondary" {...link('transfers')}>
-                        <Settings2 />
-                        Transfer settings
-                    </ActionLink>
+                <div className="titlebar">
+                    <div className="heading transfer-heading">
+                        {back}
+                        <h1>Transfers</h1>
+                    </div>
                 </div>
                 {dialog}
+                {planning.map(({ id, name, drive, dest, failure }) => (
+                    <div
+                        key={id}
+                        className="transfer-row"
+                        id={'transfer-' + id}
+                        tabIndex={-1}
+                        role="group"
+                        aria-label={name}
+                    >
+                        <div className="line">
+                            {failure ? <CircleAlert /> : <Upload />}
+                            <div className="flex-1 min-w-0" role="status">
+                                <TransferPath volume={drive.Name} path={dest ? dest + '/' + name : name} />
+                                <small>
+                                    {failure ? 'Upload not started · ' + failure : 'Checking files…'} · Only
+                                    in this tab
+                                </small>
+                            </div>
+                            {failure && (
+                                <>
+                                    <Button compact onClick={() => retryCheck(id)}>
+                                        <RotateCw /> Retry
+                                    </Button>
+                                    <Icon label="Dismiss upload" icon={X} onClick={() => forgetCheck(id)} />
+                                </>
+                            )}
+                        </div>
+                    </div>
+                ))}
+                <TransferStatistics
+                    profile={profile}
+                    version={active.length * 2 + completed + downloads.length + (history?.length ?? 0)}
+                />
+                {completed > 0 && (
+                    <div className="line mb-4" role="status">
+                        <div>
+                            <strong>
+                                {uploaded
+                                    ? uploaded + (uploaded === 1 ? ' upload completed' : ' uploads completed')
+                                    : skipped + ' skipped'}
+                            </strong>
+                            <small>
+                                {[
+                                    uploaded && skipped && skipped + ' skipped',
+                                    resumed && resumed + ' resumed',
+                                    avoided && bytes(avoided) + ' saved in transfers',
+                                ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                            </small>
+                        </div>
+                    </div>
+                )}
+                <ServerJobs source={jobs} filter={term} />
+                <IncomingTransfers rows={shared} error={incoming.error} location={location} />
                 {empty && (
                     <p className="muted my-4" role="status">
                         No matching transfers
@@ -714,6 +967,7 @@ export function Transfers({
                 {past?.map((h) => (
                     <HistoryRow
                         key={h.id + h.state}
+                        retained={!!volumes.get(h.vid)?.Retention}
                         showInFolder={showInFolder}
                         h={h}
                         volume={location(h.vid)}

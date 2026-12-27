@@ -1,0 +1,361 @@
+import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react';
+import { api, ApiError, type Item } from './api';
+type Root = RefObject<HTMLDivElement | null>;
+
+function layout(el: HTMLElement) {
+    const style = getComputedStyle(el);
+    const cols = style.display === 'grid' ? style.gridTemplateColumns.split(' ').length : 1;
+    const gap = parseFloat(style.rowGap) || 0;
+    const first = el.querySelector<HTMLElement>('[data-file-index]');
+    const stride = (first?.getBoundingClientRect().height ?? 0) + gap;
+    return { cols, gap, stride };
+}
+
+// Keep the underlying paging and selection model intact. The spacers occupy
+// complete grid rows, including their internal gaps. Freeze the window during
+// inline edits so scrolling never unmounts the active input.
+export function WindowedRows({
+    root,
+    items,
+    children,
+    windowed,
+    freeze,
+    hidden,
+}: {
+    root: Root;
+    items: Item[];
+    children: (item: Item, index: number) => ReactNode;
+    windowed: boolean;
+    freeze: boolean;
+    hidden: boolean;
+}) {
+    const [view, set] = useState({ start: 0, end: 80, cols: 1, gap: 0, stride: 56 });
+    useLayoutEffect(() => {
+        const el = root.current;
+        if (!el || !windowed || hidden || freeze) return;
+        function update() {
+            if (!el?.clientHeight) return;
+            const { cols, gap, stride } = layout(el);
+            if (!stride) return;
+            const rows = Math.ceil(el.clientHeight / stride);
+            const top = Math.min(Math.floor(el.scrollTop / stride), Math.ceil(items.length / cols));
+            const pad = Math.max(rows, 4);
+            const start = Math.max(0, top - pad) * cols,
+                end = (top + rows + pad + 1) * cols;
+            set((old) =>
+                old.start === start &&
+                old.end === end &&
+                old.cols === cols &&
+                old.gap === gap &&
+                old.stride === stride
+                    ? old
+                    : { start, end, cols, stride, gap },
+            );
+        }
+        update();
+        const observer = new ResizeObserver(update);
+        observer.observe(el);
+        const first = el.querySelector('[data-file-index]');
+        if (first) observer.observe(first);
+        el.addEventListener('scroll', update, { passive: true });
+        return () => {
+            observer.disconnect();
+            el.removeEventListener('scroll', update);
+        };
+    }, [root, windowed, freeze, hidden, items.length, view.start]);
+    if (!windowed) return items.map(children);
+    const { cols, stride, gap } = view;
+    const start = view.start >= items.length ? 0 : view.start;
+    const end = Math.min(items.length, start ? view.end : Math.max(view.end, 80));
+    function spacer(count: number) {
+        if (!count) return null;
+        return (
+            <div
+                className="row-spacer"
+                aria-hidden
+                style={{ height: Math.ceil(count / cols) * stride - gap }}
+            />
+        );
+    }
+    return (
+        <>
+            {spacer(start)}
+            {items.slice(start, end).map((item, i) => children(item, start + i))}
+            {spacer(items.length - end)}
+        </>
+    );
+}
+
+export function focusRow(el: HTMLElement | null, index: number, selector = '.filename', preserve = false) {
+    if (!el || index < 0) return;
+    const find = () => el.querySelector<HTMLElement>('[data-file-index="' + index + '"] ' + selector);
+    const target = find();
+    if (target) {
+        target.focus({ preventScroll: preserve });
+        return;
+    }
+    if (!el.dataset.windowed) return;
+    const origin = document.activeElement;
+    let frames = 0;
+    function focus() {
+        if (
+            !el?.isConnected ||
+            (document.activeElement !== origin &&
+                document.activeElement !== document.body &&
+                document.activeElement !== el)
+        )
+            return;
+        const target = find();
+        if (target) {
+            target.focus({ preventScroll: preserve });
+            return;
+        }
+        // A resize or view switch may still be committing the new grid
+        // spacers. Use the current geometry until the requested row mounts.
+        if (!preserve) {
+            const { stride, cols } = layout(el);
+            if (stride)
+                el.scrollTop =
+                    index === Number(el.dataset.loaded) - 1
+                        ? el.scrollHeight
+                        : Math.floor(index / cols) * stride;
+        }
+        if (++frames <= 12) requestAnimationFrame(focus);
+    }
+    focus();
+}
+
+type BandProps = {
+    items: Item[];
+    selected: Item[];
+    select: (items: Item[]) => void;
+    scope: string;
+    disabled: boolean;
+};
+// Blank space starts selection. Filenames, selected rows and controls keep
+// their normal click and native drag behaviour.
+export function useBand(root: Root, props: BandProps) {
+    const latest = useRef(props);
+    latest.current = props;
+    useLayoutEffect(() => {
+        const el = root.current;
+        if (!el || props.disabled) return;
+        let dispose: (() => void) | undefined;
+        function down(e: PointerEvent) {
+            if (
+                !el ||
+                !e.isPrimary ||
+                e.pointerType === 'touch' ||
+                e.button !== 0 ||
+                !(e.target instanceof Element)
+            )
+                return;
+            if (e.target.closest('button,input,a,select,textarea,.chosen,.name-editor,[contenteditable]'))
+                return;
+            const rect = el.getBoundingClientRect();
+            if (e.clientX >= rect.left + el.clientWidth || e.clientY >= rect.top + el.clientHeight) return;
+            const { items, selected, select } = latest.current;
+            if (!items.length) return;
+            const { cols, stride } = layout(el);
+            const nodes = el.querySelectorAll<HTMLElement>('[data-file-index]');
+            if (!nodes.length || !stride) return;
+            const cells: DOMRect[] = [];
+            for (let i = 0; i < Math.min(cols, nodes.length); i++)
+                cells.push(nodes[i].getBoundingClientRect());
+            const startX = e.clientX,
+                startY = e.clientY + el.scrollTop;
+            const origin =
+                cells[0].top + el.scrollTop - Math.floor(Number(nodes[0].dataset.fileIndex) / cols) * stride;
+            let x = startX,
+                y = e.clientY,
+                frame = 0,
+                drag = false;
+            const overlay = document.createElement('div');
+            overlay.className = 'selection-band';
+            const initial = e.metaKey || e.ctrlKey || e.shiftKey ? selected : [];
+            function draw(commit = false) {
+                if (!el) return;
+                const scroll = el.scrollTop;
+                const left = Math.max(rect.left, Math.min(x, startX)),
+                    right = Math.min(rect.right, Math.max(x, startX));
+                const minY = Math.min(y + scroll, startY),
+                    maxY = Math.max(y + scroll, startY);
+                const top = Math.max(rect.top, minY - scroll),
+                    bottom = Math.min(rect.bottom, maxY - scroll);
+                Object.assign(overlay.style, {
+                    left: left + 'px',
+                    top: top + 'px',
+                    width: right - left + 'px',
+                    height: Math.max(0, bottom - top) + 'px',
+                });
+                const first = Math.max(0, Math.floor((minY - origin) / stride));
+                const last = Math.min(
+                    Math.ceil(latest.current.items.length / cols) - 1,
+                    Math.floor((maxY - origin) / stride),
+                );
+                // During a drag only mounted rows need a highlight. Walk the
+                // full range once on release, including rows scrolled out of view.
+                const items = latest.current.items;
+                function hit(index: number) {
+                    const row = Math.floor(index / cols);
+                    const cell = cells[index % cols];
+                    return (
+                        row >= first &&
+                        row <= last &&
+                        index < items.length &&
+                        !!cell &&
+                        cell.left <= right &&
+                        cell.right >= left &&
+                        origin + row * stride + cell.height >= minY
+                    );
+                }
+                for (const node of el.querySelectorAll<HTMLElement>('[data-file-index]'))
+                    node.toggleAttribute('data-in-band', hit(Number(node.dataset.fileIndex)));
+                if (commit) {
+                    const base = new Set(initial.map((item) => item.ID));
+                    const picked = initial.slice();
+                    const end = Math.min(items.length, (last + 1) * cols);
+                    for (let i = first * cols; i < end; i++)
+                        if (hit(i) && !base.has(items[i].ID)) picked.push(items[i]);
+                    select(picked);
+                }
+            }
+            function tick() {
+                if (!el) return;
+                const dy = Math.max(
+                    -22,
+                    Math.min(22, Math.min(0, y - rect.top - 30) + Math.max(0, y - rect.bottom + 30)),
+                );
+                if (dy) {
+                    el.scrollTop += dy;
+                    draw();
+                }
+                frame = requestAnimationFrame(tick);
+            }
+            function move(event: PointerEvent) {
+                if (event.pointerId !== e.pointerId) return;
+                x = event.clientX;
+                y = event.clientY;
+                if (!drag && Math.hypot(x - startX, y - e.clientY) < 5) return;
+                if (!drag) {
+                    drag = true;
+                    document.body.append(overlay);
+                    frame = requestAnimationFrame(tick);
+                }
+                draw();
+            }
+            function stopClick(event: MouseEvent) {
+                event.stopPropagation();
+                event.preventDefault();
+            }
+            function prevent(event: Event) {
+                event.preventDefault();
+            }
+            function finish(event: PointerEvent) {
+                if (event.pointerId !== e.pointerId) return;
+                if (drag) {
+                    draw(true);
+                    window.addEventListener('click', stopClick, { capture: true, once: true });
+                    setTimeout(() => window.removeEventListener('click', stopClick, true), 0);
+                }
+                clean();
+            }
+            function key(event: KeyboardEvent) {
+                if (event.key === 'Escape') {
+                    event.stopPropagation();
+                    clean();
+                }
+            }
+            function clean() {
+                cancelAnimationFrame(frame);
+                overlay.remove();
+                el?.querySelectorAll('[data-in-band]').forEach((n) => n.removeAttribute('data-in-band'));
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', finish);
+                window.removeEventListener('pointercancel', clean);
+                window.removeEventListener('blur', clean);
+                window.removeEventListener('keydown', key, true);
+                window.removeEventListener('dragstart', prevent, true);
+                window.removeEventListener('selectstart', prevent, true);
+                dispose = undefined;
+            }
+            dispose?.();
+            dispose = clean;
+            window.addEventListener('pointermove', move);
+            window.addEventListener('pointerup', finish);
+            window.addEventListener('pointercancel', clean);
+            window.addEventListener('blur', clean);
+            window.addEventListener('keydown', key, true);
+            window.addEventListener('dragstart', prevent, true);
+            window.addEventListener('selectstart', prevent, true);
+        }
+        el.addEventListener('pointerdown', down);
+        return () => {
+            dispose?.();
+            el.removeEventListener('pointerdown', down);
+        };
+    }, [root, props.scope, props.disabled]);
+}
+
+type Watched = {
+    volume: string;
+    path: string;
+    revision?: string;
+    items: Item[];
+    paused: boolean;
+    refresh: () => void;
+};
+export function useFolderWatch(root: Root, now: Watched) {
+    const latest = useRef(now);
+    latest.current = now;
+    useLayoutEffect(() => {
+        if (!now.revision || !now.volume) return;
+        const controller = new AbortController();
+        let timer = 0,
+            busy = false;
+        async function check() {
+            if (document.hidden || busy || controller.signal.aborted) return;
+            busy = true;
+            window.clearTimeout(timer);
+            try {
+                const { paused, items, volume, path, revision } = latest.current;
+                const el = root.current;
+                if (!el?.clientHeight || paused || document.querySelector('.selection-band,dialog[open]'))
+                    return;
+                const bounds = el.getBoundingClientRect();
+                const visible = [];
+                for (const row of el.querySelectorAll<HTMLElement>('[data-file-index]')) {
+                    const rect = row.getBoundingClientRect();
+                    if (rect.top > bounds.bottom || visible.length === 128) break;
+                    if (rect.bottom < bounds.top) continue;
+                    const item = items[Number(row.dataset.fileIndex)];
+                    if (item) {
+                        const { Path, Size, Modified, Dir } = item;
+                        visible.push({ Path, Size, Modified, Dir });
+                    }
+                }
+                const data = await api<{ changed: boolean }>(
+                    '/files/changes',
+                    { volume, path, revision, visible },
+                    'POST',
+                    controller.signal,
+                );
+                if (data.changed && !controller.signal.aborted && !latest.current.paused)
+                    latest.current.refresh();
+            } catch (e) {
+                if (!controller.signal.aborted && e instanceof ApiError && [403, 404].includes(e.status))
+                    latest.current.refresh();
+            } finally {
+                busy = false;
+                if (!controller.signal.aborted) timer = window.setTimeout(check, 3500);
+            }
+        }
+        timer = window.setTimeout(check, 3500);
+        document.addEventListener('visibilitychange', check);
+        return () => {
+            document.removeEventListener('visibilitychange', check);
+            controller.abort();
+            clearTimeout(timer);
+        };
+    }, [root, now.volume, now.path, now.revision]);
+}

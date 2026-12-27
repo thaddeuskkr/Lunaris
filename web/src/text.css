@@ -1,0 +1,203 @@
+.preview .text-panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    gap: 0.5rem;
+    padding: 0.625rem;
+}
+.text-tools,
+.text-save {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+.text-save {
+    margin-left: auto;
+}
+.text-screen,
+.preview .text-panel textarea {
+    width: 100%;
+    min-height: 0;
+    flex: 1;
+    padding: 0.625rem;
+    overflow: auto;
+}
+.text-panel textarea,
+.text-screen .text-source,
+.markdown-body pre,
+.folder-readme .text-source {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.93rem;
+    line-height: 1.65;
+    tab-size: 4;
+    resize: none;
+}
+.preview .text-screen pre,
+.preview .markdown-body pre {
+    width: auto;
+    white-space: pre;
+    padding: 0;
+    overflow-wrap: normal;
+}
+.text-screen {
+    padding-top: 0;
+}
+.preview .text-screen .text-source {
+    padding-top: 0.625rem;
+}
+.preview .text-screen.wrap-lines .text-source,
+.folder-readme .text-source {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.markdown-body {
+    line-height: 1.65;
+    overflow-wrap: anywhere;
+    max-width: 76ch;
+}
+.text-screen .markdown-body {
+    margin: 0.5rem auto;
+}
+.markdown-body :is(h2, h3, h4, h5, h6) {
+    font-weight: var(--font-weight-label);
+    line-height: 1.32;
+    margin-block: 1.125rem 0.625rem;
+}
+.markdown-body h2 {
+    font-size: 1.45rem;
+}
+.markdown-body h3 {
+    font-size: 1.2rem;
+}
+.markdown-body > :first-child {
+    margin-top: 0;
+}
+.markdown-body > :last-child {
+    margin-bottom: 0;
+}
+.markdown-body :is(p, ol, ul, pre, blockquote, table, hr) {
+    margin-block: 0.75rem;
+}
+.markdown-body ol {
+    list-style: decimal;
+    padding-left: 1.5rem;
+}
+.markdown-body ul {
+    list-style: disc;
+    padding-left: 1.5rem;
+}
+.markdown-body li :is(p, ul, ol) {
+    margin-block: 0.25rem;
+}
+.markdown-body table {
+    border-collapse: collapse;
+}
+.markdown-body :is(th, td) {
+    padding: 0.375rem 0.625rem;
+    border: 1px solid var(--edge);
+}
+.markdown-body :is(code, th) {
+    background-color: var(--hover);
+}
+.markdown-body code {
+    padding: 0.125rem 0.25rem;
+    border-radius: 0.25rem;
+}
+.text-screen .markdown-body pre,
+.folder-readme .markdown-body pre {
+    background-color: var(--hover);
+    padding: 0.875rem;
+    border-radius: 0.5rem;
+    overflow: auto;
+}
+.markdown-body pre code {
+    background: none;
+    padding: 0;
+}
+.markdown-body blockquote {
+    border-left: 0.2rem solid var(--edge);
+    color: var(--muted);
+    padding-left: 0.75rem;
+}
+.markdown-body a {
+    color: var(--link);
+    text-decoration: underline;
+}
+.text-source .hljs-comment {
+    color: var(--muted);
+    font-style: italic;
+}
+.text-source :is(.hljs-title, .hljs-tag, .hljs-attr, .hljs-section) {
+    color: var(--link);
+}
+.text-source :is(.hljs-keyword, .hljs-literal, .hljs-selector-tag, .hljs-name) {
+    color: light-dark(#7a367b, #dda5ee);
+}
+.text-source :is(.hljs-string, .hljs-regexp, .hljs-meta) {
+    color: light-dark(#126846, #9ddcb9);
+}
+.text-source :is(.hljs-number, .hljs-built_in, .hljs-type) {
+    color: light-dark(#943e1a, #ffc79b);
+}
+.folder-readme {
+    flex: none;
+    margin-bottom: 0.75rem;
+    border-left: 0.18rem solid var(--edge);
+    padding-left: 0.375rem;
+}
+.folder-readme .btn {
+    color: var(--muted);
+}
+.folder-readme .read-description {
+    color: var(--link);
+}
+.folder-readme .btn[aria-expanded='true'] svg:first-child {
+    transform: rotate(90deg);
+}
+.folder-readme > div {
+    padding: 0.25rem 0.75rem;
+    max-height: min(11rem, 21dvh);
+    overflow: auto;
+}
+.folder-readme .markdown-body :is(h2, h3) {
+    font-size: 1.1rem;
+}
+@media (max-width: 800px), (pointer: coarse) {
+    .preview .text-panel textarea {
+        font-size: max(1rem, 16px);
+    }
+}
+@media (max-width: 650px) {
+    .text-tools,
+    .text-save {
+        gap: 0.1875rem;
+    }
+    .text-tools .btn {
+        padding-inline: 0.5rem;
+    }
+    .text-save .btn:not(.icon-btn) svg {
+        display: none;
+    }
+    .text-save small:empty {
+        display: none;
+    }
+    .folder-readme > div {
+        max-height: min(7rem, 16dvh);
+    }
+}
+.markdown-body strong {
+    display: inline;
+    white-space: normal;
+    overflow: visible;
+}
+.markdown-body li:has(> input[type='checkbox']) {
+    list-style: none;
+}
+.markdown-body li input[type='checkbox'] {
+    margin-left: -1.5rem;
+    margin-right: 0.4375rem;
+    vertical-align: -0.16rem;
+    display: inline-grid;
+}

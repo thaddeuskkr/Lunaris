@@ -1,0 +1,331 @@
+import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { Check, Download, Flag, FlagOff, Plus, Tags, X } from 'lucide-react';
+import { colours, bytes, markings, type Item, type FileMarks } from './api';
+import { Button, Icon, useFilePopover } from './controls';
+import './photos.css';
+
+type MarkingPatch = {
+    flag?: FileMarks['Flag'];
+    colour?: FileMarks['Colour'];
+    addTags?: string[];
+    removeTags?: string[];
+};
+export type EditMarkings = (
+    items: Item[],
+    change: MarkingPatch,
+    onFailure?: (message: string) => void,
+) => Promise<boolean>;
+
+export function pairType(file: Item) {
+    return /\.jpe?g$/i.test(file.Name) ? 'JPEG' : 'RAW';
+}
+
+export function markingKey(key: string): MarkingPatch | undefined {
+    if (key === 'p') return { flag: 'pick' };
+    if (key === 'x') return { flag: 'reject' };
+    if (key === 'u') return { flag: '' };
+    if (key === '5') return { colour: '' };
+    const index = '67890'.indexOf(key);
+    if (index >= 0) return { colour: colours[index] };
+}
+
+function title(value: string) {
+    return value[0].toUpperCase() + value.slice(1);
+}
+
+export function markSummary(info?: FileMarks) {
+    if (!info) return '';
+    return [
+        info.Flag === 'pick' ? 'Picked' : info.Flag === 'reject' ? 'Rejected' : '',
+        info.Colour && title(info.Colour) + ' label',
+        info.Pair && 'Paired with ' + info.Pair.Name,
+        ...(info.Tags ?? []),
+        ...(info.Embedded ?? []),
+    ]
+        .filter(Boolean)
+        .join(' · ');
+}
+
+export function MarkIcons({ marks }: { marks: FileMarks }) {
+    const label = markSummary(marks);
+    if (!label) return null;
+    const tagged = marks.Tags?.length || marks.Embedded?.length;
+    return (
+        <span className="photo-marks" aria-hidden="true" title={label}>
+            {marks.Flag === 'pick' && <Flag fill="currentColor" />}
+            {marks.Flag === 'reject' && <FlagOff className="rejected" />}
+            {marks.Colour && <span className="colour-dot" data-colour={marks.Colour} />}
+            {marks.Pair && <span>+ {pairType(marks.Pair)}</span>}
+            {!!tagged && <Tags />}
+        </span>
+    );
+}
+
+function FileTags({ items, edit }: { items: Item[]; edit: EditMarkings }) {
+    const first = markings(items[0])!;
+    const canTag = items.every((it) => markings(it)?.CanTag);
+    const common = (field: 'Tags' | 'Embedded') => {
+        const all = items.map((it) => new Set(markings(it)?.[field]?.map((t) => t.toLowerCase())));
+        return (first[field] ?? []).filter((t) => all.every((tags) => tags.has(t.toLowerCase())));
+    };
+    const tags = common('Tags');
+    const embedded = common('Embedded');
+    const [draft, set] = useState('');
+    const [busy, saving] = useState(false);
+    const field = useId();
+    const input = useRef<HTMLInputElement>(null);
+    useLayoutEffect(() => {
+        const el = input.current;
+        if (el && document.activeElement === el) el.scrollIntoView({ block: 'nearest' });
+    }, [tags.length, busy]);
+    return (
+        <div className="photo-tags">
+            <div className="between">
+                {canTag ? <label htmlFor={field}>Custom tags</label> : <h3>Custom tags</h3>}
+                <small>{first.SharedTags ? 'Shared' : 'Only you'}</small>
+            </div>
+            {items.length > 1 && <small>Showing tags common to all selected files.</small>}
+            {!!tags.length && (
+                <div className="custom-tags">
+                    {tags.map((tag) =>
+                        canTag ? (
+                            <button
+                                key={tag}
+                                type="button"
+                                aria-label={'Remove tag ' + tag}
+                                onClick={() => edit(items, { removeTags: [tag] })}
+                            >
+                                <bdi>{tag}</bdi>
+                                <X />
+                            </button>
+                        ) : (
+                            <span key={tag}>{tag}</span>
+                        ),
+                    )}
+                </div>
+            )}
+            {canTag ? (
+                <form
+                    onSubmit={async (e) => {
+                        e.preventDefault();
+                        const addTags = draft
+                            .split(',')
+                            .map((t) => t.trim())
+                            .filter(Boolean);
+                        if (!addTags.length || busy) return;
+                        saving(true);
+                        if (await edit(items, { addTags })) set('');
+                        saving(false);
+                    }}
+                >
+                    <input
+                        id={field}
+                        ref={input}
+                        type="text"
+                        placeholder="Add tags"
+                        value={draft}
+                        autoComplete="off"
+                        readOnly={busy}
+                        onChange={(e) => set(e.target.value)}
+                        maxLength={4096}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                set('');
+                                e.currentTarget.blur();
+                            }
+                        }}
+                    />
+                    <Icon type="submit" label="Add tags" icon={Plus} disabled={busy || !draft.trim()} />
+                </form>
+            ) : (
+                <small>Write access required to edit shared tags.</small>
+            )}
+            {canTag && <small>Separate tags with commas.</small>}
+            {!!embedded.length && (
+                <div className="embedded-tags">
+                    <small>From file · Visible to readers</small>
+                    <p>{embedded.join(' · ')}</p>
+                </div>
+            )}
+        </div>
+    );
+}
+
+// Keep room for playback, text editing and archive tools in non-photo viewers.
+export function ViewerMarkings({ file, edit }: { file: Item; edit: EditMarkings }) {
+    const { id, trigger, panel, open, show, close } = useFilePopover();
+    const marks = file.Marks!;
+    const label = 'Colour and tags';
+    return (
+        <div className="viewer-markings">
+            <Button
+                ref={trigger}
+                compact
+                tone="quiet"
+                popoverTarget={id}
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                aria-label={label}
+                aria-description={markSummary(marks) || undefined}
+                title={label}
+            >
+                {marks.Colour ? <span className="colour-dot" data-colour={marks.Colour} /> : <Tags />}
+                <span className="marking-label">{label}</span>
+            </Button>
+            <div
+                ref={panel}
+                id={id}
+                popover="auto"
+                role="dialog"
+                aria-label={label}
+                className="file-popover marking-popover"
+                onBeforeToggle={(e) => show(e.newState === 'open')}
+            >
+                <div className="between">
+                    <h2>{label}</h2>
+                    <Icon icon={X} label="Close markings" onClick={close} />
+                </div>
+                <MarkingEditor items={[file]} edit={edit} />
+            </div>
+        </div>
+    );
+}
+
+export function MarkingEditor({
+    items,
+    edit,
+    viewer = false,
+    download,
+}: {
+    items: Item[];
+    edit: EditMarkings;
+    viewer?: boolean;
+    download?: (file: Item) => void;
+}) {
+    const [showTags, toggle] = useState(false);
+    const tagsID = useId();
+    const first = markings(items[0])!;
+    const photos = items.every((it) => it.Photo);
+    const canColour = items.every((it) => markings(it)?.CanColour);
+    const canFlag = items.every((it) => it.Photo?.CanFlag);
+    const active = (field: 'Colour' | 'Flag', value: string) =>
+        items.every((it) => markings(it)?.[field] === value);
+    const pair = items.length === 1 && first.Pair;
+    const labels = [
+        ['pick', Flag, 'P'],
+        ['reject', FlagOff, 'X'],
+    ] as const;
+    const shared = first.SharedFlags ? 'Shared' : 'Only you';
+    return (
+        <section
+            aria-label={photos ? 'Photo review' : 'File markings'}
+            className={'photo-review ' + (viewer ? 'viewer-review' : 'details-review')}
+        >
+            {pair && download && (
+                <button
+                    type="button"
+                    className="pair-download"
+                    onClick={() => download(pair)}
+                    aria-label={'Download ' + pair.Name}
+                    aria-description={'Paired ' + pairType(pair) + ' · ' + bytes(pair.Size)}
+                >
+                    <span>
+                        <small>
+                            Paired {pairType(pair)} · {bytes(pair.Size)}
+                        </small>
+                        <bdi>{pair.Name}</bdi>
+                    </span>
+                    <Download />
+                </button>
+            )}
+            {!viewer && (
+                <div className="between">
+                    <h3>{photos ? 'Flags and colour' : 'Colour label'}</h3>
+                    <small>{shared}</small>
+                </div>
+            )}
+            <div className="photo-actions">
+                {photos && (
+                    <div className="photo-flags" role="group" aria-label={'Photo flag · ' + shared}>
+                        {labels.map(([flag, Glyph, key]) => {
+                            const selected = active('Flag', flag);
+                            return (
+                                <Button
+                                    key={flag}
+                                    compact
+                                    tone="quiet"
+                                    aria-pressed={selected}
+                                    aria-label={title(flag)}
+                                    data-flag={flag}
+                                    title={title(flag) + ' (' + key + ') · ' + shared + ' · Unflag (U)'}
+                                    aria-keyshortcuts={key}
+                                    disabled={!canFlag}
+                                    onClick={() => edit(items, { flag: selected ? '' : flag })}
+                                >
+                                    <Glyph />
+                                    <span>{title(flag)}</span>
+                                </Button>
+                            );
+                        })}
+                    </div>
+                )}
+                <div className="photo-colours" role="group" aria-label={'Colour label · ' + shared}>
+                    {colours.map((colour, i) => {
+                        const selected = active('Colour', colour);
+                        return (
+                            <button
+                                key={colour}
+                                type="button"
+                                aria-label={title(colour) + ' label'}
+                                aria-pressed={selected}
+                                title={title(colour) + ' (' + '67890'[i] + ') · ' + shared + ' · Clear (5)'}
+                                aria-keyshortcuts={'67890'[i]}
+                                disabled={!canColour}
+                                onClick={() => edit(items, { colour: selected ? '' : colour })}
+                            >
+                                <span data-colour={colour} className="colour-dot">
+                                    {selected && <Check />}
+                                </span>
+                                <span className="swatch-name">{title(colour)}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+                {viewer && (
+                    <Button
+                        compact
+                        tone="quiet"
+                        aria-label="Tags"
+                        aria-controls={tagsID}
+                        aria-expanded={showTags}
+                        onClick={() => toggle(!showTags)}
+                        title="Tags"
+                    >
+                        <Tags />
+                        <span>Tags</span>
+                    </Button>
+                )}
+            </div>
+            {!viewer && !canColour && (
+                <small>
+                    Write access required to edit shared{' '}
+                    {photos ? 'flags and colour labels' : 'colour labels'}.
+                </small>
+            )}
+            {viewer && first.SharedFlags && (
+                <small className="shared-review">
+                    Shared flags and colour labels
+                    {!canColour && ' · Read only'}
+                </small>
+            )}
+            <div id={tagsID} hidden={viewer && !showTags}>
+                <FileTags
+                    key={String(first.SharedTags) + items.map((it) => it.ID).join('/')}
+                    items={items}
+                    edit={edit}
+                />
+            </div>
+        </section>
+    );
+}

@@ -1,10 +1,17 @@
 import { useConfirmation } from './Confirmation';
-import { StorageLimit, storageBytes, storageDraft } from './Storage';
+import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
+import { BrowseFields, browseLabels } from './Browsing';
 import { SaveBar, useSaveNotice } from './SaveBar';
-import { useUnsavedChanges } from './navigation';
+import {
+    isServerSection,
+    serverSections,
+    useUnsavedChanges,
+    type ServerSection,
+    type Workspace,
+} from './navigation';
 import './settings.css';
 import { Button, Select, Icon, LoadError, PasswordInput } from './controls';
-import { useState, useEffect, useRef, type FormEvent } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, type FormEvent } from 'react';
 import {
     Copy,
     ExternalLink,
@@ -14,13 +21,10 @@ import {
     Plus,
     X,
     HardDrive,
-    Stamp,
-    Palette,
     KeyRound,
-    Settings2,
     FolderOpen,
 } from 'lucide-react';
-import { api, ApiError, message, type Profile } from './api';
+import { api, ApiError, bytes, message, type Profile } from './api';
 import {
     Brand,
     BrandingEditor,
@@ -47,10 +51,18 @@ type Identity = {
     Scopes: string[];
 };
 type Appearance = Profile['appearance'];
+const rawFields = [
+    { key: 'MaxFileMiB', label: 'Max file size (MiB)', max: 256 },
+    { key: 'TimeoutSeconds', label: 'Timeout (seconds)', max: 600 },
+    { key: 'Concurrency', label: 'Concurrent previews', max: 8 },
+] as const;
 type Settings = {
     Revision: number;
     SessionHours: number;
     DefaultStorageLimit: number;
+    ThumbnailCacheMB: number;
+    RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
+    Browsing: Profile['browsing'];
     Deduplicate: boolean;
     Appearance: Appearance;
     OIDC: Identity;
@@ -59,8 +71,6 @@ type View = {
     settings: Settings;
     hasSecret: boolean;
     callback: string;
-    storageBase: string;
-    personalBase: string;
 };
 const empty: Identity = {
     Name: '',
@@ -384,9 +394,14 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
         [password, pass] = useState('');
     const [mode, choose] = useState('local'),
         [o, provider] = useState(empty);
+    const [personalBase, setPersonalBase] = useState('');
     const [volumes, roots] = useState(
         profile.hasVolumes ? [] : [{ name: 'Shared storage', path: './storage' }],
     );
+    function editVolume(index: number, field: 'name' | 'path', value: string) {
+        roots(volumes.map((volume, i) => (i === index ? { ...volume, [field]: value } : volume)));
+    }
+    const firstPath = profile.hasVolumes ? '' : volumes[0]?.path;
     const [busy, saving] = useState(false),
         [error, fail] = useState('');
     const heading = useRef<HTMLHeadingElement>(null);
@@ -450,6 +465,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                 username,
                 password: mode === 'only' ? '' : password,
                 volumes,
+                personalBase,
                 oidc: mode === 'local' ? empty : normalized({ ...o, Only: mode === 'only' }),
             });
             key('');
@@ -458,7 +474,8 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
             onComplete(mode === 'only' || profile.hasAdmin ? '' : username.trim());
         } catch (e) {
             const reason = message(e);
-            if (e instanceof ApiError && e.failedIndex !== undefined)
+            if (e instanceof ApiError && e.failedIndex === -1) problem(1, 'personalBase', reason);
+            else if (e instanceof ApiError && e.failedIndex !== undefined)
                 problem(1, (/volume name/i.test(reason) ? 'volume' : 'path') + e.failedIndex, reason);
             else if (/setup token/i.test(reason)) problem(0, 'token', reason);
             else if (/storage directory/i.test(reason)) problem(1, 'path0', reason);
@@ -558,9 +575,8 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                     {step === 1 && (
                         <>
                             <p className="muted">
-                                Each volume appears under Locations for users with access. Choose an existing
-                                server directory, or its path inside the Docker container. Lunaris needs write
-                                access to the first volume to create each account’s Private files folder.
+                                Enter writable directories on the server. For Docker, use paths inside the
+                                container.
                             </p>
                             {profile.hasVolumes && (
                                 <p className="hint">Your existing volumes and permissions will be kept.</p>
@@ -573,13 +589,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                             required
                                             name={'volume' + i}
                                             value={v.name}
-                                            onChange={(e) =>
-                                                roots(
-                                                    volumes.map((x, n) =>
-                                                        i === n ? { ...x, name: e.target.value } : x,
-                                                    ),
-                                                )
-                                            }
+                                            onChange={(e) => editVolume(i, 'name', e.target.value)}
                                         />
                                     </label>
                                     <label>
@@ -590,13 +600,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                             placeholder="/srv/files"
                                             name={'path' + i}
                                             value={v.path}
-                                            onChange={(e) =>
-                                                roots(
-                                                    volumes.map((x, n) =>
-                                                        i === n ? { ...x, path: e.target.value } : x,
-                                                    ),
-                                                )
-                                            }
+                                            onChange={(e) => editVolume(i, 'path', e.target.value)}
                                         />
                                     </label>
                                     {(i > 0 || profile.hasVolumes) && (
@@ -621,6 +625,20 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                 The default ./storage directory is created if needed. Other directories must
                                 already exist.
                             </small>
+                            {profile.hasHomes ? (
+                                <small>
+                                    Existing private drives will stay in place. Move them under Administration
+                                    → Volumes after setup.
+                                </small>
+                            ) : (
+                                <PrivateLocation
+                                    mode="setup"
+                                    value={personalBase}
+                                    change={setPersonalBase}
+                                    fallback={firstPath}
+                                    paths={volumes.map((v) => v.path)}
+                                />
+                            )}
                         </>
                     )}
                     {step === 2 &&
@@ -650,6 +668,15 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                             </div>
                                         </div>
                                     ))}
+                                    <div className="line">
+                                        <HardDrive />
+                                        <div className="min-w-0">
+                                            <strong>Private files</strong>
+                                            <small className="break-all">
+                                                {personalBase || firstPath || 'Existing location'}
+                                            </small>
+                                        </div>
+                                    </div>
                                 </div>
                             </>
                         ) : (
@@ -662,7 +689,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                             />
                         ))}
                     {error && <p role="alert">{error}</p>}
-                    <div className="flex gap-3 mt-2">
+                    <div className="setup-actions flex flex-wrap gap-3 mt-2">
                         {step > 0 && (
                             <Button tone="secondary" disabled={busy} onClick={() => navigate(step - 1)}>
                                 Back
@@ -679,17 +706,78 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
     );
 }
 
-function countChanges(initial: Settings, current: Settings, enabled: boolean) {
-    // Each setting counts once, including lists edited in a single input.
-    const changed = (a: object, b: object) => {
-        const fields = a as Record<string, unknown>;
-        return Object.entries(b).filter(([key, value]) =>
-            Array.isArray(value)
-                ? JSON.stringify(value) !== JSON.stringify(fields[key] ?? [])
-                : (value ?? '') !== (fields[key] ?? ''),
-        ).length;
+const serverTabs = ['General', 'Thumbnails', 'RAW previews', 'Browsing'] as const;
+type ServerTab = (typeof serverTabs)[number];
+
+function serverChanges(initial: Settings, current: Settings) {
+    return {
+        General:
+            Number(initial.SessionHours !== current.SessionHours) +
+            Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
+            Number(initial.Deduplicate !== current.Deduplicate),
+        Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
+        'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
+        Browsing: changed(initial.Browsing, current.Browsing),
     };
-    const tabs: Record<string, number> = { Appearance: 0, Branding: 0, 'Sign-in': 0, Server: 0 };
+}
+
+function ServerTabs({
+    active,
+    select,
+    changes,
+}: {
+    active: ServerTab;
+    select: (tab: ServerTab) => void;
+    changes: Record<ServerTab, number>;
+}) {
+    return (
+        <div className="editor-switch server-tabs" role="tablist" aria-label="Server settings">
+            {serverTabs.map((tab, i) => (
+                <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    id={'server-tab-' + i}
+                    aria-selected={tab === active}
+                    tabIndex={tab === active ? 0 : -1}
+                    aria-controls="server-panel"
+                    aria-description={changes[tab] ? changes[tab] + ' unsaved' : undefined}
+                    onClick={() => select(tab)}
+                    onKeyDown={(e) => {
+                        const n = serverTabs.length;
+                        const index = {
+                            ArrowLeft: (i + n - 1) % n,
+                            ArrowRight: (i + 1) % n,
+                            Home: 0,
+                            End: n - 1,
+                        }[e.key];
+                        if (index === undefined) return;
+                        e.preventDefault();
+                        select(serverTabs[index]);
+                        document.getElementById('server-tab-' + index)?.focus();
+                    }}
+                >
+                    {tab}
+                    {!!changes[tab] && <span aria-hidden="true" />}
+                </button>
+            ))}
+        </div>
+    );
+}
+
+const settingsPages = Object.keys(serverSections) as ServerSection[];
+const noChanges = { appearance: 0, branding: 0, 'sign-in': 0, server: 0 };
+// Each setting counts once, including lists edited in a single input.
+const changed = (a: object, b: object) => {
+    const fields = a as Record<string, unknown>;
+    return Object.entries(b).filter(([key, value]) =>
+        Array.isArray(value)
+            ? JSON.stringify(value) !== JSON.stringify(fields[key] ?? [])
+            : (value ?? '') !== (fields[key] ?? ''),
+    ).length;
+};
+function countChanges(initial: Settings, current: Settings, enabled: boolean) {
+    const tabs = { ...noChanges };
     for (const key of Object.keys(current.Appearance) as (keyof Appearance)[]) {
         if (initial.Appearance[key] === current.Appearance[key]) continue;
         const branding = [
@@ -698,14 +786,13 @@ function countChanges(initial: Settings, current: Settings, enabled: boolean) {
             'LoginSubtitle',
             'TabTitle',
             'ShowUploadProgress',
+            'ShowNowPlaying',
         ].includes(key);
-        tabs[branding ? 'Branding' : 'Appearance']++;
+        tabs[branding ? 'branding' : 'appearance']++;
     }
-    if (initial.SessionHours !== current.SessionHours) tabs.Server++;
-    if (initial.DefaultStorageLimit !== current.DefaultStorageLimit) tabs.Server++;
-    if (initial.Deduplicate !== current.Deduplicate) tabs.Server++;
-    if (!!initial.OIDC.Issuer !== enabled) tabs['Sign-in']++;
-    if (enabled) tabs['Sign-in'] += changed(normalized(initial.OIDC), normalized(current.OIDC));
+    tabs.server = Object.values(serverChanges(initial, current)).reduce((total, n) => total + n, 0);
+    if (!!initial.OIDC.Issuer !== enabled) tabs['sign-in']++;
+    if (enabled) tabs['sign-in'] += changed(normalized(initial.OIDC), normalized(current.OIDC));
     return tabs;
 }
 
@@ -748,6 +835,7 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
                     LoginSubtitle: 'Sign-in subtitle',
                     TabTitle: 'Browser tab title',
                     ShowUploadProgress: 'Show upload progress',
+                    ShowNowPlaying: 'Show song title and artist',
                     HeadingFont: 'Heading font',
                     Font: 'Font family',
                     ...colourLabels,
@@ -810,8 +898,24 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
                 latest.hasSecret,
             );
     }
+    const browsing = { ...saved.Browsing };
+    function mergeBrowse<K extends keyof typeof browsing>(key: K) {
+        browsing[key] = merge(browseLabels[key], base.Browsing[key], mine.Browsing[key], saved.Browsing[key]);
+    }
+    for (const key of Object.keys(browsing) as (keyof typeof browsing)[]) mergeBrowse(key);
+    const raw = { ...saved.RAWPreviews };
+    for (const { key, label } of rawFields) {
+        raw[key] = merge(
+            'RAW previews · ' + label,
+            base.RAWPreviews[key],
+            mine.RAWPreviews[key],
+            saved.RAWPreviews[key],
+        );
+    }
     const settings: Settings = {
         ...saved,
+        RAWPreviews: raw,
+        Browsing: browsing,
         Appearance: appearance,
         OIDC: oidc,
         SessionHours: merge(
@@ -827,6 +931,13 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             mine.DefaultStorageLimit,
             saved.DefaultStorageLimit,
             (x) => (x ? x + ' bytes' : 'Unlimited'),
+        ),
+        ThumbnailCacheMB: merge(
+            'Thumbnail cache limit',
+            base.ThumbnailCacheMB,
+            mine.ThumbnailCacheMB,
+            saved.ThumbnailCacheMB,
+            (x) => (x ? x + ' MB' : 'Off'),
         ),
         Deduplicate: merge('Deduplicate storage', base.Deduplicate, mine.Deduplicate, saved.Deduplicate),
     };
@@ -894,16 +1005,346 @@ function ConflictReview({
     );
 }
 
-export function ServerSettings({ refresh, footer }: { refresh: () => void; footer: HTMLDivElement | null }) {
+type CacheStatus =
+    | { available: false; limit: number }
+    | {
+          available: true;
+          limit: number;
+          used: number;
+          entries: number;
+          rawPreviews: number;
+          paused: boolean;
+          hits: number;
+          misses: number;
+          queued: number;
+          job: { state: string; checked: number; total: number; failed: number; manual: boolean };
+      };
+
+function ThumbnailJobs({
+    status,
+    busy,
+    run,
+}: {
+    status: Extract<CacheStatus, { available: true }>;
+    busy: boolean;
+    run: (request: object) => Promise<void>;
+}) {
+    const [volume, setVolume] = useState('');
+    const [path, setPath] = useState('');
+    const [drives, setDrives] = useState<Profile['volumes']>();
+    const [error, fail] = useState('');
+    const { job, queued, hits, misses } = status;
+    const working = job.state === 'running' || queued > 0;
+    const states: Record<string, string> = {
+        running: 'Generating',
+        done: 'Scan complete',
+        failed: 'Scan failed',
+        incomplete: 'Scan incomplete',
+        paused: 'Paused',
+        stopped: 'Stopped',
+        full: 'Cache full',
+    };
+    return (
+        <details
+            className="cache-jobs"
+            onToggle={(e) => {
+                if (e.currentTarget.open && !drives) {
+                    api<Profile>('/me')
+                        .then((p) => {
+                            setDrives(p.volumes);
+                            fail('');
+                        })
+                        .catch((e) => fail(message(e)));
+                }
+            }}
+        >
+            <summary>
+                Background generation{' '}
+                <small>
+                    {' '}
+                    ·{' '}
+                    {working
+                        ? job.state === 'running'
+                            ? job.checked.toLocaleString() + ' of ' + job.total.toLocaleString()
+                            : 'Queued'
+                        : states[job.state] || 'Idle'}
+                </small>
+            </summary>
+            <div className="stack">
+                <small>
+                    {hits + misses
+                        ? Math.round((hits / (hits + misses)) * 100) +
+                          '% cache hits · ' +
+                          hits.toLocaleString() +
+                          ' hits · ' +
+                          misses.toLocaleString() +
+                          ' misses'
+                        : 'No thumbnail requests yet'}
+                    . Counts include memory and disk hits since startup or clearing.
+                </small>
+                {job.state && (
+                    <div>
+                        <span>
+                            {job.manual ? 'Requested scan' : 'Automatic scan'} ·{' '}
+                            {job.checked.toLocaleString()} of {job.total.toLocaleString()} photos checked
+                        </span>
+                        {job.state === 'running' && !!job.total && (
+                            <progress aria-label="Thumbnail generation" value={job.checked} max={job.total} />
+                        )}
+                        <small>
+                            {Math.max(0, job.total - job.checked).toLocaleString()} remaining ·{' '}
+                            {job.failed.toLocaleString()} unavailable · {queued} queued
+                        </small>
+                    </div>
+                )}
+                <label>
+                    Scan for missing thumbnails
+                    <Select
+                        value={volume}
+                        onChange={(e) => {
+                            setVolume(e.target.value);
+                            setPath('');
+                        }}
+                    >
+                        <option value="">All drives</option>
+                        {drives?.map((d) => (
+                            <option key={d.ID} value={d.ID}>
+                                {d.Name}
+                            </option>
+                        ))}
+                    </Select>
+                </label>
+                {volume && (
+                    <label>
+                        Prioritize a folder
+                        <input
+                            value={path}
+                            placeholder="Whole drive"
+                            onChange={(e) => setPath(e.target.value)}
+                        />
+                    </label>
+                )}
+                {error && <small role="alert">{error}</small>}
+                <small>
+                    Repairs thumbnails and builds RAW previews from sensor data when a camera JPEG is missing.
+                </small>
+                <div className="flex flex-wrap gap-2">
+                    <Button
+                        tone="secondary"
+                        disabled={
+                            busy || !status.limit || status.paused || (job.manual && job.state === 'running')
+                        }
+                        onClick={() => run({ volume, path: path.replace(/^\/+|\/+$/g, '') })}
+                    >
+                        Generate missing
+                    </Button>
+                    {working && (
+                        <Button tone="quiet" disabled={busy} onClick={() => run({ stop: true })}>
+                            Stop scan
+                        </Button>
+                    )}
+                </div>
+            </div>
+        </details>
+    );
+}
+function ThumbnailCache({
+    value,
+    savedLimit,
+    change,
+    error,
+}: {
+    value: number;
+    savedLimit: number;
+    change: (limit: number) => void;
+    error: string;
+}) {
+    const endpoint = '/admin/thumbnail-cache';
+    useEffect(() => {
+        if (history.state?.entity === 'thumbnail-cache') {
+            history.replaceState({ serverTab: 'Thumbnails' }, '');
+            const cache = document.querySelector<HTMLElement>('.thumbnail-cache');
+            cache?.scrollIntoView({ block: 'center' });
+            cache?.querySelector('input')?.focus({ preventScroll: true });
+        }
+    }, []);
+    const [running, setRunning] = useState(false);
+    const [jobError, jobFail] = useState('');
+    async function run(data: object) {
+        setRunning(true);
+        jobFail('');
+        try {
+            update(await api<CacheStatus>(endpoint, data, 'POST'));
+        } catch (e) {
+            jobFail(message(e));
+        } finally {
+            setRunning(false);
+        }
+    }
+    const [status, update] = useState<CacheStatus>();
+    const [failed, fail] = useState('');
+    const [clearing, setClearing] = useState(false);
+    const [notice, notify] = useSaveNotice();
+    const { ask, dialog } = useConfirmation();
+    useEffect(() => {
+        if (clearing || running) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        let timer: number;
+        async function refresh() {
+            try {
+                if (document.hidden) return;
+                const result = await api<CacheStatus>(endpoint, undefined, 'GET', signal);
+                if (!signal.aborted) {
+                    update(result);
+                    fail('');
+                }
+            } catch (e) {
+                if (!signal.aborted) fail(message(e));
+            } finally {
+                if (!signal.aborted) timer = window.setTimeout(refresh, document.hidden ? 5000 : 3000);
+            }
+        }
+        void refresh();
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [savedLimit, clearing, running]);
+
+    function confirmClear() {
+        ask({
+            title: 'Clear thumbnail cache?',
+            action: 'Clear cache',
+            children:
+                'This clears thumbnails and RAW previews for all accounts. Original files stay intact. Lunaris rebuilds previews when caching is on.',
+            confirm: async () => {
+                setClearing(true);
+                try {
+                    update(await api<CacheStatus>(endpoint, undefined, 'DELETE'));
+                    fail('');
+                    notify('Thumbnail cache cleared');
+                } finally {
+                    setClearing(false);
+                }
+            },
+        });
+    }
+    const raw = status?.available ? (status.rawPreviews ?? 0) : 0;
+    const thumbnails = status?.available ? status.entries - raw : 0;
+    const usage = status?.available
+        ? bytes(status.used) + (status.limit ? ' of ' + bytes(status.limit) : '') + ' used'
+        : '';
+    return (
+        <>
+            <h2>Thumbnail cache</h2>
+            <div className="thumbnail-cache">
+                {failed ? (
+                    <small role="alert">Couldn’t refresh disk usage. {failed}</small>
+                ) : !status ? (
+                    <small role="status">Checking disk usage…</small>
+                ) : !status.available ? (
+                    <small role="alert">
+                        Disk cache unavailable. Check the server’s cache directory permissions.
+                    </small>
+                ) : (
+                    <div className="cache-usage">
+                        <div className="between">
+                            <span>{usage}</span>
+                            {notice && !status.entries ? (
+                                <small role="status">{notice}</small>
+                            ) : (
+                                <small>
+                                    {thumbnails.toLocaleString()}{' '}
+                                    {thumbnails === 1 ? 'thumbnail' : 'thumbnails'}
+                                    {raw > 0 &&
+                                        ' · ' +
+                                            raw.toLocaleString() +
+                                            (raw === 1 ? ' RAW preview' : ' RAW previews')}
+                                </small>
+                            )}
+                        </div>
+                        {status.limit > 0 && (
+                            <progress
+                                aria-label="Thumbnail cache usage"
+                                aria-valuetext={usage}
+                                max={status.limit}
+                                value={status.used}
+                            />
+                        )}
+                        {status.limit === 0 ? (
+                            <small>Disk caching is off.</small>
+                        ) : (
+                            status.paused && (
+                                <small>Cache writes paused. Check disk space and permissions.</small>
+                            )
+                        )}
+                    </div>
+                )}
+                <div className="cache-controls">
+                    <label>
+                        Cache limit (MB)
+                        <input
+                            name="thumbnailCache"
+                            type="number"
+                            inputMode="numeric"
+                            required
+                            min={0}
+                            max={1048576}
+                            value={Number.isNaN(value) ? '' : value}
+                            aria-invalid={!!error}
+                            aria-describedby="cache-help"
+                            onChange={(event) => change(event.target.valueAsNumber)}
+                        />
+                    </label>
+                    <Button
+                        tone="secondary"
+                        onClick={confirmClear}
+                        disabled={!status?.available || !status.entries || clearing || running || !!failed}
+                    >
+                        Clear cache
+                    </Button>
+                </div>
+                <small id="cache-help" role={error ? 'alert' : undefined}>
+                    {error || 'Set to 0 to pause caching and keep existing thumbnails.'}
+                </small>
+                {status?.available && <ThumbnailJobs status={status} busy={clearing || running} run={run} />}
+                {jobError && <small role="alert">{jobError}</small>}
+            </div>
+            {dialog}
+        </>
+    );
+}
+
+export function ServerSettings({
+    section,
+    workspace,
+    refresh,
+    footer,
+}: {
+    section: ServerSection;
+    workspace: Workspace;
+    refresh: () => void;
+    footer: HTMLDivElement | null;
+}) {
+    const { go, setModified } = workspace;
     const { ask, dialog } = useConfirmation();
     const [view, set] = useState<View>(),
         [draft, setDraft] = useState<Settings>(),
         [limit, setLimit] = useState<ReturnType<typeof storageDraft>>(),
-        [section, select] = useState('Appearance'),
         [busy, saving] = useState(false),
         [error, fail] = useState(''),
         [saved, notice] = useSaveNotice();
     const [enabled, enable] = useState(false);
+    const [serverTab, setServerTab] = useState<ServerTab>(() =>
+        history.state?.entity === 'thumbnail-cache'
+            ? 'Thumbnails'
+            : (serverTabs.find((tab) => tab === history.state?.serverTab) ?? 'General'),
+    );
+    function selectServerTab(tab: ServerTab) {
+        setServerTab(tab);
+        history.replaceState({ ...history.state, serverTab: tab }, '');
+    }
     const [scheme, setScheme] = useState<Scheme>(initialScheme);
     const [review, setReview] = useState<{ latest: View; conflicts: Conflict[]; image: boolean }>();
 
@@ -917,22 +1358,42 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
             .catch((e) => fail(message(e)));
     }
     useEffect(load, []);
-    const changes = view ? countChanges(view.settings, draft ?? view.settings, enabled) : {};
+    const changes = view ? countChanges(view.settings, draft ?? view.settings, enabled) : noChanges;
     const count = Object.values(changes).reduce((sum, n) => sum + n, 0);
-    const [field, invalid] = useState('');
+    // Publish only count changes to the two navigation surfaces, not every keystroke.
+    const { appearance, branding, 'sign-in': signIn, server } = changes;
+    useLayoutEffect(() => {
+        setModified({ appearance, branding, 'sign-in': signIn, server });
+        return () => setModified({});
+    }, [appearance, branding, signIn, server, setModified]);
+    const [issue, invalid] = useState<{ section: ServerSection; selector: string }>();
+    const field = issue?.selector;
     useEffect(() => {
+        if (issue && issue.section !== section) {
+            invalid(undefined);
+            fail('');
+            return;
+        }
         if (!field || !error || busy) return;
         const input = document.querySelector<HTMLInputElement>('#settings-form ' + field);
         input?.closest('details')?.setAttribute('open', '');
         input?.focus();
         input?.scrollIntoView({ block: 'center' });
-    }, [field, error, busy, section]);
-    function problem(tab: string, selector: string, reason: string) {
-        select(tab);
-        invalid(selector);
+    }, [issue, field, error, busy, section]);
+    function problem(tab: ServerSection, selector: string, reason: string) {
+        if (tab !== section) go(tab);
+        if (tab === 'server')
+            selectServerTab(
+                selector === '[name=thumbnailCache]'
+                    ? 'Thumbnails'
+                    : selector.startsWith('[name=raw')
+                      ? 'RAW previews'
+                      : 'General',
+            );
+        invalid({ section: tab, selector });
         fail(reason);
     }
-    const unsaved = useUnsavedChanges(count > 0);
+    const unsaved = useUnsavedChanges(count > 0, isServerSection);
     if (!view)
         return error ? <LoadError retry={load}>{error}</LoadError> : <p role="status">Loading settings…</p>;
     const initial = view.settings;
@@ -940,7 +1401,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
     function edit(patch: Partial<Settings>) {
         notice('');
         fail('');
-        invalid('');
+        invalid(undefined);
         setDraft({ ...c, ...patch });
     }
     function discard() {
@@ -948,7 +1409,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         setReview(undefined);
         setDraft(undefined);
         setLimit(undefined);
-        invalid('');
+        invalid(undefined);
         enable(!!(review?.latest.settings ?? initial).OIDC.Issuer);
         fail('');
         notice('');
@@ -964,7 +1425,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         setDraft(result.settings);
         if (result.settings.DefaultStorageLimit !== c.DefaultStorageLimit) setLimit(undefined);
         enable(result.enabled);
-        invalid('');
+        invalid(undefined);
         if (image) fail('Settings refreshed. The image did not change. Choose it again to publish.');
         else if (Object.values(countChanges(latest.settings, result.settings, result.enabled)).some(Boolean))
             fail('Settings changed elsewhere. Review your merged draft before saving.');
@@ -1075,24 +1536,35 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         e.preventDefault();
         if (busy || !count || review) return;
         if (!Number.isInteger(c.SessionHours) || c.SessionHours < 1 || c.SessionHours > 8760)
-            return problem('Server', '[name=hours]', 'Session lifetime must be 1–8760 whole hours.');
+            return problem('server', '[name=hours]', 'Session lifetime must be 1–8760 whole hours.');
         if (!Number.isSafeInteger(c.DefaultStorageLimit))
-            return problem('Server', '[aria-label="Storage amount"]', 'Enter a valid default storage limit.');
+            return problem('server', '[aria-label="Storage amount"]', 'Enter a valid default storage limit.');
+        if (!Number.isInteger(c.ThumbnailCacheMB) || c.ThumbnailCacheMB < 0 || c.ThumbnailCacheMB > 1048576)
+            return problem('server', '[name=thumbnailCache]', 'Enter a whole number from 0 to 1,048,576 MB.');
+        for (const { key, max } of rawFields) {
+            const value = c.RAWPreviews[key];
+            if (!Number.isInteger(value) || value < 1 || value > max)
+                return problem(
+                    'server',
+                    '[name=raw' + key + ']',
+                    'Enter a whole number from 1 to ' + max + '.',
+                );
+        }
         if (enabled) {
             const issue = providerProblem(c.OIDC);
-            if (issue) return problem('Sign-in', '[name=' + issue[0] + ']', issue[1]);
+            if (issue) return problem('sign-in', '[name=' + issue[0] + ']', issue[1]);
         }
         for (const [key, font] of [
             ['bodyFont', c.Appearance.Font],
             ['headingFont', c.Appearance.HeadingFont],
         ]) {
             if (!font.trim() || new TextEncoder().encode(font).length > 128 || /[();{}]/.test(font))
-                return problem('Appearance', '[name=' + key + ']', 'Enter a valid font family.');
+                return problem('appearance', '[name=' + key + ']', 'Enter a valid font family.');
         }
         const invalidColour = colourProblem(c.Appearance);
         if (invalidColour) {
             if (invalidColour.scheme) setScheme(invalidColour.scheme);
-            return problem('Appearance', '[name=' + invalidColour.key + ']', 'Enter a six-digit hex colour.');
+            return problem('appearance', '[name=' + invalidColour.key + ']', 'Enter a six-digit hex colour.');
         }
         const o = enabled ? normalized(c.OIDC) : empty;
         // Display-only updates keep existing sessions. Match the server's session invalidation rule.
@@ -1126,8 +1598,8 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
         } catch (e) {
             const reason = message(e);
             if (e instanceof ApiError && e.status === 409) await recover(e);
-            else if (/issuer|provider discovery/i.test(reason)) problem('Sign-in', '[name=issuer]', reason);
-            else if (/secret/i.test(reason)) problem('Sign-in', '[name=client-secret]', reason);
+            else if (/issuer|provider discovery/i.test(reason)) problem('sign-in', '[name=issuer]', reason);
+            else if (/secret/i.test(reason)) problem('sign-in', '[name=client-secret]', reason);
             else fail(reason);
         } finally {
             saving(false);
@@ -1144,31 +1616,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                 />
             )}
             <fieldset disabled={busy || !!review} className="stack settings">
-                <div className="settings-nav" role="group" aria-label="Server settings">
-                    {[Palette, Stamp, KeyRound, Settings2].map((I, i) => {
-                        const title = ['Appearance', 'Branding', 'Sign-in', 'Server'][i];
-                        return (
-                            <button
-                                key={title}
-                                type="button"
-                                aria-pressed={section === title}
-                                data-modified={changes[title] || undefined}
-                                aria-description={changes[title] ? 'Unsaved changes' : undefined}
-                                onClick={() => {
-                                    if (title !== section && field) {
-                                        invalid('');
-                                        fail('');
-                                    }
-                                    select(title);
-                                }}
-                            >
-                                <I />
-                                {title}
-                            </button>
-                        );
-                    })}
-                </div>
-                {section === 'Appearance' ? (
+                {section === 'appearance' ? (
                     <StyleEditor
                         scheme={scheme}
                         setScheme={setScheme}
@@ -1176,14 +1624,15 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                         change={(Appearance) => edit({ Appearance })}
                         wallpaper={(file) => upload('Wallpaper', file)}
                     />
-                ) : section === 'Branding' ? (
+                ) : section === 'branding' ? (
                     <BrandingEditor
                         value={c.Appearance}
+                        nowPlaying={workspace.nowPlaying}
                         change={(Appearance) => edit({ Appearance })}
                         upload={upload}
                         busy={busy}
                     />
-                ) : section === 'Sign-in' ? (
+                ) : section === 'sign-in' ? (
                     <>
                         <label>
                             <input
@@ -1210,7 +1659,7 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                                     }
                                 }}
                                 problem={(field, reason) =>
-                                    problem('Sign-in', '[name=' + field + ']', reason)
+                                    problem('sign-in', '[name=' + field + ']', reason)
                                 }
                                 value={c.OIDC}
                                 hasSecret={view.hasSecret}
@@ -1229,57 +1678,139 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
                     </>
                 ) : (
                     <>
-                        <label>
-                            Session lifetime in hours
-                            <input
-                                required
-                                type="number"
-                                min={1}
-                                max={8760}
-                                name="hours"
-                                aria-describedby={
-                                    field === '[name=hours]' && error ? 'hours-error' : undefined
-                                }
-                                aria-invalid={field === '[name=hours]' && !!error}
-                                value={c.SessionHours || ''}
-                                onChange={(e) => edit({ SessionHours: +e.target.value })}
-                            />
-                        </label>
-                        {field === '[name=hours]' && error ? (
-                            <small role="alert" id="hours-error">
-                                {error}
-                            </small>
-                        ) : (
-                            <small>Applies to new sign-ins.</small>
-                        )}
-                        <StorageLimit
-                            value={limit ?? storageDraft(c.DefaultStorageLimit)}
-                            change={(next) => {
-                                setLimit(next);
-                                edit({ DefaultStorageLimit: storageBytes(next) ?? 0 });
-                            }}
+                        <ServerTabs
+                            active={serverTab}
+                            select={selectServerTab}
+                            changes={serverChanges(initial, c)}
                         />
-                        <small>
-                            Applies to each account unless a group or user limit overrides it. Set overrides
-                            under Groups and Users.
-                        </small>
-                        <label>
-                            <input
-                                type="checkbox"
-                                checked={c.Deduplicate}
-                                onChange={(e) => edit({ Deduplicate: e.target.checked })}
-                            />
-                            Deduplicate storage with hard links
-                        </label>
-                        <small>
-                            Only identical uploads by the same user on the same volume are eligible. External
-                            edits to linked files affect all linked names.
-                        </small>
-                        <div className="hint">
-                            Manage directory paths under Volumes.
-                            {view.storageBase && <code>Storage boundary · {view.storageBase}</code>}
-                            {view.personalBase && (
-                                <code>Personal storage · {view.personalBase}/.lunaris-homes</code>
+                        <div
+                            className="stack settings server-panel"
+                            role="tabpanel"
+                            id="server-panel"
+                            key={serverTab}
+                            aria-labelledby={'server-tab-' + serverTabs.indexOf(serverTab)}
+                        >
+                            {serverTab === 'General' && (
+                                <>
+                                    <label>
+                                        Session lifetime in hours
+                                        <input
+                                            required
+                                            type="number"
+                                            min={1}
+                                            max={8760}
+                                            name="hours"
+                                            aria-describedby={
+                                                field === '[name=hours]' && error ? 'hours-error' : undefined
+                                            }
+                                            aria-invalid={field === '[name=hours]' && !!error}
+                                            value={c.SessionHours || ''}
+                                            onChange={(e) => edit({ SessionHours: +e.target.value })}
+                                        />
+                                    </label>
+                                    {field === '[name=hours]' && error ? (
+                                        <small role="alert" id="hours-error">
+                                            {error}
+                                        </small>
+                                    ) : (
+                                        <small>Applies to new sign-ins.</small>
+                                    )}
+                                    <StorageLimit
+                                        value={limit ?? storageDraft(c.DefaultStorageLimit)}
+                                        change={(next) => {
+                                            setLimit(next);
+                                            edit({ DefaultStorageLimit: storageBytes(next) ?? 0 });
+                                        }}
+                                    />
+                                    <small>
+                                        Applies to each account unless a group or user limit overrides it. Set
+                                        overrides under Groups and Users.
+                                    </small>
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            checked={c.Deduplicate}
+                                            onChange={(e) => edit({ Deduplicate: e.target.checked })}
+                                        />
+                                        Deduplicate storage with hard links
+                                    </label>
+                                    <small>
+                                        Only identical uploads by the same user on the same volume are
+                                        eligible. External edits to linked files affect all linked names.
+                                    </small>
+                                </>
+                            )}
+                            {serverTab === 'Thumbnails' && (
+                                <ThumbnailCache
+                                    value={c.ThumbnailCacheMB}
+                                    savedLimit={initial.ThumbnailCacheMB}
+                                    change={(ThumbnailCacheMB) => edit({ ThumbnailCacheMB })}
+                                    error={field === '[name=thumbnailCache]' ? error : ''}
+                                />
+                            )}
+                            {serverTab === 'RAW previews' && (
+                                <>
+                                    <h2>RAW previews</h2>
+                                    <small>
+                                        For RAW files without an embedded JPEG. Changes apply to new renders
+                                        in the viewer and background scans.
+                                    </small>
+                                    <div className="raw-limits">
+                                        {rawFields.map(({ key, label, max }) => {
+                                            const value = c.RAWPreviews[key];
+                                            const name = 'raw' + key;
+                                            const invalid = field === '[name=' + name + ']' && !!error;
+                                            return (
+                                                <label key={key}>
+                                                    {label}
+                                                    <input
+                                                        type="number"
+                                                        inputMode="numeric"
+                                                        name={name}
+                                                        aria-label={label}
+                                                        aria-describedby={name + '-hint'}
+                                                        aria-invalid={invalid}
+                                                        min={1}
+                                                        max={max}
+                                                        required
+                                                        value={Number.isNaN(value) ? '' : value}
+                                                        onChange={(e) =>
+                                                            edit({
+                                                                RAWPreviews: {
+                                                                    ...c.RAWPreviews,
+                                                                    [key]: e.target.valueAsNumber,
+                                                                },
+                                                            })
+                                                        }
+                                                    />
+                                                    <small
+                                                        role={invalid ? 'alert' : undefined}
+                                                        id={name + '-hint'}
+                                                    >
+                                                        {invalid ? error : '1–' + max}
+                                                    </small>
+                                                </label>
+                                            );
+                                        })}
+                                    </div>
+                                    <small>
+                                        Each decoder uses up to 640 MiB plus file buffers. High-resolution
+                                        photos can exceed the decoder limit.
+                                    </small>
+                                </>
+                            )}
+                            {serverTab === 'Browsing' && (
+                                <>
+                                    <h2>File browsing defaults</h2>
+                                    <small>
+                                        All signed-in users can see these defaults. Drive rules and personal
+                                        choices take priority.
+                                    </small>
+                                    <BrowseFields
+                                        value={c.Browsing}
+                                        change={(Browsing) => edit({ Browsing })}
+                                    />
+                                </>
                             )}
                         </div>
                     </>
@@ -1289,12 +1820,20 @@ export function ServerSettings({ refresh, footer }: { refresh: () => void; foote
             <SaveBar
                 target={footer}
                 count={review ? 0 : count}
-                scope={Object.keys(changes)
+                scope={settingsPages
                     .filter((tab) => changes[tab])
+                    .map((tab) => serverSections[tab].label)
                     .join(' · ')}
                 busy={busy}
                 discard={discard}
-                error={section === 'Server' && field === '[name=hours]' ? '' : error}
+                error={
+                    section === 'server' &&
+                    (field === '[name=hours]' ||
+                        field === '[name=thumbnailCache]' ||
+                        field?.startsWith('[name=raw'))
+                        ? ''
+                        : error
+                }
                 notice={saved}
             />
         </form>

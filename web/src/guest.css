@@ -2,6 +2,32 @@ dialog.link-dialog {
     width: min(34rem, calc(100vw - 2rem));
     border-radius: 0.65rem;
 }
+.share-decision {
+    flex: 0 0 100%;
+    min-width: 0;
+    font-size: var(--caption-size);
+    color: var(--muted);
+    text-wrap: pretty;
+}
+.link-dialog .share-decision strong {
+    white-space: nowrap;
+    color: var(--ink);
+    font-size: var(--label-size);
+}
+dialog.link-dialog.confirmation:has(.share-decision) {
+    scroll-padding-block-end: calc(var(--control-height) + 8rem);
+}
+@media (max-height: 480px) {
+    .confirmation.link-dialog > div > form > .confirmation-actions:has(.share-decision) {
+        position: static;
+    }
+}
+.share-decision button {
+    min-height: 2rem;
+    color: var(--link);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+}
 .link-settings {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(9rem, 0.68fr);
@@ -21,7 +47,7 @@ dialog.link-dialog .confirmation-title svg {
     padding-bottom: 0.6rem;
 }
 .guest-permissions label:has(:disabled) {
-    opacity: 0.65;
+    color: var(--muted);
 }
 .link-dialog strong,
 .public-link-row strong {
@@ -63,15 +89,6 @@ dialog.link-dialog .confirmation-title svg {
     color: var(--link);
     vertical-align: middle;
 }
-.grid-view .filename .link-indicator {
-    position: absolute;
-    inset: 0.75rem auto auto 50%;
-    translate: -50%;
-}
-.filename:has(.link-indicator) > span:nth-child(2) {
-    min-width: 0;
-    max-width: 100%;
-}
 .link-detail {
     overflow-wrap: anywhere;
     padding-top: 1rem;
@@ -100,6 +117,7 @@ dialog.link-dialog .confirmation-title svg {
 .guest-page {
     width: 100%;
     height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom);
     overflow-y: auto;
     background: var(--pane);
     overflow-wrap: anywhere;
@@ -115,21 +133,28 @@ dialog.link-dialog .confirmation-title svg {
 }
 .guest-masthead {
     justify-content: space-between;
-    padding: 1rem var(--page-gutter);
+    flex-wrap: wrap;
+    row-gap: 0.375rem;
+    padding-block: calc(1rem + env(safe-area-inset-top)) 1rem;
     background: var(--side);
     border-bottom: 1px solid var(--edge);
 }
 .guest-masthead .brand {
     min-width: 0;
+    max-width: 100%;
 }
 .guest-masthead small {
-    max-width: 52%;
-    text-align: right;
+    overflow-wrap: anywhere;
 }
 .guest-directory {
     width: min(100%, 88rem);
     margin-inline: auto;
-    padding: 2.25rem var(--page-gutter);
+    padding-block: 2.25rem;
+}
+.guest-masthead,
+.guest-directory {
+    padding-left: calc(var(--page-gutter) + env(safe-area-inset-left));
+    padding-right: calc(var(--page-gutter) + env(safe-area-inset-right));
 }
 .guest-directory.guest-direct {
     width: min(100%, 44rem);
@@ -138,10 +163,11 @@ dialog.link-dialog .confirmation-title svg {
 .guest-parent,
 .guest-parent a {
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: var(--breadcrumb-gap);
     color: var(--muted);
 }
 .guest-heading {
+    gap: 0.625rem;
     margin-block: 0.5rem 1rem;
 }
 .guest-heading > svg {
@@ -213,11 +239,14 @@ dialog.link-dialog .confirmation-title svg {
 .guest-name {
     display: flex;
     align-items: center;
-    gap: 0.65rem;
+    gap: var(--filename-gap);
     flex: 1;
     min-width: 0;
     align-self: stretch;
     min-height: 2.75rem;
+}
+.guest-name .file-label {
+    flex: 1;
 }
 .guest-name:hover {
     color: var(--link);
@@ -237,13 +266,21 @@ dialog.link-dialog .confirmation-title svg {
     color: var(--muted);
     font-size: var(--label-size);
 }
-@media (max-width: 800px) {
-    .guest-directory {
-        padding-block: 1rem;
+@media (max-width: 800px), (pointer: coarse) {
+    .link-detail a {
+        display: flex;
+        align-items: center;
+        min-height: 44px;
+        margin-top: 0;
     }
     .guest-parent a,
     .guest-files .guest-name {
         min-height: var(--control-height);
+    }
+}
+@media (max-width: 800px) {
+    .guest-directory {
+        padding-block: 1rem;
     }
     .guest-actions {
         gap: 0.5rem;
@@ -285,4 +322,132 @@ dialog.link-dialog .confirmation-title svg {
     .guest-path summary {
         padding-block: 0.5rem;
     }
+}
+.link-dialog .link-qr {
+    display: block;
+    width: min(12.25rem, 100%);
+    height: auto;
+    margin: 1.25rem auto 0;
+    border-radius: 0.4rem;
+}
+.share-contents {
+    margin-block: 0.75rem;
+}
+.share-contents li + li {
+    margin-top: 0.35rem;
+}
+.share-contents li strong {
+    color: var(--ink);
+}
+.share-contents summary,
+.admin-shares summary {
+    font-weight: var(--font-weight-semibold);
+    cursor: pointer;
+    color: var(--link);
+    overflow-wrap: anywhere;
+}
+.share-contents ul {
+    padding-block: 0.25rem;
+    max-height: min(14rem, 25dvh);
+    overflow: auto;
+    overflow-wrap: anywhere;
+    color: var(--muted);
+}
+.admin-shares > summary {
+    color: var(--ink);
+    font-size: 1.1rem;
+}
+.admin-shares.review {
+    margin-top: 0;
+    border-top: 0;
+}
+.public-link-row .share-contents {
+    margin-block: 0.25rem;
+}
+.drive-links {
+    max-width: 38rem;
+    padding-block: 1.25rem;
+}
+.drive-links > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--field-gap);
+}
+.drive-links .select-wrap {
+    flex: 1 1 12rem;
+    min-width: 0;
+}
+.access-summary details {
+    margin-block: 0.625rem;
+    font-size: var(--label-size);
+}
+.access-summary small {
+    display: block;
+    margin-block: 0.2rem;
+    color: var(--muted);
+}
+.access-summary summary {
+    cursor: pointer;
+    font-weight: var(--font-weight-label);
+    color: var(--link);
+}
+.access-summary > .link-detail {
+    border: none;
+    margin-top: 0;
+}
+
+.mark-settings {
+    min-width: 0;
+}
+.mark-settings summary {
+    cursor: pointer;
+    min-height: var(--control-height);
+    align-content: center;
+    font-size: var(--label-size);
+    font-weight: 600;
+}
+.mark-settings > .stack {
+    margin-block: var(--label-gap) var(--field-gap);
+    max-width: 34rem;
+}
+.mark-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: var(--label-gap);
+}
+.mark-example {
+    display: grid;
+    min-height: 9.5rem;
+    padding: var(--label-gap);
+    background: var(--tint);
+    border-radius: 0.5rem;
+    place-items: end;
+}
+.mark-example[data-position='top-left'] {
+    place-items: start;
+}
+.mark-example[data-position='top-right'] {
+    place-items: start end;
+}
+.mark-example[data-position='bottom-left'] {
+    place-items: end start;
+}
+.mark-example[data-position='center'] {
+    place-items: center;
+}
+.mark-example span {
+    white-space: pre-wrap;
+    text-align: right;
+    padding: 0.3rem 0.45rem;
+    font-size: var(--caption-size);
+    overflow-wrap: anywhere;
+    color: white;
+    background: rgb(0 0 0 / 0.58);
+}
+.mark-example[data-position$='left'] span {
+    text-align: left;
+}
+.mark-example[data-position='center'] span {
+    text-align: center;
 }

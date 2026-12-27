@@ -38,6 +38,56 @@ export function LoadError({ children, retry }: { children: ReactNode; retry: () 
     );
 }
 
+// Start the next page while there are still rows to read. Keep the button
+// usable by keyboard and in browsers without IntersectionObserver.
+export function MoreFiles({
+    cursor,
+    loading,
+    load,
+    className = 'my-1',
+}: {
+    cursor: string;
+    loading: boolean;
+    load: (cursor: string) => void;
+    className?: string;
+}) {
+    const button = useRef<HTMLButtonElement>(null);
+    const next = useRef(load);
+    useLayoutEffect(() => {
+        next.current = load;
+    });
+    useLayoutEffect(() => {
+        const target = button.current;
+        if (!target || loading || typeof IntersectionObserver === 'undefined') return;
+        let active = true;
+        const observer = new IntersectionObserver(
+            ([entry]) => {
+                if (!active || !entry.isIntersecting || !entry.boundingClientRect.height) return;
+                active = false;
+                observer.disconnect();
+                next.current(cursor);
+            },
+            { root: target.closest('.listing, .guest-page'), rootMargin: '0px 0px 640px' },
+        );
+        observer.observe(target);
+        return () => {
+            active = false;
+            observer.disconnect();
+        };
+    }, [loading, cursor]);
+    return (
+        <Button
+            ref={button}
+            tone="secondary"
+            className={className}
+            disabled={loading}
+            onClick={() => load(cursor)}
+        >
+            {loading ? 'Loading…' : 'Load more'}
+        </Button>
+    );
+}
+
 type ActionStyle = {
     tone?: 'primary' | 'secondary' | 'quiet' | 'danger';
     compact?: boolean;
@@ -158,6 +208,34 @@ export function Icon({ label, icon: Glyph, active, ...props }: IconProps) {
     );
 }
 
+// Native popovers escape the clipping and scrolling of their owning pane.
+export function useFilePopover() {
+    const id = useId();
+    const trigger = useRef<HTMLButtonElement>(null);
+    const panel = useRef<HTMLDivElement>(null);
+    const [open, show] = useState(false);
+    const close = () => panel.current?.hidePopover();
+    useLayoutEffect(() => {
+        if (!open) return;
+        const el = panel.current!;
+        const position = () => {
+            const rect = trigger.current!.getBoundingClientRect();
+            // A second pane may be stacked below the main folder on phones.
+            const above = rect.top > innerHeight - rect.bottom;
+            el.toggleAttribute('data-above', above);
+            const offset = above ? innerHeight - rect.top : rect.bottom;
+            el.style.setProperty('--anchor', rect.right + 'px');
+            el.style.setProperty('--offset', offset + 6 + 'px');
+        };
+        position();
+        el.scrollTop = 0;
+        el.querySelector('button')?.focus({ preventScroll: true });
+        window.addEventListener('resize', position);
+        return () => window.removeEventListener('resize', position);
+    }, [open]);
+    return { id, trigger, panel, open, show, close };
+}
+
 type Choice<T> = { value: T; label: string; icon: LucideIcon };
 type SegmentProps<T> = {
     label: string;
@@ -190,14 +268,29 @@ export function Segments<T extends string>({ label, choices, value, onChange }: 
 type SliderProps = {
     label: string;
     unit: string;
+    compact?: boolean;
     min: number;
     max: number;
     value: number;
     onChange: (value: number) => void;
 };
 
-export function Slider({ label, unit, min, max, value, onChange }: SliderProps) {
+export function Slider({ label, unit, compact, min, max, value, onChange }: SliderProps) {
     const fill = ((value - min) / (max - min)) * 100 + '%';
+    const backgroundImage = `linear-gradient(to right, var(--control) ${fill}, var(--edge) ${fill})`;
+    const input = (
+        <input
+            type="range"
+            aria-label={label}
+            aria-valuetext={value + unit}
+            min={min}
+            max={max}
+            value={value}
+            style={compact ? undefined : { backgroundImage }}
+            onChange={(e) => onChange(e.target.valueAsNumber)}
+        />
+    );
+    if (compact) return input;
     return (
         <label className="slider">
             <span className="between">
@@ -207,19 +300,7 @@ export function Slider({ label, unit, min, max, value, onChange }: SliderProps) 
                     {unit}
                 </span>
             </span>
-            <input
-                type="range"
-                aria-label={label}
-                aria-valuetext={value + unit}
-                min={min}
-                max={max}
-                value={value}
-                style={{
-                    backgroundImage:
-                        'linear-gradient(to right, var(--control) ' + fill + ', var(--edge) ' + fill + ')',
-                }}
-                onChange={(e) => onChange(e.target.valueAsNumber)}
-            />
+            {input}
         </label>
     );
 }

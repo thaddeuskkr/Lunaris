@@ -1,29 +1,119 @@
 package main
 
 import (
+	"context"
 	"embed"
-
+	"fmt"
 	"io/fs"
 	"log"
-	"lunaris/internal/server"
+	"net"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
+
+	"lunaris/internal/server"
 )
 
 //go:embed all:web/dist
 var assets embed.FS
 
-func main() {
+//go:embed THIRD_PARTY.md
+var notices string
 
-	ui, _ := fs.Sub(assets, "web/dist")
+func main() {
+	if len(os.Args) == 2 && os.Args[1] == "notices" {
+		fmt.Print(notices)
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "raw-preview" {
+		if server.RenderRaw(os.Args[2:]...) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 {
+		if len(os.Args) == 2 && os.Args[1] == "prepare-backup" {
+			if err := server.PrepareBackup(); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
+		if len(os.Args) != 2 || os.Args[1] != "healthcheck" {
+			log.Fatal("Usage: lunaris [healthcheck|prepare-backup|notices]")
+		}
+		if err := healthcheck(os.Getenv("LUNARIS_LISTEN")); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	ui, err := fs.Sub(assets, "web/dist")
+	if err != nil {
+		log.Fatal(err)
+	}
 	s, err := server.New(ui)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer s.Close()
-	log.Println("Lunaris listening on", s.Config.Listen, "at", s.Config.URL)
+	listener, err := net.Listen("tcp", s.Config.Listen)
+	if err != nil {
+		s.Close()
+		log.Fatal(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log.Println("Lunaris listening on", listener.Addr(), "at", s.Config.URL)
 	if key := s.SetupToken(); key != "" {
 		log.Println("One-time setup token:", key)
 	}
-	log.Fatal((&http.Server{Addr: s.Config.Listen, Handler: s, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768}).ListenAndServe())
+	h := &http.Server{Handler: s, ConnState: s.ConnState, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32768}
+	if err := serve(ctx, h, listener); err != nil {
+		// Active requests can still own volume handles after a timeout.
+		log.Fatal(err)
+	}
+	stop()
+	s.Close()
+}
+
+// Drain in-flight writes before closing the database and storage roots.
+func serve(ctx context.Context, h *http.Server, listener net.Listener) error {
+	done := make(chan error, 1)
+	go func() { done <- h.Serve(listener) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return h.Shutdown(drain)
+	}
+}
+
+// The scratch image has no shell or HTTP client. Probe the internal HTTP
+// listener directly without opening SQLite, creating data or using a proxy.
+func healthcheck(addr string) error {
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" || host == "0.0.0.0" {
+		host = "127.0.0.1"
+	} else if host == "::" {
+		host = "::1"
+	}
+	client := http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Get("http://" + net.JoinHostPort(host, port) + "/readyz")
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("readiness: %s", response.Status)
+	}
+	return nil
 }

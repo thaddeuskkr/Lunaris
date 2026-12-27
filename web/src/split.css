@@ -1,0 +1,230 @@
+.directory[data-split] {
+    gap: 1.125rem;
+}
+.second-pane {
+    padding-inline-start: 1.125rem;
+    border-inline-start: 1px solid var(--edge);
+}
+.second-pane :is(.other-toolbar, .other-path, .other-sort, .other-query) {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    flex: none;
+    min-width: 0;
+}
+.other-toolbar .select-wrap,
+.other-query input {
+    min-width: 0;
+    flex: 1;
+}
+.other-toolbar .select-wrap select,
+.other-sort .select-wrap select {
+    width: 100%;
+    text-overflow: ellipsis;
+}
+.other-toolbar .icon-btn,
+.other-path .icon-btn,
+.other-sort .icon-btn {
+    color: var(--muted);
+}
+.other-path {
+    position: relative;
+    padding-block: 0.35rem;
+}
+.other-path strong {
+    font-size: var(--label-size);
+    flex: 1;
+}
+.other-path .segments {
+    --width: 2rem;
+}
+.other-query {
+    padding-block: 0.25rem;
+}
+.other-sort {
+    padding: 0.2rem 0.5rem;
+    background: var(--surface);
+    border-radius: 0.5rem 0.5rem 0 0;
+    border-bottom: 1px solid var(--edge);
+}
+.other-sort .select-wrap {
+    min-width: 0;
+    max-width: min(10rem, 46%);
+}
+.other-sort .select-wrap select {
+    height: 2.3rem;
+    font-size: var(--label-size);
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+}
+.other-sort .btn:not(.icon-btn),
+.other-sort small {
+    margin-left: auto;
+}
+.other-actions {
+    flex-wrap: wrap;
+}
+.other-actions > span {
+    margin-inline-end: auto;
+}
+.other-actions .all-results {
+    width: 100%;
+}
+.second-pane .empty {
+    min-height: 5rem;
+    padding: 0.5rem;
+}
+header:has(> .icon-btn[aria-pressed]) .transfer-indicator {
+    margin-left: 0;
+}
+header > .icon-btn[aria-pressed] {
+    margin-left: auto;
+    color: var(--muted);
+    flex: none;
+}
+header > .icon-btn[aria-pressed='true'] {
+    color: var(--link);
+}
+.body .directory[data-stacked] {
+    flex-direction: column;
+    gap: 0.6rem;
+    /* Each pane contributes its controls and a complete result row.
+       The workspace scrolls when both cannot fit at once. */
+    min-height: min-content;
+}
+.directory[data-stacked] > .file-area {
+    min-height: min-content;
+    flex: 1 0 auto;
+}
+.directory[data-stacked] .listing.grid-view {
+    min-height: max(var(--result-height), var(--grid-row-height, var(--tile-height)));
+}
+.directory[data-stacked] .second-pane {
+    padding: 0.5rem 0 0;
+    border-inline-start: none;
+    border-top: 1px solid var(--edge);
+}
+.directory[data-stacked] .other-sort {
+    padding-block: 0;
+}
+.directory[data-stacked] .other-path {
+    padding-block: 0;
+}
+.directory[data-stacked] .other-path .segments {
+    --width: 2.25rem;
+}
+.directory:not([data-stacked]) .second-pane > .selection.floating {
+    inset-inline-start: 1.125rem;
+}
+.directory[data-stacked] .second-pane :is(.other-toolbar, .other-path, .other-sort) {
+    gap: 0.18rem;
+}
+.directory[data-stacked] .second-pane .icon-btn {
+    flex: none;
+    padding: 0;
+}
+
+.second-pane .other-actions.selection {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0;
+    padding: 0.2rem;
+}
+.other-actions > span {
+    font-size: var(--caption-size);
+    white-space: nowrap;
+    flex: 1;
+}
+.pane-clipboard {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    width: 100%;
+    padding: 0.25rem;
+    border-top: 1px solid var(--edge);
+}
+.pane-clipboard [role='status'] {
+    display: flex;
+    gap: 0.25rem;
+    flex: 1 0 min(100%, 12rem);
+    min-width: 0;
+    white-space: nowrap;
+    font-size: var(--label-size);
+}
+.pane-clipboard .quiet {
+    margin-left: auto;
+}
+.pane-clipboard .secondary {
+    min-width: 0;
+    max-width: 70%;
+}
+@container (max-width: 28rem) {
+    .pane-clipboard [role='status'] {
+        flex-basis: 100%;
+    }
+}
+.second-pane .other-sort .btn:not(.icon-btn) {
+    min-width: 0;
+    max-width: 52%;
+    padding-inline: 0.4rem;
+}
+.second-pane .other-sort:has(.btn:not(.icon-btn)) .select-wrap {
+    max-width: 32%;
+}
+.second-pane .other-sort .btn svg {
+    flex: none;
+}
+.other-filters {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: var(--caption-size);
+    color: var(--muted);
+}
+.other-filters > span {
+    flex: 1;
+    max-height: 3lh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.second-pane [data-drop] {
+    outline: 2px solid var(--link);
+    outline-offset: -2px;
+    background-color: var(--focus);
+}
+.second-pane .dropping {
+    top: auto;
+    bottom: 0.75rem;
+    translate: -50% 0;
+    overflow-wrap: anywhere;
+    z-index: 2;
+}
+.directory[data-active-pane='main'] > .file-area:not(.second-pane)::before,
+.directory[data-active-pane='second'] > .second-pane::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 2px;
+    background: var(--link);
+    pointer-events: none;
+    z-index: 1;
+}
+
+.create-actions[data-targeted] .btn:last-child {
+    min-width: 0;
+    max-width: 17rem;
+}
+.create-actions[data-targeted] .btn:last-child svg {
+    flex: none;
+}
+@media (max-width: 800px), (pointer: coarse) and (max-height: 480px) {
+    .body > .titlebar .create-actions[data-targeted] {
+        grid-template-columns: auto minmax(0, 1fr);
+    }
+    .body > .titlebar .create-actions[data-targeted] .btn:last-child {
+        max-width: none;
+    }
+}

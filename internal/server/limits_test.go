@@ -33,10 +33,20 @@ func (f *fixture) home() string {
 
 func (f *fixture) usage(used, limit int64) {
 	f.Helper()
-	var got struct{ Used, Limit, Total int64 }
+	var got struct {
+		Used, Limit, Total int64
+		Available          *int64
+	}
 	check(json.Unmarshal(f.call("GET", "usage", nil, 200).Body.Bytes(), &got))
 	if got.Used != used || got.Limit != limit || got.Total <= 0 || limit > 0 && got.Total != limit {
 		f.Fatalf("usage %+v, want %d of %d", got, used, limit)
+	}
+	if limit == 0 {
+		if got.Available == nil || *got.Available < 0 || *got.Available > got.Total {
+			f.Fatalf("invalid available disk space for unlimited account: %+v", got)
+		}
+	} else if got.Available != nil {
+		f.Fatal("disk space should not be exposed for a capped account")
 	}
 }
 

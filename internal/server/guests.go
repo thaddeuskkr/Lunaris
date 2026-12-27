@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -34,6 +35,9 @@ func guestPermissions(v volume, folder bool) int {
 	return rights
 }
 func guestPreviewable(p string) bool {
+	if mediaType(p) == "image" {
+		return true
+	}
 	ext := strings.ToLower(path.Ext(p))
 	switch ext {
 	case ".txt", ".md", ".log", ".ts", ".js", ".jsx", ".tsx", ".yaml", ".yml", ".go", ".py", ".rs", ".rb", ".csv", ".json", ".sql", ".sh", ".css", ".html", ".xml", ".toml", ".ini", ".conf", ".env":
@@ -61,8 +65,8 @@ type guestTarget struct {
 func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn func(guestTarget)) {
 	link := s.lookupShare(r)
 	if link.hash != "" {
-		c, err := r.Cookie("unlocked")
-		if err != nil || len(s.rows("SELECT 1 FROM share_sessions WHERE id=? AND share=? AND expires>?", digest(c.Value), link.id, now())) == 0 {
+		key := cookieValue(r, "unlocked")
+		if key == "" || !s.exists("SELECT 1 FROM share_sessions WHERE id=? AND share=? AND expires>?", digest(key), link.id, now()) {
 			require(need == 0, 403, "Password required")
 			respond(w, object{"locked": true})
 			return
@@ -72,9 +76,21 @@ func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn 
 	if link.owner.home != nil {
 		defer link.owner.home.Root.Close()
 	}
+	if strings.HasPrefix(link.identity, "set:") {
+		s.visit(w, r, link, func(out http.ResponseWriter) { s.serveSelection(out, r, link, need) })
+		return
+	}
 	v, p, st := s.linkedItem(link.owner, link.fid, List|Read|Share)
 	require(linkIdentity(st) == link.identity, 404, "Link unavailable")
 	link.permissions &= guestPermissions(v, st.IsDir())
+	v.required = List | Read | Share
+	if need&guestWrite != 0 {
+		v.required |= Write
+	}
+	if need&guestDelete != 0 {
+		v.required |= Delete
+	}
+	require(v.permits(p, v.required), 403, "Permission denied")
 	require(link.permissions != 0 && link.permissions&need == need, 403, "Permission denied")
 	fn(guestTarget{link, v, p, st})
 }
@@ -82,14 +98,14 @@ func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn 
 func (s *Server) guestRoutes() {
 	const base = "/api/v1/public/{token}"
 	route := func(pattern string, need int, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
-		s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		s.entryRoute(pattern, func(w http.ResponseWriter, r *http.Request) {
 			s.rootsMu.RLock()
 			defer s.rootsMu.RUnlock()
 			if r.Method == "DELETE" {
 				s.mu.Lock()
 				defer s.mu.Unlock()
 			}
-			s.withGuest(w, r, need, func(g guestTarget) { fn(w, r, g) })
+			s.withGuest(w, r, need, func(g guestTarget) { s.visit(w, r, g.link, func(out http.ResponseWriter) { fn(out, r, g) }) })
 		})
 	}
 	route("GET "+base, 0, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
@@ -108,7 +124,7 @@ func (s *Server) guestRoutes() {
 			respond(w, object{"item": item{Name: st.Name(), Path: p, Size: st.Size(), Modified: st.ModTime().UnixMilli()}})
 			return
 		}
-		page, total, cursor := v.listPage(r, p, "", false)
+		page, total, cursor := v.listPage(r, p, "", false, nil)
 		respond(w, object{"items": page, "total": total, "cursor": cursor})
 	})
 	route("GET "+base+"/download", guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
@@ -116,7 +132,7 @@ func (s *Server) guestRoutes() {
 			linkedDownload(w, r, v, p, st)
 		})
 	})
-	route("GET "+base+"/preview", guestRead, guestPreview)
+	route("GET "+base+"/preview", guestRead, s.guestPreview)
 	route("DELETE "+base+"/file", guestDelete, s.guestDeleteFile)
 	route("PUT "+base+"/file", guestWrite, s.guestUpload)
 }
@@ -134,31 +150,78 @@ func (g guestTarget) target(rel string, fn func(volume, string, fs.FileInfo)) {
 	fn(v, rel, v.inspect(rel, false))
 }
 
-func guestPreview(w http.ResponseWriter, r *http.Request, g guestTarget) {
+func (s *Server) guestPreview(w http.ResponseWriter, r *http.Request, g guestTarget) {
 	rel := r.URL.Query().Get("path")
 	g.target(rel, func(v volume, p string, st fs.FileInfo) {
-		require(!st.IsDir(), 400, "Choose a file")
-		file, err := v.Root.Open(p)
+		s.guestPreviewFile(w, r, v, p, st, p, g.link)
+	})
+}
+
+// Every public route (including flat selections) must use the same
+// representation. Range and HEAD apply to the derivative, never its source.
+func (s *Server) guestPreviewFile(w http.ResponseWriter, r *http.Request, v volume, p string, st fs.FileInfo, name string, link publicShare) {
+	if mediaType(name) != "image" || (link.permissions&guestGet != 0 && strings.HasPrefix(previewTypes[strings.ToLower(path.Ext(name))], "image/")) {
+		serveSharedFile(w, r, v, p, st, name, true)
+		return
+	}
+	require(st.Mode().IsRegular(), 415, "Choose a photo")
+	f, err := v.Root.Open(p)
+	check(err)
+	defer f.Close()
+	identity := mediaIdentity(st)
+	verify := func() {
+		opened, err := f.Stat()
 		check(err)
-		defer file.Close()
-		opened, err := file.Stat()
-		check(err)
-		require(linkIdentity(opened) == linkIdentity(st), 404, "File changed")
-		var content io.ReadSeeker = file
-		require(guestPreviewable(p), 415, "Preview unavailable for this file type")
-		if previewTypes[strings.ToLower(path.Ext(p))] == "" {
+		require(mediaIdentity(opened) == identity, 404, "File changed")
+	}
+	verify()
+	key := digest("guest-image-v2:" + v.ID + "\x00" + identity + ":" + path.Ext(name) + ":" + fmt.Sprint(link.permissions&guestGet) + ":" + link.watermark)
+	in := s.media.photoInput(f, name, st, v.ID, v.Root, p)
+	data := s.media.loadPreview(r.Context(), key, nil, &in, func() []byte {
+		var img []byte
+		if link.permissions&guestGet == 0 {
+			img = s.protectedImage(r.Context(), in, decodeWatermark(link.watermark))
+		} else {
+			img = s.media.thumbnail(r.Context(), in, viewerSide)
+		}
+		verify()
+		return img
+	})
+	verify()
+	require(len(data) > 0, 415, "Image preview unavailable")
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("ETag", `"`+key+`"`)
+	http.ServeContent(w, r, "", st.ModTime(), bytes.NewReader(data))
+}
+
+func serveSharedFile(w http.ResponseWriter, r *http.Request, v volume, p string, st fs.FileInfo, name string, preview bool) {
+	require(!st.IsDir(), 400, "Choose a file")
+	file, err := v.Root.Open(p)
+	check(err)
+	defer file.Close()
+	opened, err := file.Stat()
+	check(err)
+	require(linkIdentity(opened) == linkIdentity(st), 404, "File changed")
+	var content io.ReadSeeker = file
+	if preview {
+		require(guestPreviewable(name), 415, "Preview unavailable for this file type")
+		if previewTypes[strings.ToLower(path.Ext(name))] == "" {
 			content = io.NewSectionReader(file, 0, min(opened.Size(), 262144))
 		}
-		serve(w, r, p, opened, content, true)
-	})
+	}
+	serve(w, r, name, opened, content, preview)
 }
 
 func (s *Server) guestDeleteFile(w http.ResponseWriter, r *http.Request, g guestTarget) {
 	rel := r.URL.Query().Get("path")
 	g.target(rel, func(v volume, p string, st fs.FileInfo) {
 		require(!st.IsDir(), 400, "Only individual files can be deleted")
-		check(v.Root.Remove(p))
-		run(s.db, "DELETE FROM files WHERE vid=? AND path=?", v.ID, path.Join(g.root, rel))
+		target := path.Join(g.root, rel)
+		require(os.SameFile(st, g.drive.inspect(target, false)), 409, "Shared file changed")
+		s.deleteItem(r.Context(), g.drive, target, "", st, true)
+		s.refreshIndex(g.drive.ID)
 	})
 	respond(w, true)
 }
@@ -175,23 +238,26 @@ func (g guestTarget) destination(r *http.Request) string {
 	require(g.drive.inspect(folder, false).IsDir(), 400, "Choose a folder")
 	target := path.Join(folder, name)
 	valid(target)
+	require(g.drive.permits(target, g.drive.required|Write), 403, "Folder permission denied")
 	return target
 }
 
 // Reserve before reading the request body, then reauthorize before publishing.
 // Staged guest data cannot be resumed or accessed through the user's queue.
 func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	b := s.limits(g.link.owner.ID).up.admin.upload(w, r)
+	defer b.up.streams.Add(-1)
 	size := r.ContentLength
 	require(size >= 0 && size <= 8<<40, 400, "Provide a file size up to 8 TiB")
-	j := job{ID: token(), Size: size, Policy: "guest"}
+	j := job{ID: token(), UID: g.link.owner.ID, Volume: g.drive.ID, Size: size, Policy: "guest"}
 	v := g.drive
 	target := g.destination(r)
 	func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.quota(r.Context(), g.link.owner, v, size, "")
+		s.admitUpload(r.Context(), g.link.owner, v, size, "")
 		run(s.db, `INSERT INTO uploads(id,uid,vid,path,size,mtime,chunk,hashes,key,policy,ttl,state,created)
-   VALUES(?,?,?,?,?,0,1048576,'','','guest',0,'guest',?)`, j.ID, g.link.owner.ID, v.ID, target, size, now())
+   VALUES(?,?,?,?,?,0,1048576,'','','guest',0,'guest',?)`, j.ID, j.UID, j.Volume, target, size, now())
 	}()
 	defer func() {
 		v.Root.Remove(j.part())
@@ -212,30 +278,40 @@ func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarg
 	defer s.mu.Unlock()
 	s.withGuest(w, r, guestWrite, func(g guestTarget) {
 		require(g.drive.ID == v.ID && g.destination(r) == target, 409, "Shared folder moved. Retry the upload.")
-		s.quota(r.Context(), g.link.owner, g.drive, size, j.ID)
-		// Atomic link creation never overwrites. Return the same response on
-		// collisions so an upload-only visitor does not learn existing names.
-		dst := target
-		for i := 1; ; i++ {
-			valid(dst)
-			run(s.db, "UPDATE uploads SET state='publishing',target=?,stamp=? WHERE id=?", dst, stamp(st), j.ID)
-			err := v.Root.Link(j.part(), dst)
-			if err == nil {
-				break
-			}
-			run(s.db, "UPDATE uploads SET state='guest' WHERE id=?", j.ID)
-			if !errors.Is(err, fs.ErrExist) {
-				check(err)
-			}
-			ext := path.Ext(target)
-			dst = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(target, ext), i, ext)
-		}
-		removePart(v, j)
-		if dir, err := v.Root.Open(path.Dir(dst)); err == nil {
-			_ = dir.Sync()
-			dir.Close()
-		}
-		s.complete(v, j)
+		s.admitUpload(r.Context(), g.link.owner, g.drive, size, j.ID)
+		s.publishGuest(g.drive, j, g.drive.organized(target, now()), st, "guest")
+		s.recordVisit(g.link.id, 0, 0, 1)
 	})
 	respond(w, true)
+}
+
+func (s *Server) publishGuest(v volume, j job, target string, st fs.FileInfo, prior string) {
+	// Atomic link creation never overwrites. Return the same response on
+	// collisions so an upload-only visitor does not learn existing names.
+	v.inspect(target, true)
+	j.checkStage(v, st)
+	check(v.Root.MkdirAll(path.Dir(target), 0750))
+	dst := target
+	for i := 1; ; i++ {
+		valid(dst)
+		require(v.permits(dst, v.required|Write), 403, "Folder permission denied")
+		run(s.db, "UPDATE uploads SET state='publishing',target=?,stamp=? WHERE id=?", dst, stamp(st), j.ID)
+		err := v.Root.Link(j.part(), dst)
+		if err == nil {
+			break
+		}
+		run(s.db, "UPDATE uploads SET state=? WHERE id=?", prior, j.ID)
+		if !errors.Is(err, fs.ErrExist) {
+			check(err)
+		}
+		ext := path.Ext(target)
+		dst = fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(target, ext), i, ext)
+	}
+	s.addedFile(v.ID, j.UID, j.Size)
+	removePart(v, j)
+	if dir, err := v.Root.Open(path.Dir(dst)); err == nil {
+		_ = dir.Sync()
+		dir.Close()
+	}
+	s.complete(v, j)
 }

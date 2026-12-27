@@ -1,14 +1,38 @@
 import type { SidebarHint } from './SidebarTooltip';
-import { useEffect, useState, type MouseEvent } from 'react';
-import { tabTitle, withUploadStatus } from './Branding';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { tabTitle, withTabStatus } from './Branding';
 import type { Profile, Item } from './api';
-import { HardDrive, Settings2, Users, UserRound, ArrowDownUp, Contact, Keyboard, Share2 } from 'lucide-react';
+import {
+    Activity,
+    HardDrive,
+    Palette,
+    Stamp,
+    ScrollText,
+    KeyRound,
+    Settings2,
+    Users,
+    UserRound,
+    ArrowDownUp,
+    Contact,
+    Keyboard,
+    Share2,
+    Star,
+    History,
+} from 'lucide-react';
 
+export const serverSections = {
+    appearance: { label: 'Appearance', icon: Palette },
+    branding: { label: 'Branding', icon: Stamp },
+    'sign-in': { label: 'Sign-in', icon: KeyRound },
+    server: { label: 'Server', icon: Settings2 },
+};
 export const sections = {
+    overview: { label: 'Overview', icon: Activity },
     user: { label: 'Users', icon: UserRound },
     group: { label: 'Groups', icon: Users },
     volume: { label: 'Volumes', icon: HardDrive },
-    setting: { label: 'Settings', icon: Settings2 },
+    audit: { label: 'Audit log', icon: ScrollText },
+    ...serverSections,
 };
 export const personalSections = {
     account: { label: 'My account', icon: Contact },
@@ -17,24 +41,42 @@ export const personalSections = {
     shortcuts: { label: 'Keyboard shortcuts', icon: Keyboard },
 };
 export type Section = keyof typeof sections;
+export type ServerSection = keyof typeof serverSections;
 export type PersonalSection = keyof typeof personalSections;
-type Page = Section | PersonalSection | 'queue';
-type FileView = { preview: string; direct?: Item } | { details: true };
+type Page = Section | PersonalSection | 'queue' | 'favourites' | 'history';
+type FileView =
+    | { preview: string; direct?: Item; description?: Item; fromFavourite?: string; second?: boolean }
+    | { details: true; second?: boolean };
 export const personal = (page: Page): page is PersonalSection => page in personalSections;
+export const isServerSection = (page?: Page): page is ServerSection => !!page && page in serverSections;
 const pathFor = (page?: Page) =>
     !page
         ? '/'
-        : page === 'queue'
-          ? '/transfers'
-          : personal(page)
-            ? '/settings/' + page
-            : '/admin/' + page + 's';
-const pages = { ...sections, ...personalSections, queue: { label: 'Transfers', icon: ArrowDownUp } };
-function current(): Page | undefined {
-    if (location.pathname === '/settings') return 'account';
-    return location.pathname === '/admin'
-        ? 'user'
-        : (Object.keys(pages) as Page[]).find((k) => pathFor(k) === location.pathname);
+        : page === 'favourites' || page === 'history'
+          ? '/' + page
+          : page === 'queue'
+            ? '/transfers'
+            : personal(page)
+              ? '/settings/' + page
+              : '/admin/' +
+                (isServerSection(page) || page === 'audit' || page === 'overview' ? page : page + 's');
+const pages = {
+    ...sections,
+    ...personalSections,
+    history: { label: 'Trash and versions', icon: History },
+    favourites: { label: 'Favourites', icon: Star },
+    queue: { label: 'Transfers', icon: ArrowDownUp },
+};
+function libraryLocation() {
+    return location.pathname === '/recent'
+        ? 'recent'
+        : (location.pathname.match(/^\/collections\/([a-f0-9]+)$/)?.[1] ?? 'favourites');
+}
+function current(path = location.pathname): Page | undefined {
+    if (path === '/recent' || /^\/collections\/[a-f0-9]+$/.test(path)) return 'favourites';
+    if (path === '/settings') return 'account';
+    if (path === '/admin/settings') return 'appearance';
+    return path === '/admin' ? 'user' : (Object.keys(pages) as Page[]).find((k) => pathFor(k) === path);
 }
 
 export function hasUnsavedChanges() {
@@ -66,7 +108,7 @@ export function useLeaveWarning(enabled: boolean) {
     }, [enabled]);
 }
 
-export function useUnsavedChanges(dirty: boolean) {
+export function useUnsavedChanges(dirty: boolean, retainsDraft?: (page?: Page) => boolean) {
     useLeaveWarning(dirty);
     useEffect(() => {
         if (!dirty) return;
@@ -75,14 +117,30 @@ export function useUnsavedChanges(dirty: boolean) {
                 e.navigationType === 'traverse' &&
                 e.destination.sameDocument &&
                 e.cancelable &&
+                !(e.destination.url && retainsDraft?.(current(new URL(e.destination.url).pathname))) &&
                 !confirmDiscard()
             )
                 e.preventDefault();
         }
         window.navigation?.addEventListener('navigate', traverse);
         return () => window.navigation?.removeEventListener('navigate', traverse);
-    }, [dirty]);
+    }, [dirty, retainsDraft]);
     return { 'data-unsaved': dirty };
+}
+
+function historyPage() {
+    return {
+        volume: new URLSearchParams(location.search).get('volume'),
+        file:
+            location.pathname === '/history' && typeof history.state?.entity === 'string'
+                ? (history.state.entity as string)
+                : undefined,
+    };
+}
+function pageURL(to?: Page, drive?: string) {
+    if (to === 'favourites' && drive && drive !== 'favourites')
+        return drive === 'recent' ? '/recent' : '/collections/' + drive;
+    return pathFor(to) + (to === 'history' && drive ? '?volume=' + encodeURIComponent(drive) : '');
 }
 
 export function useWorkspace(
@@ -93,20 +151,47 @@ export function useWorkspace(
     uploadStatus: string,
     initialFile?: Item,
 ) {
+    const [libraryID, setLibraryID] = useState(libraryLocation);
     const [route, setRoute] = useState(current);
+    const [modified, setModified] = useState<Partial<Record<ServerSection, number>>>({});
+    const [retained, setRetained] = useState(historyPage);
     const [fileView, setFileView] = useState<FileView | undefined>(() =>
         initialFile ? { preview: initialFile.ID, direct: initialFile } : undefined,
     );
-    const section = route && (route === 'queue' || personal(route) || isAdmin) ? route : undefined;
+    const section =
+        route &&
+        (route === 'queue' || route === 'favourites' || route === 'history' || personal(route) || isAdmin)
+            ? route
+            : undefined;
     const area = section && personal(section) ? 'Settings' : 'Administration';
+    const [nowPlaying, setNowPlaying] = useState('');
+    const track = appearance.ShowNowPlaying ? nowPlaying : '';
     const title = section ? tabTitle(appearance) : tabTitle(appearance, volume, path);
+    const nextWrite = useRef(0);
+    const pendingStep = useRef<{ timer: number; visit: number; write: () => void }>(undefined);
+    function flushStep() {
+        const step = pendingStep.current;
+        if (!step) return;
+        clearTimeout(step.timer);
+        // Back can arrive before the timer. Keep the latest file for
+        // Forward, without overwriting the folder we just returned to.
+        if (history.state?.viewerVisit !== step.visit) return;
+        pendingStep.current = undefined;
+        step.write();
+    }
     useEffect(() => {
         const sync = () => {
+            flushStep();
             setRoute(current());
+            if (current() === 'favourites') setLibraryID(libraryLocation());
+            setRetained(historyPage());
             setFileView(history.state?.fileView);
         };
         window.addEventListener('popstate', sync);
-        return () => window.removeEventListener('popstate', sync);
+        return () => {
+            clearTimeout(pendingStep.current?.timer);
+            window.removeEventListener('popstate', sync);
+        };
     }, []);
     useEffect(() => {
         if (route && !section) {
@@ -114,47 +199,92 @@ export function useWorkspace(
             setRoute(undefined);
         }
         const page =
-            section === 'queue'
-                ? 'Transfers · ' + title
+            section === 'queue' || section === 'favourites' || section === 'history'
+                ? (section === 'favourites' && libraryID !== 'favourites'
+                      ? libraryID === 'recent'
+                          ? 'Recent'
+                          : 'Collections'
+                      : pages[section].label) +
+                  ' · ' +
+                  title
                 : section
                   ? pages[section].label + ' · ' + area + ' · ' + title
                   : title;
-        document.title = withUploadStatus(page, uploadStatus);
-    }, [route, section, area, title, uploadStatus]);
+        document.title = withTabStatus(page, uploadStatus, track);
+    }, [route, section, area, title, track, uploadStatus, libraryID]);
     // One history entry per viewer visit. Stepping through files replaces that entry.
     function showFile(view: FileView) {
-        const entry = { ...history.state, fileView: view };
+        clearTimeout(pendingStep.current?.timer);
+        pendingStep.current = undefined;
+        const visit = (fileView && history.state?.viewerVisit) ?? Date.now();
+        const entry = { ...history.state, fileView: view, viewerVisit: visit };
         const href = 'preview' in view ? '/item/' + view.preview : location.pathname;
-        if (fileView) history.replaceState(entry, '', href);
-        else history.pushState(entry, '', href);
+        if (!fileView) history.pushState(entry, '', href);
+        else {
+            // WebKit limits history writes. Render every step immediately,
+            // but coalesce address changes while the user holds an arrow.
+            const write = () => {
+                history.replaceState(entry, '', href);
+                nextWrite.current = performance.now() + 400;
+            };
+            const delay = nextWrite.current - performance.now();
+            if (
+                delay > 0 &&
+                history.state?.viewerVisit === visit &&
+                'preview' in view &&
+                'preview' in fileView
+            )
+                pendingStep.current = { timer: window.setTimeout(flushStep, delay), visit, write };
+            else write();
+        }
+        if (route) setRoute(undefined);
         setFileView(view);
     }
-    function go(to?: Page, entity?: string) {
-        const href = pathFor(to);
-        if (location.pathname !== href) history.pushState(entity ? { entity } : null, '', href);
+    function go(to?: Page, entity?: string | { entity: string; principal: string }, drive?: string) {
+        flushStep();
+        const href = pageURL(to, drive);
+        if (location.pathname + location.search !== href || (to === 'history' && retained.file !== entity))
+            history.pushState(typeof entity === 'string' ? { entity } : (entity ?? null), '', href);
         else if (fileView) history.replaceState(null, '', href);
         setFileView(undefined);
+        if (to === 'favourites') setLibraryID(libraryLocation());
+        if (to === 'history') setRetained(historyPage());
         setRoute(to);
     }
-    function link(to?: Page) {
-        const href = pathFor(to);
+    function link(to?: Page, drive?: string) {
+        const href = pageURL(to, drive);
         return {
             href,
             onClick(e: MouseEvent<HTMLAnchorElement>) {
                 if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                if (to === section || confirmDiscard()) go(to);
+                if (to === section || (isServerSection(section) && isServerSection(to)) || confirmDiscard())
+                    go(to, undefined, drive);
             },
         };
     }
-    return { section, link, area, go, fileView, showFile };
+    return {
+        libraryID,
+        section,
+        link,
+        area,
+        go,
+        fileView,
+        showFile,
+        retained,
+        modified,
+        setModified,
+        nowPlaying,
+        setNowPlaying,
+    };
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>;
-export function SettingsLinks({ section, link, hint }: Workspace & { hint?: SidebarHint }) {
+export function SettingsLinks({ section, link, hint, modified }: Workspace & { hint?: SidebarHint }) {
     const group = section && personal(section) ? personalSections : sections;
     return (Object.keys(group) as Page[]).map((k) => {
         const { icon: Icon, label } = pages[k];
+        const changes = isServerSection(k) ? modified[k] : 0;
         return (
             <a
                 key={k}
@@ -163,6 +293,8 @@ export function SettingsLinks({ section, link, hint }: Workspace & { hint?: Side
                 {...hint?.(label)}
                 aria-label={label}
                 aria-current={k === section ? 'page' : undefined}
+                data-modified={changes || undefined}
+                aria-description={changes ? 'Unsaved changes' : undefined}
             >
                 <Icon />
                 <span>{label}</span>

@@ -30,7 +30,7 @@ type Identity struct {
 	Scopes         []string
 }
 type Appearance struct {
-	ShowUploadProgress                           bool
+	ShowUploadProgress, ShowNowPlaying           bool
 	AppName, TabTitle, LoginTitle, LoginSubtitle string
 	Icon, Favicon, ProviderIcon                  string
 	Style
@@ -57,14 +57,19 @@ type Settings struct {
 	Revision            int64
 	SessionHours        int
 	DefaultStorageLimit int64
+	ThumbnailCacheMB    int64
+	RAWPreviews         RawPreviewSettings
 	Deduplicate         bool
+	Browsing            BrowseDefaults
 	OIDC                Identity
 	Appearance          Appearance
 }
 
 func defaults() Settings {
-	return Settings{SessionHours: 168, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
-		Appearance: Appearance{ShowUploadProgress: true, Style: Style{
+	return Settings{SessionHours: 168, ThumbnailCacheMB: 512,
+		RAWPreviews: RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
+		Browsing:    BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
+		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
 			Base: "#ffffff", Accent: "#4752d6", Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
 			Palette: Palette{DarkBase: "#191c25", DarkAccent: "#4752d6"},
 		}}}
@@ -109,7 +114,7 @@ func (s *Server) SetupToken() string {
 	return s.setupToken
 }
 func (s *Server) hasLocalAdmin() bool {
-	return len(s.rows("SELECT 1 FROM users WHERE subject IS NULL AND disabled=0 AND admin=1 LIMIT 1")) > 0
+	return s.exists("SELECT 1 FROM users WHERE subject IS NULL AND disabled=0 AND admin=1 LIMIT 1")
 }
 func (s *Server) loadSettings() {
 	c := defaults()
@@ -134,17 +139,17 @@ func (s *Server) loadSettings() {
 			}
 		}
 		require(c.Revision > 0, 500, "Invalid stored settings")
+		c.RAWPreviews.validate()
 	}
 	s.settings.Store(&c)
 	s.loadRoots()
 }
 func persist(t *sql.Tx, c Settings) {
-	b, e := json.Marshal(c)
-	check(e)
+	encoded := jsonText(c)
 	if c.Revision == 1 {
-		run(t, "INSERT INTO settings VALUES('runtime',?)", string(b))
+		run(t, "INSERT INTO settings VALUES('runtime',?)", encoded)
 	} else {
-		run(t, "UPDATE settings SET value=? WHERE key='runtime'", string(b))
+		run(t, "UPDATE settings SET value=? WHERE key='runtime'", encoded)
 	}
 }
 func (s *Server) settingsView() object {
@@ -180,6 +185,9 @@ func validateStyle(a *Style) {
 func validate(c *Settings) {
 	require(c.SessionHours >= 1 && c.SessionHours <= 8760, 400, "Session lifetime must be 1–8760 hours")
 	validateLimit(c.DefaultStorageLimit)
+	require(c.ThumbnailCacheMB >= 0 && c.ThumbnailCacheMB <= 1<<20, 400, "Thumbnail cache limit must be 0–1,048,576 MB")
+	c.RAWPreviews.validate()
+	c.Browsing.validate()
 	a := &c.Appearance
 	a.AppName = displayText(a.AppName, 48)
 	a.TabTitle = displayText(a.TabTitle, 80)
@@ -212,9 +220,9 @@ func (s *Server) requireSetupToken(value string) {
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Token, Username, Password string
-		Volumes                   []rootInput
-		OIDC                      Identity
+		Token, Username, Password, PersonalBase string
+		Volumes                                 []rootInput
+		OIDC                                    Identity
 	}
 	c := defaults()
 	in.OIDC = c.OIDC
@@ -231,7 +239,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		require(name != "" && len(name) <= 255, 400, "Choose an administrator username")
 		hash = password(in.Password)
 	}
-	require(len(in.Volumes) <= 64 && (len(in.Volumes) > 0 || len(s.rows("SELECT 1 FROM volumes LIMIT 1")) != 0), 400, "Choose at least one storage directory")
+	require(len(in.Volumes) <= 64 && (len(in.Volumes) > 0 || s.exists("SELECT 1 FROM volumes LIMIT 1")), 400, "Choose at least one storage directory")
 	s.rootsMu.Lock()
 	defer s.rootsMu.Unlock()
 	paths := s.locations("")
@@ -249,6 +257,21 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		s.checkSharedPath(root.Name())
 		paths = append(paths, root.Name())
 	}
+	markers := make([]string, len(pending))
+	for i, root := range pending {
+		w.Header().Set("X-Lunaris-Failed-Index", strconv.Itoa(i))
+		markers[i] = s.rootMarker(root, true)
+	}
+	if in.PersonalBase == "" && len(pending) > 0 && len(paths) == len(pending)+1 && s.personalBase() == "" {
+		in.PersonalBase = pending[0].Name()
+	}
+	var private privateBase
+	if in.PersonalBase != "" {
+		w.Header().Set("X-Lunaris-Failed-Index", "-1")
+		require(!s.exists("SELECT 1 FROM homes LIMIT 1"), 409, "Finish setup with the existing location, then move private files under Volumes.")
+		private = s.prepareBase(in.PersonalBase, paths)
+		defer private.root.Close()
+	}
 	w.Header().Del("X-Lunaris-Failed-Index")
 	ids := []string{}
 	c.Revision = 1
@@ -257,7 +280,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	s.tx(func(t *sql.Tx) {
 
 		persist(t, c)
+		if private.root != nil {
+			private.save(t, "", false)
+		}
 		run(t, "DELETE FROM sessions")
+		run(t, "DELETE FROM app_passwords")
 		run(t, "DELETE FROM flows")
 		run(t, "DELETE FROM settings WHERE key='oidc'")
 		if hash != "" {
@@ -266,6 +293,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		for i, v := range in.Volumes {
 			id := token()
 			ids = append(ids, id)
+			storeMarker(t, pending[i], markers[i])
 			run(t, "INSERT INTO volumes(id,name,root,location) VALUES(?,?,?,?)", id, strings.TrimSpace(v.Name), id, pending[i].Name())
 		}
 	})
@@ -276,6 +304,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	s.provider = provider
 	s.setupToken = ""
 	s.settings.Store(&c)
+	s.refreshIndex("")
 	respond(w, true)
 }
 
@@ -291,6 +320,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	var in Settings
 	old := s.settings.Load()
 	// Older clients omit these fields from a full settings snapshot.
+	in.ThumbnailCacheMB = old.ThumbnailCacheMB
+	in.RAWPreviews = old.RAWPreviews
+	in.Browsing = old.Browsing
+	in.Appearance.ShowNowPlaying = old.Appearance.ShowNowPlaying
 	in.Appearance.HeadingFont = old.Appearance.HeadingFont
 	in.Appearance.Palette = old.Appearance.Palette
 	in.Appearance.WallpaperHidden = old.Appearance.WallpaperHidden
@@ -326,8 +359,10 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 		if changed {
 			run(t, "DELETE FROM flows")
 			run(t, "DELETE FROM sessions WHERE uid IN (SELECT id FROM users WHERE subject IS NOT NULL)")
+			run(t, "DELETE FROM app_passwords WHERE uid IN (SELECT id FROM users WHERE subject IS NOT NULL)")
 			if in.OIDC.Only {
 				run(t, "DELETE FROM sessions WHERE uid IN (SELECT id FROM users WHERE subject IS NULL)")
+				run(t, "DELETE FROM app_passwords WHERE uid IN (SELECT id FROM users WHERE subject IS NULL)")
 			}
 		}
 		persist(t, in)
@@ -336,6 +371,16 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 		s.provider = provider
 	}
 	s.settings.Store(&in)
+	if in.RAWPreviews != old.RAWPreviews {
+		s.media.raw.configure(in.RAWPreviews)
+	}
+	if in.ThumbnailCacheMB != old.ThumbnailCacheMB && s.media.disk != nil {
+		s.media.disk.resize(in.ThumbnailCacheMB << 20)
+	}
+	if s.media.disk != nil && in.ThumbnailCacheMB > 0 && (in.RAWPreviews.MaxFileMiB > old.RAWPreviews.MaxFileMiB || in.RAWPreviews.TimeoutSeconds > old.RAWPreviews.TimeoutSeconds) {
+		signalIndex(s.media.disk.rescan)
+	}
+	s.audit(u.ID, "Change server settings", "")
 	respond(w, s.settingsView())
 }
 func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kind string) {
@@ -385,10 +430,11 @@ func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kin
 		persist(t, c)
 	})
 	s.settings.Store(&c)
+	s.audit(u.ID, "Change server image", kind)
 	respond(w, s.settingsView())
 }
 func (s *Server) settingsRoutes() {
-	s.mux.HandleFunc("POST /api/v1/setup", s.setup)
+	s.entryRoute("POST /api/v1/setup", s.setup)
 	s.route("GET /api/v1/admin/settings", func(w http.ResponseWriter, r *http.Request, u user) {
 		require(u.Admin, 403, "Administrator required")
 		respond(w, s.settingsView())
@@ -398,7 +444,7 @@ func (s *Server) settingsRoutes() {
 		change := func(w http.ResponseWriter, r *http.Request, u user) { s.changeImage(w, r, u, kind) }
 		s.route("PUT /api/v1/admin/"+kind, change)
 		s.route("DELETE /api/v1/admin/"+kind, change)
-		s.mux.HandleFunc("GET /api/v1/"+kind, func(w http.ResponseWriter, r *http.Request) {
+		s.entryRoute("GET /api/v1/"+kind, func(w http.ResponseWriter, r *http.Request) {
 			var data []byte
 			if kind == "wallpaper" {
 				check(s.db.QueryRow("SELECT image FROM wallpaper LIMIT 1").Scan(&data))

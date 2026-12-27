@@ -1,3 +1,60 @@
+.thumbnail-cache {
+    display: grid;
+    gap: var(--label-gap);
+}
+.cache-usage .between {
+    gap: 0.125rem 0.75rem;
+    flex-wrap: wrap;
+    font-size: var(--label-size);
+    font-variant-numeric: tabular-nums;
+}
+.cache-controls {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: var(--label-gap);
+    margin-top: var(--label-gap);
+}
+.cache-controls label {
+    min-width: 0;
+    flex: 1 1 9rem;
+}
+.cache-controls .btn {
+    flex: none;
+}
+
+.raw-limits {
+    container-type: inline-size;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--field-gap, 1rem);
+}
+.raw-limits label {
+    display: grid;
+    gap: var(--label-gap);
+    flex: 1 1 0;
+    min-width: 0;
+    align-content: start;
+}
+.raw-limits input {
+    font-variant-numeric: tabular-nums;
+}
+.raw-limits small:not([role]) {
+    color: var(--muted);
+    font-weight: var(--font-weight-normal, 400);
+}
+@container (max-width: 37rem) {
+    .raw-limits label {
+        flex-basis: 100%;
+        grid-template-columns: minmax(0, 1fr) 7rem;
+        gap: 0 1rem;
+        align-items: center;
+    }
+    .raw-limits input {
+        grid-area: 1 / 2 / 3;
+    }
+}
+
 /* The preview follows the draft independently of the active account theme. */
 .workspace-sample {
     container-type: inline-size;
@@ -55,7 +112,7 @@
 }
 .sample-rail > div {
     display: flex;
-    gap: 0.55rem;
+    gap: var(--nav-icon-gap);
     align-items: center;
     padding: 0.5rem;
     overflow: hidden;
@@ -413,10 +470,6 @@
     font-variant-numeric: tabular-nums;
     color: var(--muted);
 }
-.picker:focus-within {
-    border-color: var(--control);
-    box-shadow: 0 0 0 3px var(--focus);
-}
 .picker input[type='color'] {
     appearance: none;
     padding: 0;
@@ -503,7 +556,7 @@
     width: 1.6rem;
     height: 1.6rem;
 }
-.wallpaper-options button:hover span {
+.wallpaper-options button:enabled:hover span {
     border-color: var(--link);
 }
 .wallpaper-options [aria-pressed='true'] {
@@ -570,8 +623,7 @@
 }
 @container (max-width: 27rem) {
     .scheme-picker .btn.compact {
-        padding: 0 0.6rem;
-        gap: 0.3rem;
+        padding: 0 0.5rem;
     }
     .sample-list .btn {
         padding-inline: 0.55rem;
@@ -623,6 +675,27 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
+@media (max-width: 800px), (pointer: coarse) {
+    .picker {
+        padding-inline: 0;
+    }
+    .picker input[type='color'] {
+        height: 44px;
+        width: 44px;
+        padding: 8px;
+        margin-right: 0;
+    }
+    .picker .btn.icon-btn {
+        width: 44px;
+        height: 44px;
+    }
+    /* Keep all six digits visible between the swatch and reset button. */
+    @container (max-width: 23rem) {
+        .colour-grid {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+}
 /* At larger text sizes turn the sample rail into a top row. */
 @container (max-width: 17rem) {
     .workspace-sample figcaption,
@@ -672,4 +745,104 @@
         white-space: normal;
         overflow-wrap: anywhere;
     }
+}
+
+.cache-jobs summary {
+    cursor: pointer;
+    color: var(--link);
+    font-size: var(--label-size);
+    font-weight: 600;
+    min-height: var(--control-height);
+    align-content: center;
+}
+.cache-jobs .stack {
+    max-width: 36rem;
+    font-size: var(--label-size);
+    padding-block: var(--label-gap);
+}
+.cache-jobs .stack small {
+    display: block;
+}
+
+.server-tabs {
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--edge);
+    gap: 0 clamp(0.5rem, 2.4vw, 1.5rem);
+}
+.server-tabs button {
+    position: relative;
+    margin-bottom: -1px;
+    transition:
+        color 150ms,
+        border-color 150ms;
+}
+.server-tabs button[aria-selected='true'] {
+    color: var(--link);
+    border-color: currentColor;
+}
+.server-tabs button span {
+    position: absolute;
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 50%;
+    background: light-dark(#a0520c, #ffbf71);
+    top: 0.375rem;
+    right: 0;
+}
+.server-panel {
+    animation: fade-in 150ms ease-out;
+}
+@media (max-width: 30rem) {
+    .server-tabs {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .server-tabs button {
+        min-height: 44px;
+    }
+}
+
+.private-default {
+    margin-bottom: 1.625rem;
+}
+.private-location {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--label-gap);
+}
+.private-location small {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+}
+.private-location b {
+    font-weight: var(--font-weight-label);
+}
+.private-location .btn {
+    color: var(--link);
+}
+@media (max-width: 30rem) {
+    .private-location {
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: start;
+    }
+    .private-location label {
+        width: 100%;
+    }
+}
+
+.private-move {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--label-gap) var(--field-gap);
+    margin-block: var(--field-gap);
+    font-size: var(--label-size);
+}
+.private-move dd {
+    color: var(--ink);
+    font-weight: var(--font-weight-label);
+    overflow-wrap: anywhere;
+}
+.private-location:not(:has(.btn)) {
+    grid-template-columns: minmax(0, 1fr);
 }

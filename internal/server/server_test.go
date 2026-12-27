@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,7 +38,11 @@ func setup(t *testing.T) *fixture {
 	t.Setenv("LUNARIS_LISTEN", "")
 	t.Setenv("LUNARIS_PUBLIC_URL", "")
 	f.restart()
-	t.Cleanup(func() { f.s.Close() })
+	t.Cleanup(func() {
+		if f.s != nil {
+			f.s.Close()
+		}
+	})
 	f.call("POST", "setup", object{"token": f.s.SetupToken(), "username": "admin", "password": "a long test secret", "volumes": []rootInput{{"My files", f.dir}}}, 200)
 	f.cookie = f.call("POST", "login", object{"name": "admin", "password": "a long test secret"}, 200).Result().Cookies()[0].Value
 	settings := *f.s.settings.Load()
@@ -75,6 +80,27 @@ func (f *fixture) call(method, path string, body any, want int) *httptest.Respon
 	}
 	return w
 }
+
+// Startup maintenance can hold the storage lock briefly. Never count
+// that response as a successful test of a different conflict.
+func (f *fixture) postWhenStorageIdle(path string, in object) *httptest.ResponseRecorder {
+	f.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ctx, disconnect := context.WithCancel(f.T.Context())
+		w := httptest.NewRecorder()
+		f.s.ServeHTTP(w, f.request("POST", path, in).WithContext(ctx))
+		disconnect() // An accepted job must outlive the browser request.
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "Storage is busy.") {
+			return w
+		}
+		if time.Now().After(deadline) {
+			f.Fatalf("POST %s: %s", path, w.Body)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func (f *fixture) post(p string, v any) string {
 	f.Helper()
 	var res struct{ ID string }
@@ -164,6 +190,34 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 	check(os.WriteFile(f.file(m.Path), []byte("a new edit"), 0600))
 	f.call("DELETE", "uploads/"+id, nil, 409)
 }
+func TestPartialDownloadRequiresCompletePrefix(t *testing.T) {
+	f := setup(t)
+	a := bytes.Repeat([]byte{'a'}, mib)
+	id := f.post("uploads", f.upload("video.mp4", a, []byte("end")))
+	p := "uploads/" + id
+	f.call("GET", p+"/content", nil, 409)
+	f.call("PUT", p+"/0", a, 200)
+	f.call("GET", p+"/content", nil, 200)
+	check(os.Truncate(f.file(f.s.load(id).part()), 64))
+	f.call("GET", p+"/content", nil, 409)
+}
+
+func TestGrantDuringBackgroundWrite(t *testing.T) {
+	f := setup(t)
+	group := f.post("admin/group", object{"name": "Staff"})
+	// Hold the writer as the indexer would. A grant reads the existing
+	// permissions before it writes, so upgrading a deferred snapshot can fail.
+	writer, err := f.s.db.Begin()
+	check(err)
+	defer writer.Rollback()
+	run(writer, "UPDATE index_status SET scanned=0 WHERE vid=?", f.vid)
+	done := make(chan error, 1)
+	time.AfterFunc(100*time.Millisecond, func() { done <- writer.Rollback() })
+	f.call("POST", "admin/grant", object{"id": f.vid, "principal": group, "rights": List, "expectedRights": 0}, 200)
+	check(<-done)
+	f.call("POST", "admin/grant", object{"id": f.vid, "principal": group, "rights": Read, "expectedRights": 0}, 409)
+}
+
 func TestAuthorization(t *testing.T) {
 	f := setup(t)
 	admin := f.cookie
@@ -391,4 +445,115 @@ func TestGroupSync(t *testing.T) {
 		}
 	}()
 	f.s.syncIdentity("123", oidcProfile{Name: "admin"}, nil)
+}
+
+func TestStrictRequestBodies(t *testing.T) {
+	f := setup(t)
+	payload, err := json.Marshal(f.upload("extra.txt", []byte("hello")))
+	check(err)
+	f.call("POST", "uploads", append(payload, []byte(" {}")...), 400)
+	op, err := json.Marshal(f.op("mkdir", "too-big"))
+	check(err)
+	f.call("POST", "files", append(op, bytes.Repeat([]byte(" "), mib+1-len(op))...), 400)
+	if len(f.s.rows("SELECT id FROM uploads")) != 0 {
+		t.Fatal("invalid manifest reserved space")
+	}
+	if _, err := os.Stat(f.file("too-big")); !os.IsNotExist(err) {
+		t.Fatal("oversized body applied")
+	}
+}
+
+func TestListingIDs(t *testing.T) {
+	f := setup(t)
+	check(os.Mkdir(f.file("shoot"), 0700))
+	for _, name := range []string{"1.jpg", "1.nef", "2.jpg"} {
+		check(os.WriteFile(f.file("shoot/"+name), nil, 0600))
+	}
+	type page struct {
+		FolderID string
+		Items    []item
+	}
+	list := func() page {
+		var result page
+		check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&path=shoot", nil, 200).Body.Bytes(), &result))
+		return result
+	}
+	first := list()
+	if first.FolderID == "" || len(first.Items) != 3 || first.Items[0].ID == "" || first.Items[1].ID == "" || first.Items[0].Photo.Pair.ID != first.Items[1].ID {
+		t.Fatal("missing folder or paired photo IDs")
+	}
+	f.call("PUT", "favourites", object{"ids": []string{first.Items[1].ID}}, 200)
+	// A repeat visit should not attempt even an ignored insert.
+	run(f.s.db, "CREATE TRIGGER reject_duplicate BEFORE INSERT ON files WHEN EXISTS(SELECT 1 FROM files WHERE vid=NEW.vid AND path=NEW.path) BEGIN SELECT RAISE(ABORT,'redundant insert'); END")
+	for _, add := range []bool{false, true} {
+		if add {
+			check(os.WriteFile(f.file("shoot/3.jpg"), nil, 0600))
+		}
+		got := list()
+		if got.FolderID != first.FolderID || got.Items[0].ID != first.Items[0].ID || got.Items[1].ID != first.Items[1].ID || !got.Items[1].Favourite || got.Items[0].Favourite || got.Items[1].Photo.Pair.ID != got.Items[0].ID || (add && (len(got.Items) != 4 || got.Items[3].ID == "")) {
+			t.Fatal("unstable IDs or favourites", got)
+		}
+	}
+}
+
+func TestSelectPageTies(t *testing.T) {
+	// Each equal-size group spans a page. The path must break ties for
+	// names that fold to the same value, including across the cursor.
+	items := make([]item, 3*pageSize+1)
+	for i := range items {
+		name := fmt.Sprintf("File-%02d", i%10)
+		if i/10%2 == 0 {
+			name = strings.ToUpper(name)
+		}
+		items[i] = item{Name: name, Path: fmt.Sprintf("%d/%s", i, name), Size: int64(i % 2)}
+	}
+	walk := func(visit func(item)) {
+		for _, it := range items {
+			visit(it)
+		}
+	}
+	want := slices.Clone(items)
+	slices.SortFunc(want, func(a, b item) int {
+		if a.Size != b.Size {
+			return int(a.Size - b.Size)
+		}
+		if c := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	for _, desc := range []string{"0", "1"} {
+		if desc == "1" {
+			slices.Reverse(want)
+		}
+		cursor := ""
+		for start := 0; start < len(want); start += pageSize {
+			r := httptest.NewRequest("GET", "/files?sort=size&desc="+desc+"&cursor="+cursor, nil)
+			page, total, next := volume{}.selectPage(r, false, nil, walk)
+			end := min(start+pageSize, len(want))
+			if total != len(want) || (next == "") != (end == total) ||
+				!slices.EqualFunc(page, want[start:end], func(a, b item) bool { return a.Path == b.Path }) {
+				t.Fatalf("incorrect page at %d, desc=%s", start, desc)
+			}
+			cursor = next
+		}
+	}
+}
+
+func BenchmarkSelectPage(b *testing.B) {
+	entries := make([]item, 20000)
+	for i := range entries {
+		name := fmt.Sprintf("DSC_%05d.JPG", len(entries)-i)
+		entries[i] = item{Name: name, Path: name}
+	}
+	r := httptest.NewRequest("GET", "/files", nil)
+	walk := func(visit func(item)) {
+		for _, entry := range entries {
+			visit(entry)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		volume{}.selectPage(r, false, nil, walk)
+	}
 }

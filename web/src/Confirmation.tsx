@@ -40,6 +40,11 @@ export function Confirmation({
     useLayoutEffect(() => {
         const dialog = ref.current!;
         dialog.showModal();
+        // Optional controls in the description must not take initial focus
+        // away from the safe action when Enter follows a keyboard shortcut.
+        dialog
+            .querySelector<HTMLButtonElement>('.confirmation-actions button')
+            ?.focus({ preventScroll: true });
         return () => dialog.close();
     }, []);
     useLayoutEffect(() => {

@@ -1,0 +1,253 @@
+.heading:has(.path-editor) {
+    position: relative;
+}
+.folder-access {
+    display: grid;
+    flex: none;
+    margin-left: auto;
+    grid-auto-flow: column;
+    align-items: center;
+    justify-items: end;
+    column-gap: 0.25rem;
+}
+.heading .folder-access .folder-count {
+    grid-row: 2;
+    padding-left: 0;
+}
+.folder-access > .link-indicator {
+    grid-row: span 2;
+}
+/* Preserve the folder name when three touch controls share a line with it. */
+@container (max-width: 27rem) {
+    .body .heading:has(.path-editor) {
+        gap: 0.125rem;
+    }
+    .body .heading:has(.path-editor) :is(.icon-btn, .path-editor > button) {
+        width: 44px;
+        padding-inline: 0;
+    }
+    .body .heading:has(.path-editor) .folder-count {
+        padding-left: 0;
+        max-width: 5em;
+        text-wrap: balance;
+        text-align: end;
+    }
+}
+@container (18rem < width <= 23rem) {
+    .body .heading:has(.path-editor):has(.folder-count) h1 {
+        font-size: clamp(1.125rem, 6cqi, 1.5rem);
+        line-height: calc(var(--title-size) * 1.2);
+    }
+}
+@container (max-width: 18rem) {
+    .body .heading:has(.path-editor) .folder-count {
+        position: absolute;
+        overflow: hidden;
+        clip-path: inset(50%);
+        width: 1px;
+        height: 1px;
+    }
+}
+.path-editor {
+    flex: none;
+    color: var(--muted);
+}
+.path-entry {
+    position: absolute;
+    inset: 0 auto auto 0;
+    z-index: 8;
+    width: min(34rem, 100cqi);
+    background: var(--raised);
+    border-radius: var(--radius, 0.6rem);
+    box-shadow: 0 0.5rem 1.6rem var(--shadow);
+}
+.path-entry form,
+.folder-options,
+.path-options button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.path-entry form {
+    padding: 0.25rem;
+}
+.path-entry input {
+    flex: 1;
+    min-width: 0;
+}
+.path-options {
+    max-height: min(40dvh, 19rem, max(44px, var(--path-height, 100dvh) - 4rem));
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.path-options button {
+    width: 100%;
+    padding: 0.625rem 1rem;
+    text-align: start;
+    color: var(--ink);
+    min-height: max(44px, 2.75rem);
+}
+.path-options button:is(:hover, [aria-selected='true']) {
+    color: var(--link);
+    background: var(--focus);
+}
+.path-entry small {
+    max-height: 5lh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    padding: 0.5rem 1rem;
+    color: var(--error);
+}
+.folder-options {
+    flex-wrap: wrap;
+    margin-bottom: 0.625rem;
+    border-block: 1px solid var(--edge);
+    padding-block: 0.4rem;
+    column-gap: 1rem;
+    font-size: var(--label-size);
+}
+.folder-options .slider {
+    flex: 1;
+    max-width: 24rem;
+    min-width: min(100%, 10rem);
+}
+.folder-options label:not(.slider) {
+    display: flex;
+    align-items: center;
+    gap: 0.375rem;
+    min-height: 2.5rem;
+}
+.folder-options .icon-btn {
+    margin-left: auto;
+}
+.all-results {
+    margin-inline-start: 0.5rem;
+    text-decoration: underline;
+    text-underline-offset: 0.18em;
+    color: var(--link);
+    font-weight: var(--font-weight-label);
+    min-height: 1.65rem;
+}
+.body .file-area[style*='--density'] .listing.grid-view {
+    /* Preserve space for a two-line name even at the smallest thumbnail size. */
+    grid-template-columns: repeat(
+        auto-fill,
+        minmax(min(100%, max(var(--tile-min, 9.5rem), 10rem * var(--density))), 1fr)
+    );
+    --tile-height: calc(6.5rem + 4.5rem * var(--density));
+}
+.file-area[data-no-date] :is(.labels, .list-view .entry) > :nth-child(3),
+.file-area[data-no-size] :is(.labels, .list-view .entry) > :nth-child(4),
+.file-area[data-no-type] :is(.labels, .list-view .entry) > :nth-child(5) {
+    display: none;
+}
+.file-area[data-no-date] {
+    --date-col: ;
+}
+.file-area[data-no-size] {
+    --size-col: ;
+}
+.file-area[data-no-type] {
+    --type-col: ;
+}
+.library-heading {
+    display: flex;
+    align-items: center;
+    margin-top: 0.55rem;
+    color: var(--muted);
+}
+.library-heading .nav-label {
+    flex: 1;
+    margin: 0;
+    padding-left: 0.75rem;
+}
+.library-heading .icon-btn {
+    width: 2rem;
+    height: 2rem;
+}
+.library-heading .icon-btn svg {
+    width: 1rem;
+}
+@media (min-width: 801px) {
+    .collapsed .library-heading {
+        display: none;
+    }
+}
+@media (max-width: 800px) {
+    .library-heading .icon-btn {
+        width: 2.75rem;
+        height: 2.75rem;
+    }
+}
+
+.undo-menu {
+    flex: none;
+    margin-left: auto;
+}
+.workspace header .undo-menu + :is(.icon-btn, .transfer-indicator) {
+    margin-left: 0;
+}
+#recent-actions {
+    position: fixed;
+    inset: min(5rem, 18dvh) var(--page-gutter) auto auto;
+    margin: 0;
+    width: min(26rem, 100vw - 2 * var(--page-gutter));
+    padding: 0.5rem 1rem;
+    max-height: 70dvh;
+    overflow: auto;
+    overflow-wrap: anywhere;
+    background: var(--raised);
+    color: var(--ink);
+    border: 1px solid var(--edge);
+    border-radius: 0.75rem;
+    box-shadow: 0 0.5rem 1.6rem var(--shadow);
+}
+#recent-actions:popover-open {
+    animation: arrive 160ms var(--ease);
+}
+#recent-actions small,
+.column-help {
+    color: var(--muted);
+    font-size: var(--caption-size);
+    display: block;
+}
+.column-help {
+    flex-basis: 100%;
+    order: 1;
+}
+.mobile-search-status {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    margin-inline-start: auto;
+}
+.mobile-search-status .folder-count {
+    white-space: nowrap;
+}
+.body .file-tools:has(.mobile-search-status) {
+    flex-wrap: wrap;
+}
+.body .file-tools:has(.mobile-search-status) .crumbs:not(.expanded) {
+    flex: 1 1 6rem;
+}
+.body .file-tools:has(.mobile-search-status) .view-actions {
+    margin-left: auto;
+}
+.body:has(.directory[data-split]) .clipboard .btn:not(.icon-btn) {
+    max-width: min(42vw, 17rem);
+    min-width: 0;
+}
+@media (max-width: 800px), (pointer: coarse) and (max-height: 480px) {
+    .body .heading:has(h1[title='Search results']) h1 {
+        font-size: min(1.45rem, 6vw);
+    }
+    .body .heading:has(h1[title='Search results']) .path-editor {
+        margin-left: auto;
+    }
+}
+
+@media (min-width: 520px) and (max-width: 1080px) and (max-height: 480px) {
+    .heading:has(h1[title='Search results']) {
+        gap: 0.2rem;
+    }
+}

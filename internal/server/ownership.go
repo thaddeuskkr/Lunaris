@@ -6,20 +6,25 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"strings"
 )
 
 // Shared paths may disappear or change outside Lunaris. As with listing,
 // ignore links and special files. Never descend through a replaced parent.
 func sharedFile(root *os.Root, p string) (fs.FileInfo, error) {
+	st, err := visibleEntry(root, p)
+	if st != nil && !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	return st, err
+}
+
+func visibleEntry(root *os.Root, p string) (fs.FileInfo, error) {
 	var st fs.FileInfo
 	var err error
-	prefix := ""
-	for _, name := range strings.Split(p, "/") {
+	for prefix, name := range pathComponents(p) {
 		if !safeName(name) || st != nil && !st.IsDir() {
 			return nil, nil
 		}
-		prefix += name
 		st, err = root.Lstat(prefix)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -27,9 +32,8 @@ func sharedFile(root *os.Root, p string) (fs.FileInfo, error) {
 		if err != nil {
 			return nil, err
 		}
-		prefix += "/"
 	}
-	if !st.Mode().IsRegular() {
+	if !st.Mode().IsRegular() && !st.IsDir() {
 		return nil, nil
 	}
 	return st, nil
@@ -38,7 +42,7 @@ func sharedFile(root *os.Root, p string) (fs.FileInfo, error) {
 // Import legacy publications once. An old path alone is insufficient
 // evidence of ownership, especially after replacement or external edits.
 func (s *Server) importOwnership() {
-	if len(s.rows("SELECT 1 FROM settings WHERE key='ownership'")) > 0 {
+	if s.exists("SELECT 1 FROM settings WHERE key='ownership'") {
 		return
 	}
 	s.tx(func(t *sql.Tx) {
@@ -71,7 +75,10 @@ func attribute(t *sql.Tx, vid, path, uid string, size int64) {
 
 func (s *Server) used(ctx context.Context, u user) int64 {
 	require(u.home != nil, 409, "Personal storage unavailable")
-	used := u.home.size(ctx, "")
+	used := u.home.size(ctx, "") + s.retainedBytes(u.home.ID)
+	var retained int64
+	check(s.db.QueryRow("SELECT coalesce(sum(o.size),0) FROM retained_owners o JOIN retained h ON h.id=o.id WHERE o.uid=? AND h.state IN ('stored','restoring','purging')", u.ID).Scan(&retained))
+	used += retained
 	rows, e := s.db.QueryContext(ctx, `SELECT v.root,f.path,o.size FROM ownership o
  JOIN files f ON f.id=o.fid JOIN volumes v ON v.id=f.vid WHERE o.uid=?`, u.ID)
 	check(e)

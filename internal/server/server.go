@@ -26,24 +26,41 @@ import (
 
 type Config struct{ Listen, Data, URL, StorageBase string }
 type Server struct {
-	Config     Config
-	settings   atomic.Pointer[Settings]
-	settingsMu sync.Mutex
-	authMu     sync.RWMutex
-	provider   http.Handler
-	setupToken string
-	rootsMu    sync.RWMutex
-	db         *sql.DB
-	mux        *http.ServeMux
-	roots      map[string]*os.Root
-	mu         sync.RWMutex
-	approved   map[string]int64
-	stop       chan struct{}
-	wg         sync.WaitGroup
-	attempts   sync.Map
-	gates      chan struct{}
-	locks      [256]sync.Mutex
-	jobs       [256]sync.RWMutex
+	tasks                      taskQueue
+	started                    time.Time
+	connections, requests      atomic.Int64
+	sizes                      folderSizes
+	bandwidth                  sync.Map
+	bandwidthMu                sync.Mutex
+	events                     *eventHook
+	Config                     Config
+	settings                   atomic.Pointer[Settings]
+	settingsMu                 sync.Mutex
+	authMu                     sync.RWMutex
+	provider                   http.Handler
+	setupToken                 string
+	rootsMu                    sync.RWMutex
+	instance                   *os.File
+	portable                   bool
+	db                         *sql.DB
+	mux                        *http.ServeMux
+	roots                      map[string]*os.Root
+	mu                         sync.RWMutex
+	approved                   map[string]int64
+	quotaInterval              time.Duration
+	driveTotals, accountTotals map[string]quotaSnapshot
+	stop                       chan struct{}
+	wg                         sync.WaitGroup
+	attempts                   sync.Map
+	moving                     atomic.Pointer[homeChange]
+	gates                      chan struct{}
+	liveSlots                  chan struct{}
+	locks                      [256]sync.Mutex
+	jobs                       [256]sync.RWMutex
+	index                      fileIndex
+	media                      mediaService
+	protocols                  protocolConfig
+	compressors                chan struct{}
 }
 type object = map[string]any
 type fault struct {
@@ -62,18 +79,27 @@ func check(err error) {
 		panic(err)
 	}
 }
-func token() string            { return hex.EncodeToString(randBytes(24)) }
-func randBytes(n int) []byte   { p := make([]byte, n); _, err := rand.Read(p); check(err); return p }
-func digest(str string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(str))) }
-func now() int64               { return time.Now().Unix() }
+func token() string          { return hex.EncodeToString(randBytes(24)) }
+func randBytes(n int) []byte { p := make([]byte, n); _, err := rand.Read(p); check(err); return p }
+func digest(str string) string {
+	sum := sha256.Sum256([]byte(str))
+	return hex.EncodeToString(sum[:])
+}
+func now() int64 { return time.Now().Unix() }
 func respond(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
 }
 func decode(r *http.Request, v any) {
-	d := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	decodeJSON(r, v, 1<<20, "Invalid request")
+}
+
+// Require exactly one JSON value and a real EOF, including when the body
+// reaches the byte limit part way through trailing whitespace.
+func decodeJSON(r *http.Request, v any, limit int64, message string) {
+	d := json.NewDecoder(http.MaxBytesReader(nil, r.Body, limit))
 	d.DisallowUnknownFields()
-	require(d.Decode(v) == nil && d.Decode(new(any)) == io.EOF, 400, "Invalid request")
+	require(d.Decode(v) == nil && d.Decode(new(any)) == io.EOF, 400, message)
 }
 
 type executor interface {
@@ -92,6 +118,41 @@ func (s *Server) tx(fn func(*sql.Tx)) {
 	fn(t)
 	check(t.Commit())
 }
+
+// Use a single-column query when only the presence of a row matters.
+func (s *Server) exists(query string, args ...any) bool {
+	var value any
+	err := s.db.QueryRow(query, args...).Scan(&value)
+	if err == sql.ErrNoRows {
+		return false
+	}
+	check(err)
+	return true
+}
+
+// Bind JSON as text for SQLite's JSON functions and stored settings.
+func jsonText(value any) string {
+	data, err := json.Marshal(value)
+	check(err)
+	return string(data)
+}
+
+// Read a single text column without building a map for every ID or path.
+// Close the result before callers start changing the selected rows.
+func (s *Server) textColumn(query string, args ...any) []string {
+	rows, err := s.db.Query(query, args...)
+	check(err)
+	defer rows.Close()
+	var values []string
+	var value string
+	for rows.Next() {
+		check(rows.Scan(&value))
+		values = append(values, value)
+	}
+	check(rows.Err())
+	return values
+}
+
 func (s *Server) rows(q string, args ...any) []object {
 	rows, err := s.db.Query(q, args...)
 	check(err)
@@ -99,15 +160,17 @@ func (s *Server) rows(q string, args ...any) []object {
 	keys, err := rows.Columns()
 	check(err)
 	out := []object{}
+	// Scan destinations are reusable. Each output map stores the values, not pointers.
+	vals := make([]any, len(keys))
+	dest := make([]any, len(keys))
+	for i := range keys {
+		dest[i] = &vals[i]
+	}
 	for rows.Next() {
-		vals := make([]any, len(keys))
-		for i := range vals {
-			vals[i] = new(any)
-		}
-		check(rows.Scan(vals...))
-		m := object{}
+		check(rows.Scan(dest...))
+		m := make(object, len(keys))
 		for i, k := range keys {
-			m[k] = *vals[i].(*any)
+			m[k] = vals[i]
 		}
 		out = append(out, m)
 	}
@@ -115,8 +178,10 @@ func (s *Server) rows(q string, args ...any) []object {
 	return out
 }
 
-func New(ui fs.FS) (s *Server, err error) {
-	s = &Server{approved: map[string]int64{}, mux: http.NewServeMux(), roots: map[string]*os.Root{}, stop: make(chan struct{}), gates: make(chan struct{}, 4)}
+func New(ui fs.FS) (*Server, error) { return openServer(ui, false) }
+
+func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
+	s = &Server{started: time.Now(), approved: map[string]int64{}, mux: http.NewServeMux(), roots: map[string]*os.Root{}, stop: make(chan struct{}), gates: make(chan struct{}, 4)}
 	defer func() {
 		if e := recover(); e != nil {
 			err = fmt.Errorf("startup: %v", e)
@@ -125,42 +190,100 @@ func New(ui fs.FS) (s *Server, err error) {
 			s.Close()
 		}
 	}()
+	s.liveSlots = make(chan struct{}, 4)
 	s.Config = environment()
+	s.lockData()
+	switch os.Getenv("LUNARIS_PORTABLE_IDENTITIES") {
+	case "", "0", "1":
+	default:
+		fail(400, "LUNARIS_PORTABLE_IDENTITIES must be 0 or 1")
+	}
+	s.quotaInterval = 30 * time.Second
+	if raw := os.Getenv("LUNARIS_QUOTA_RECHECK"); raw != "" {
+		d, e := time.ParseDuration(raw)
+		require(e == nil && d >= 0 && d <= 5*time.Minute, 400, "LUNARIS_QUOTA_RECHECK must be a duration from 0 to 5m")
+		s.quotaInterval = d
+	}
+	s.driveTotals = make(map[string]quotaSnapshot)
+	s.accountTotals = make(map[string]quotaSnapshot)
 	u := url.URL{Scheme: "file", Path: filepath.Join(s.Config.Data, "lunaris.db")}
 	var e error
-	s.db, e = sql.Open("sqlite", u.String()+"?_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
+	// Explicit transactions write. Acquire the writer before any validation
+	// reads so the busy timeout applies even when the indexer is committing.
+	s.db, e = sql.Open("sqlite", u.String()+"?_txlock=immediate&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)")
 	check(e)
 	s.db.SetMaxOpenConns(8)
 	run(s.db, schema)
+	if !s.exists("SELECT 1 FROM settings WHERE key='move_right'") {
+		s.tx(func(t *sql.Tx) {
+			run(t, "UPDATE grants SET rights=rights|? WHERE rights&?<>0", Move, Delete)
+			run(t, "INSERT INTO settings VALUES('move_right','1')")
+		})
+	}
 	s.loadSettings()
+	run(s.db, shareSetSchema)
+	if prepare {
+		require(!s.exists("SELECT 1 FROM backup_manifest LIMIT 1"), 409, "Backup already prepared. Start the server to verify it first.")
+		s.backupManifest(false)
+		return s, nil
+	}
+	s.recoverHomeCopies()
+	s.backupManifest(true)
 	// Links created before guest permissions only allowed downloads.
 	run(s.db, "INSERT OR IGNORE INTO share_permissions(share,rights) SELECT id,? FROM shares", guestGet)
-	// Guest uploads are single requests. Interrupted bodies cannot be resumed.
+	// Abandon interrupted single-request PUTs. Chunked guest uploads use active jobs.
 	run(s.db, "UPDATE uploads SET state='abandoned' WHERE state='guest'")
 	// Retire personal styling on upgrade. Keep the account's colour mode and transfer settings.
 	run(s.db, "DELETE FROM preferences WHERE kind='appearance'")
 	s.importOwnership()
+	s.healthRoutes()
 	s.settingsRoutes()
 	s.authRoutes()
+	s.appPasswordRoutes()
 	s.preferenceRoutes()
 	s.adminRoutes()
+	s.ruleRoutes()
+	s.historyRoutes()
+	s.libraryRoutes()
+	s.incomingRoutes()
 	s.fileRoutes()
+	s.taskRoutes()
+	s.pruneRoutes()
 	s.linkRoutes()
+	s.storageRoute("GET /api/v1/admin/overview", s.overview)
+	s.storageRoute("GET /api/v1/admin/storage", s.storageAnalysis)
+	s.route("GET /api/v1/admin/audit", s.auditLog)
+	s.storageRoute("GET /api/v1/access", s.accessSummary)
+	s.guestTransferRoutes()
 	s.transferRoutes()
+	s.indexRoutes()
+	s.mediaRoutes()
+	s.textRoutes()
 	s.mux.Handle("/api/", http.NotFoundHandler())
 	s.mux.Handle("GET /settings/appearance", http.RedirectHandler("/settings/account", http.StatusFound))
 	// Only known workspace routes serve the SPA. Admin data stays behind the authenticated API.
-	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/download/{id}", "/settings", "/settings/account", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/admin", "/admin/users", "/admin/groups", "/admin/volumes", "/admin/settings"} {
+	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/download/{id}", "/settings", "/settings/account", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
+		"/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"} {
 		s.mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasPrefix(r.URL.Path, "/download/") && s.current(r).ID != "" {
+			u := s.current(r)
+			if strings.HasPrefix(r.URL.Path, "/download/") && u.ID != "" {
 				http.Redirect(w, r, "/api/v1/downloads/"+url.PathEscape(r.PathValue("id")), http.StatusFound)
 				return
 			}
-			s.allowProfilePicture(w, r)
-			serveApp(w, ui, s.settings.Load().Appearance)
+			s.allowProfilePicture(w, u)
+			theme := "system"
+			if u.ID != "" {
+				theme = s.preferences(u.ID).Theme
+			}
+			serveApp(w, ui, s.settings.Load().Appearance, theme)
 		})
 	}
 	s.mux.Handle("/", http.FileServerFS(ui))
+	s.recoverFileChanges()
+	s.startEventHook()
+	s.startIndex()
+	s.startTasks()
+	s.startProtocols()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -173,23 +296,54 @@ func New(ui fs.FS) (s *Server, err error) {
 			}
 		}
 	}()
+	s.portable = os.Getenv("LUNARIS_PORTABLE_IDENTITIES") == "1"
 	return s, nil
 }
 func (s *Server) Close() {
 	close(s.stop)
+	if s.tasks.shutdown != nil {
+		s.tasks.shutdown()
+	}
+	if s.events != nil {
+		s.events.cancel()
+	}
+	if s.protocols.listener != nil {
+		s.protocols.listener.Close()
+	}
+	if s.index.cancel != nil {
+		s.index.cancel()
+	}
 	s.wg.Wait()
+	if s.media.disk != nil {
+		s.media.disk.root.Close()
+	}
+	if s.portable && s.settings.Load().Revision > 0 {
+		func() {
+			defer func() {
+				if e := recover(); e != nil {
+					log.Printf("Preparing portable identities failed: %v", e)
+				}
+			}()
+			s.backupManifest(false)
+		}()
+	}
 	for _, r := range s.roots {
 		r.Close()
 	}
 	if s.db != nil {
 		s.db.Close()
 	}
+	if s.instance != nil {
+		s.instance.Close()
+	}
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.requests.Add(1)
+	defer s.requests.Add(-1)
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:")
+	h.Set("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "private, no-store")
 	if strings.HasPrefix(r.URL.Path, "/s/") || strings.HasPrefix(r.URL.Path, "/api/v1/public/") {
@@ -197,26 +351,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if e := recover(); e != nil {
-			f := fault{500, "Operation failed"}
-			switch v := e.(type) {
-			case fault:
-				f = v
-			case error:
-				switch {
-				case errors.Is(v, fs.ErrNotExist), errors.Is(v, sql.ErrNoRows):
-					f = fault{404, "Not found"}
-				case errors.Is(v, fs.ErrPermission):
-					f = fault{403, "Permission denied"}
-				case errors.Is(v, fs.ErrExist), strings.Contains(v.Error(), "UNIQUE constraint"):
-					f = fault{409, "Name already in use"}
-				case strings.Contains(v.Error(), "FOREIGN KEY constraint"):
-					f = fault{409, "Record is still in use"}
-				default:
-					log.Println("request:", v)
-				}
-			default:
-				log.Println("unexpected error:", v)
+			if e == http.ErrAbortHandler {
+				panic(e)
 			}
+			f := asFault(e)
 			if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
 				(strings.HasPrefix(r.URL.Path, "/api/v1/downloads/") ||
 					(strings.HasPrefix(r.URL.Path, "/api/v1/public/") && strings.HasSuffix(r.URL.Path, "/download"))) {
@@ -238,11 +376,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(w, object{"error": f.Message})
 		}
 	}()
+	// Authentication and origin fields must have a single interpretation
+	// for the API, RSS and WebDAV, even across different proxy stacks.
+	auth := r.Header.Values("Authorization")
+	require(len(auth) == 0 || len(auth) == 1 && strings.TrimSpace(auth[0]) != "", 400, "Invalid authorization header")
+	if s.protocols.dav && (r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/")) {
+		s.serveDAV(w, r)
+		return
+	}
 	if r.Method != "GET" && r.Method != "HEAD" {
-		require(r.Header.Get("X-Lunaris") == "1" && r.Header.Get("Sec-Fetch-Site") != "cross-site", 403, "Invalid origin")
-		if o := r.Header.Get("Origin"); o != "" {
-			require(o == s.Config.URL, 403, "Origin does not match LUNARIS_PUBLIC_URL")
-		}
+		marker := r.Header.Values("X-Lunaris")
+		require(len(marker) == 1 && marker[0] == "1", 403, "Invalid origin")
+		s.checkOrigin(r)
 	}
 	if r.Method == "POST" {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
@@ -251,12 +396,46 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// Browsers supply Origin or Fetch Metadata. Native clients can omit
+// both. Never infer the public origin from client-supplied proxy headers.
+func (s *Server) checkOrigin(r *http.Request) {
+	if origin := r.Header.Values("Origin"); len(origin) != 0 {
+		require(len(origin) == 1 && origin[0] == s.Config.URL, 403, "Origin does not match LUNARIS_PUBLIC_URL")
+	}
+	if site := r.Header.Values("Sec-Fetch-Site"); len(site) != 0 {
+		require(len(site) == 1 && (site[0] == "same-origin" || site[0] == "none"), 403, "Invalid origin")
+	}
+}
+
+// Only these API entry points may supply their own authentication policy.
+// Setup, OIDC callbacks, feed credentials and share tokens are checked by
+// their respective handlers. Check the registration once at startup.
+func (s *Server) entryRoute(pattern string, fn http.HandlerFunc) {
+	switch pattern {
+	case "GET /api/v1/me", "POST /api/v1/login", "POST /api/v1/logout",
+		"POST /api/v1/setup", "POST /api/v1/setup/oidc-test",
+		"GET /api/v1/oidc", "GET /api/v1/oidc/callback", "GET /api/v1/feed",
+		"GET /api/v1/icon", "GET /api/v1/favicon", "GET /api/v1/provider-icon", "GET /api/v1/wallpaper":
+	default:
+		_, path, _ := strings.Cut(pattern, " ")
+		if !withinPath("/api/v1/public/{token}", path) {
+			panic("register private API handlers with route or storageRoute: " + pattern)
+		}
+	}
+	s.mux.HandleFunc(pattern, fn)
+}
+
 type endpoint func(http.ResponseWriter, *http.Request, user)
 
 func (s *Server) route(pattern string, fn endpoint) {
+	_, path, _ := strings.Cut(pattern, " ")
+	admin := withinPath("/api/v1/admin", path)
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		u := s.current(r)
 		require(u.ID != "", 401, "Sign in required")
+		if admin {
+			require(u.Admin && u.device == nil, 403, "Administrator required")
+		}
 		fn(w, r, u)
 	})
 }
@@ -264,6 +443,7 @@ func (s *Server) route(pattern string, fn endpoint) {
 // Pin directory handles through streaming and integrity checks. Settings writes
 // and authentication remain independent of long-running storage requests.
 func (s *Server) storageRoute(pattern string, fn endpoint) {
+	fn = s.metered(pattern, fn)
 	s.route(pattern, func(w http.ResponseWriter, r *http.Request, u user) {
 		s.rootsMu.RLock()
 		defer s.rootsMu.RUnlock()
@@ -273,4 +453,28 @@ func (s *Server) storageRoute(pattern string, fn endpoint) {
 		}
 		fn(w, r, u)
 	})
+}
+
+func asFault(e any) fault {
+	f := fault{500, "Operation failed"}
+	switch v := e.(type) {
+	case fault:
+		f = v
+	case error:
+		switch {
+		case errors.Is(v, fs.ErrNotExist), errors.Is(v, sql.ErrNoRows):
+			f = fault{404, "Not found"}
+		case errors.Is(v, fs.ErrPermission):
+			f = fault{403, "Permission denied"}
+		case errors.Is(v, fs.ErrExist), strings.Contains(v.Error(), "UNIQUE constraint"):
+			f = fault{409, "Name already in use"}
+		case strings.Contains(v.Error(), "FOREIGN KEY constraint"):
+			f = fault{409, "Record is still in use"}
+		default:
+			log.Println("request:", v)
+		}
+	default:
+		log.Println("unexpected error:", v)
+	}
+	return f
 }

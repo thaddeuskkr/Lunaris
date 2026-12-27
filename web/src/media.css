@@ -1,0 +1,238 @@
+.inspector .media-details {
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--edge);
+}
+.media-details > div {
+    display: contents;
+}
+.playlist-preview {
+    display: flex;
+    flex-direction: column;
+    width: min(36rem, 100%);
+    padding: clamp(0.75rem, 4vw, 1.5rem);
+    gap: 0.25rem;
+}
+.playlist-preview .between {
+    margin-bottom: 0.75rem;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+.playlist-preview h2,
+.playback-options,
+.media-transport,
+.media-adjustments,
+.media-volume,
+.media-position,
+.media-dock {
+    display: flex;
+    align-items: center;
+}
+.playlist-preview h2 {
+    gap: 0.625rem;
+}
+.playlist-preview p {
+    margin-bottom: 0.5rem;
+}
+.playlist-preview > .btn {
+    justify-content: flex-start;
+    width: 100%;
+}
+.playlist-preview > .btn > span {
+    text-align: end;
+    min-width: 1.625rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+.playlist-preview > .btn > svg {
+    margin-inline-start: auto;
+}
+.preview .audio-symbol {
+    color: var(--link);
+    width: 2.5rem;
+    height: 2.5rem;
+}
+/* The player and the viewer controls share the viewport. Size the audio
+   preview against the space left over, including when the dock opens. */
+.preview:has(> .media-info > .audio-symbol) {
+    container: audio / size;
+}
+@container audio (max-height: 16rem) {
+    .preview .media-info {
+        padding-block: 0.375rem;
+        gap: 0.375rem;
+    }
+    .preview .audio-symbol {
+        display: none;
+    }
+    .media-info .playback-options {
+        padding: 0;
+    }
+}
+@container audio (max-height: 9rem) {
+    .preview .media-info {
+        flex-flow: row wrap;
+        justify-content: center;
+        padding-block: 0;
+        gap: 0.625rem;
+    }
+}
+.preview .video-preview {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+}
+.video-preview > .media-info {
+    margin: auto;
+}
+.preview .video-preview video {
+    flex: 1;
+    min-height: 0;
+    background: black;
+}
+.playback-options {
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.625rem;
+}
+.media-dock {
+    container: media-dock / inline-size;
+    flex: none;
+    gap: 0.75rem;
+    padding: 0.625rem var(--page-gutter);
+    border-top: 1px solid var(--edge);
+    background: var(--surface);
+}
+.media-transport {
+    flex: none;
+}
+.media-transport .icon-btn[aria-label$=' audio'] {
+    color: var(--link);
+    background-color: var(--focus);
+}
+.now-playing {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    flex: 0 1 18rem;
+}
+.now-playing bdi {
+    font-weight: var(--font-weight-label);
+}
+.media-adjustments {
+    min-width: 0;
+    flex: 1 0 50%;
+    gap: 0.75rem;
+}
+.media-volume {
+    flex: none;
+}
+.media-position,
+.media-retry {
+    flex: 1;
+    min-width: 0;
+}
+.media-position {
+    gap: 0.625rem;
+    font-variant-numeric: tabular-nums;
+}
+.media-position small {
+    min-width: 3.25ch;
+}
+.media-seek {
+    display: flex;
+    align-items: center;
+    position: relative;
+    min-width: 0;
+    flex: 1;
+    height: 2.75rem;
+}
+.media-dock input[type='range'] {
+    min-width: 0;
+    accent-color: var(--link);
+    cursor: pointer;
+    margin: 0;
+    padding: 0;
+}
+.media-seek input {
+    width: 100%;
+    height: 100%;
+}
+.media-volume input {
+    width: clamp(4.5rem, 20cqi, 7rem);
+    height: max(2.75rem, var(--compact-height));
+}
+.media-seek svg {
+    position: absolute;
+    width: 100%;
+    height: 2rem;
+    pointer-events: none;
+    fill: color-mix(in srgb, var(--muted), var(--surface) 55%);
+}
+.media-seek svg + svg {
+    clip-path: inset(0 calc(100% - var(--played)) 0 0);
+    fill: var(--link);
+}
+.media-seek.with-wave input {
+    opacity: 0;
+}
+.media-seek input:disabled {
+    cursor: default;
+}
+:where(:root:not([data-pointer])) .media-seek:has(:focus-visible) {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+    border-radius: 0.25rem;
+}
+.media-dock > .icon-btn {
+    margin-left: auto;
+}
+@media (max-width: 950px), (pointer: coarse) {
+    .media-seek {
+        min-height: 44px;
+    }
+    .media-dock {
+        flex-wrap: wrap;
+        gap: 0.125rem 0.625rem;
+        padding: 0.375rem 1rem;
+    }
+    .media-adjustments {
+        order: 1;
+        flex-basis: 100%;
+    }
+    .now-playing {
+        flex: 1;
+    }
+    .media-transport .icon-btn {
+        min-width: 2.75rem;
+        min-height: 2.75rem;
+    }
+}
+@container media-dock (max-width: 26rem) {
+    .media-adjustments,
+    .media-position {
+        gap: 0.375rem;
+    }
+    .media-volume input {
+        width: clamp(3.5rem, 22cqi, 5rem);
+    }
+}
+@container media-dock (max-width: 17rem) {
+    .media-position small:last-child {
+        display: none;
+    }
+}
+@media (max-height: 450px) and (min-width: 560px) {
+    .media-dock {
+        flex-wrap: nowrap;
+    }
+    .media-dock .media-position small {
+        display: none;
+    }
+    .media-dock .media-adjustments {
+        order: 0;
+        flex: 1 0 40%;
+    }
+}

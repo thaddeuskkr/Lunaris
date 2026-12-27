@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft, ChevronRight, Download, File, Folder, Trash2, Upload } from 'lucide-react';
 import {
     api,
@@ -15,15 +15,17 @@ import {
 } from './api';
 import { Brand } from './Branding';
 import { useConfirmation } from './Confirmation';
-import { ActionLink, Button, Icon, LoadError } from './controls';
-import { FileLabel, Preview } from './FileViews';
+import { ActionLink, Button, Icon, LoadError, MoreFiles } from './controls';
+import { fileDate, FileLabel, nameHints, Preview } from './FileViews';
 import { FileIcon } from './ui';
+import { submitGuest } from './guestUpload';
 
 export const guest = { read: 1, get: 2, write: 4, delete: 8 };
 export type GuestInfo = {
     locked?: false;
     permissions: number;
     folder: boolean;
+    selection?: boolean;
     name: string;
     size?: number;
     expires: number;
@@ -40,7 +42,9 @@ function href(path: string) {
 type Submission = {
     name: string;
     path: string;
-    status: 'Waiting' | 'Uploading' | 'File uploaded' | 'Failed';
+    status: 'Waiting' | 'Uploading' | 'File uploaded' | 'Failed' | 'Cancelled';
+    progress?: string;
+    controller?: AbortController;
     error?: string;
     retry?: File;
 };
@@ -65,22 +69,41 @@ function useSubmissions(apiPath: string) {
         let completed = false;
         for (const [index, file] of files.entries()) {
             const row = batch[index];
-            const current: Submission = { ...row, status: 'Uploading' };
+            const controller = new AbortController();
+            const current: Submission = { ...row, status: 'Uploading', controller };
             set((old) => old.map((entry) => (entry === row ? current : entry)));
             try {
-                await api(apiPath + '/file' + params({ path, name: file.name }), file, 'PUT');
+                await submitGuest(apiPath, path, file, controller.signal, (progress) => {
+                    set((old) =>
+                        old.map((entry) =>
+                            entry.controller === controller ? { ...entry, progress } : entry,
+                        ),
+                    );
+                });
                 set((old) =>
-                    old.map((entry) => (entry === current ? { ...row, status: 'File uploaded' } : entry)),
+                    old.map((entry) =>
+                        entry.controller === controller ? { ...row, status: 'File uploaded' } : entry,
+                    ),
                 );
                 completed = true;
             } catch (e) {
-                const error =
-                    e instanceof ApiError
-                        ? message(e)
+                const error = controller.signal.aborted
+                    ? 'Check the destination before retrying.'
+                    : e instanceof ApiError
+                      ? message(e)
+                      : file.size > 2 * 1024 * 1024
+                        ? 'Connection interrupted. Retry to resume with the same file.'
                         : 'No confirmation received. Retrying may create a second copy.';
                 set((old) =>
                     old.map((entry) =>
-                        entry === current ? { ...row, status: 'Failed', error, retry: file } : entry,
+                        entry.controller === controller
+                            ? {
+                                  ...row,
+                                  status: controller.signal.aborted ? 'Cancelled' : 'Failed',
+                                  error,
+                                  retry: file,
+                              }
+                            : entry,
                     ),
                 );
             }
@@ -120,8 +143,19 @@ function UploadResults({ submissions, root }: { submissions: Submissions; root: 
                         </div>
                         <div>
                             {row.status}
+                            {row.progress && <small>{row.progress}</small>}
                             {row.error && <small>{row.error}</small>}
                         </div>
+                        {row.controller && row.progress && (
+                            <Button
+                                tone="quiet"
+                                compact
+                                onClick={() => row.controller?.abort()}
+                                aria-label={'Cancel upload of ' + row.name}
+                            >
+                                Cancel
+                            </Button>
+                        )}
                         {row.retry && (
                             <Button
                                 compact
@@ -184,6 +218,7 @@ function GuestView({
             : undefined
         : { ID: '', Name: info.name, Path: '', Dir: false, Size: info.size || 0, Modified: 0 };
     const listing = result && 'items' in result ? result : undefined;
+    const hints = useMemo(() => nameHints(listing?.items.map((f) => f.Name) ?? []), [listing]);
     function downloadProps(target: string) {
         const url = apiPath + '/download' + (target ? params({ path: target }) : '');
         return {
@@ -212,6 +247,7 @@ function GuestView({
     );
 
     async function load(cursor = '') {
+        if (cursor && request.current) return;
         request.current?.abort();
         const current = new AbortController();
         request.current = current;
@@ -225,6 +261,7 @@ function GuestView({
                 current.signal,
             );
             if (current.signal.aborted) return;
+            if (cursor && 'items' in page && page.cursor === cursor) throw Error('Folder changed');
             if (cursor && listing && 'items' in page)
                 set({ ...page, items: [...listing.items, ...page.items] });
             else set(page);
@@ -238,7 +275,10 @@ function GuestView({
                 if (!cursor) set(undefined);
             }
         } finally {
-            if (!current.signal.aborted) busy(false);
+            if (!current.signal.aborted) {
+                request.current = null;
+                busy(false);
+            }
         }
     }
     useEffect(() => {
@@ -257,8 +297,7 @@ function GuestView({
             action: 'Delete file',
             children: (
                 <>
-                    Permanently delete <b>{target || info.name}</b> from the owner’s storage? This cannot be
-                    undone.
+                    Delete <b>{target || info.name}</b> from the owner’s storage? You cannot undo this.
                 </>
             ),
             confirm: async () => {
@@ -355,11 +394,13 @@ function GuestView({
                     <p className="muted">
                         {!info.folder
                             ? bytes(info.size || 0)
-                            : info.permissions === guest.write
-                              ? 'Upload only. You can’t see files through this link. Other people with access to the folder may see your uploads.'
-                              : onlyDelete
-                                ? 'This link only lets you delete a file by its exact path. You can’t browse this folder.'
-                                : 'This link doesn’t allow browsing. Use a path relative to this folder for a specific file.'}
+                            : info.selection
+                              ? 'Download the selected files together as a ZIP.'
+                              : info.permissions === guest.write
+                                ? 'Upload only. You can’t see files through this link. Other people with access to the folder may see your uploads.'
+                                : onlyDelete
+                                  ? 'This link only lets you delete a file by its exact path. You can’t browse this folder.'
+                                  : 'This link doesn’t allow browsing. Use a path relative to this folder for a specific file.'}
                     </p>
                 )}
                 {ready && (
@@ -376,14 +417,14 @@ function GuestView({
                         </div>
                         {write && !file && (
                             <small>
-                                Keep this page open. Each file uploads in one request. Interrupted files
-                                restart from the beginning.
+                                Keep this page open. For files over 2 MB, reselect the same file in this
+                                browser within 24 hours to resume.
                             </small>
                         )}
                         {get && !file && <small>Interrupted ZIP downloads restart from the beginning.</small>}
                     </>
                 )}
-                {!read && info.folder && (get || remove) && (
+                {!read && info.folder && !info.selection && (get || remove) && (
                     <details className="guest-path" open={onlyDelete}>
                         <summary>{pathAction}</summary>
                         <label className="block my-3">
@@ -448,11 +489,9 @@ function GuestView({
                                     title={item.Name}
                                 >
                                     <FileIcon item={item} />
-                                    <FileLabel item={item} />
+                                    <FileLabel item={item} hint={hints.get(item.Name)} />
                                 </a>
-                                <small className="guest-modified">
-                                    {new Date(item.Modified).toLocaleDateString()}
-                                </small>
+                                <small className="guest-modified">{fileDate(item)}</small>
                                 <small className="guest-size">{item.Dir ? 'Folder' : bytes(item.Size)}</small>
                                 {get && (
                                     <ActionLink
@@ -467,7 +506,7 @@ function GuestView({
                                 )}
                                 {remove &&
                                     (item.Dir ? (
-                                        <span className="icon-btn" />
+                                        <span className="btn icon-btn" aria-hidden="true" />
                                     ) : (
                                         <Icon
                                             icon={Trash2}
@@ -479,14 +518,12 @@ function GuestView({
                         ))}
                         {!listing.total && <p className="muted mt-5">This folder is empty</p>}
                         {listing.cursor && !error && (
-                            <Button
+                            <MoreFiles
                                 className="my-4"
-                                tone="secondary"
-                                disabled={loading}
-                                onClick={() => load(listing.cursor)}
-                            >
-                                {loading ? 'Loading…' : 'Show more'}
-                            </Button>
+                                cursor={listing.cursor}
+                                loading={loading}
+                                load={load}
+                            />
                         )}
                     </div>
                 )}

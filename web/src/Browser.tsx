@@ -1,15 +1,42 @@
+import { UndoList, useUndoList } from './UndoList';
+import { Compare } from './Compare';
+import { Images } from 'lucide-react';
+import { pairType, markingKey, type EditMarkings } from './Photos';
+import { useFileReview, type Plan } from './FileReview';
+import {
+    SecondPane,
+    commonRights,
+    itemIDs,
+    mergePages,
+    readPages,
+    toggleLoaded,
+    reconcileSelection,
+    type PaneActions,
+    type PaneDetails,
+    type PaneLocation,
+    type PaneSnapshot,
+} from './SecondPane';
+import { Columns2, Rows2 } from 'lucide-react';
+import { FolderOptions, PathEditor, SelectResults } from './FolderTools';
+import { SlidersHorizontal } from 'lucide-react';
+import { FileSelect } from './FileSelect';
+import { browseLabels, sortFields, useBrowsing } from './Browsing';
+import { markings, withMarkings, type FileMarks } from './api';
+import { Library as LibraryIcon, FolderSearch } from 'lucide-react';
+import { CollectionEditor, LibraryLinks, useLibrary } from './Collections';
+import { Favourites, createRecentVisits } from './Favourites';
+import { DriveHistory } from './DriveHistory';
+import { Star, StarOff, History } from 'lucide-react';
 import { useSidebarTooltip } from './SidebarTooltip';
 import { StorageUsage, useStorageUsage } from './Storage';
 import { Reveal, usePresence } from './Reveal';
 import { ResizablePanel } from './ResizablePanel';
 import { Brand } from './Branding';
-import { Button, Icon, ActionLink, NoticeIcon, type NoticeStatus } from './controls';
+import { Button, Icon, ActionLink, MoreFiles, NoticeIcon, type NoticeStatus } from './controls';
 import {
     useState,
     useEffect,
     useMemo,
-    addTransitionType,
-    startTransition,
     useLayoutEffect,
     useRef,
     useCallback,
@@ -18,16 +45,23 @@ import {
 } from 'react';
 import {
     CircleAlert,
+    Eye,
+    EyeOff,
     LogOut,
     Link2,
     Globe,
-    Share2,
+    QrCode,
+    Rss,
     FileArchive,
     FileDown,
+    ListMusic,
+    Play,
     ArrowUpDown,
+    RotateCcw,
     Keyboard,
     ArrowUp,
     ArrowDown,
+    ChevronDown,
     ChevronRight,
     ArrowLeft,
     Search,
@@ -56,8 +90,13 @@ import {
 import {
     api,
     ApiError,
+    request,
+    base,
     bytes,
+    isRaw,
+    parentPath,
     join,
+    kind,
     message,
     params,
     type Item,
@@ -65,11 +104,16 @@ import {
     type Profile,
     type Volume,
 } from './api';
-import { engine, dropEntries, downloadSource, canPause } from './engine';
+import { engine, dropEntries, downloadSource, canPause, type Upload, type ArchiveFormat } from './engine';
+import { notifyTransfers } from './TransferAlerts';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
 import { FileToolbar } from './FileToolbar';
+import { pasteProblem, useFileClipboard } from './FileClipboard';
+import { BatchRename } from './BatchRename';
+import { ActiveFilters, Finder, IndexHint, contentFilter, filterParams, type Filters } from './Search';
 import {
     useWorkspace,
+    isServerSection,
     SettingsLinks,
     personal,
     leaveAfterLogout,
@@ -79,24 +123,66 @@ import {
 } from './navigation';
 import { AccountMenu, PersonalSettings, UploadPolicy } from './Account';
 import { Admin } from './Panels';
-import { Transfers, TransferIndicator, useUploadHistory } from './Transfers';
+import { useBand, focusRow, useFolderWatch } from './Listing';
+import { useJobs, queueJob } from './Jobs';
+import {
+    Transfers,
+    TransferIndicator,
+    activeUploadIDs,
+    useUploadHistory,
+    type UploadCheck,
+} from './Transfers';
 import { ShareDialog, CopyDialog, useLinkStatus, LinkStatus } from './Links';
 import { Confirmation } from './Confirmation';
-import { navigateFiles, FileCells, Inspector, Viewer, NameEditor, type Edit } from './FileViews';
+import {
+    navigateFiles,
+    FileCells,
+    FileRows,
+    measureSelection,
+    useStackedGridRow,
+    FileLabel,
+    nameHints,
+    Inspector,
+    Viewer,
+    NameEditor,
+    type Edit,
+} from './FileViews';
+import { createPlaylist, type Queue } from './Media';
+import { MediaDock, restoreQueue } from './MediaDock';
+import { FolderDescription } from './TextPreview';
 import { apple, shortcuts } from './Shortcuts';
 import { createPortal } from 'react-dom';
 
 // Match the drawer layout in style.css, including phones rotated to landscape.
 const drawerQuery = '(max-width: 800px), (pointer: coarse) and (max-height: 480px)';
+// Keep both folders in view on wider phones rotated to landscape.
+const stackedQuery = '(max-width: 739px), (max-width: 800px) and (min-height: 481px)';
+function useMediaQuery(query: string) {
+    const [matches, update] = useState(() => matchMedia(query).matches);
+    useLayoutEffect(() => {
+        const media = matchMedia(query);
+        const resize = () => update(media.matches);
+        resize();
+        media.addEventListener('change', resize);
+        return () => media.removeEventListener('change', resize);
+    }, [query]);
+    return matches;
+}
+
+const openOverlay =
+    '#account-menu:popover-open, #search-options:popover-open, .file-popover:popover-open, #recent-actions:popover-open, dialog[open]';
 
 type Toast = {
+    check?: string;
     status: NoticeStatus;
     title: ReactNode;
-    detail?: string;
-    action?: { transfer: number } | { target: string; volume: string };
+    detail?: ReactNode;
+    undo?: string | { endpoint: string; id: string; collection: string } | null;
+    action?: { transfer: number | string } | { target: string; volume: string };
 };
 
 type TreeProps = {
+    showHidden: boolean;
     path: string;
     volume: string;
     open: (p: string) => void;
@@ -111,7 +197,7 @@ function Tree(props: TreeProps) {
     const { path, volume, current, open, version, drop } = props;
     const [items, set] = useState<Pick<Item, 'Path' | 'Name' | 'HasSubfolders'>[]>([]),
         [cursor, more] = useState(''),
-        [expanded, toggle] = useState<string[]>([]);
+        [expanded, toggle] = useState(() => new Set<string>());
     const [failed, setFailed] = useState<string>();
     const request = useRef<AbortController | null>(null);
     const selected = useRef<HTMLDivElement>(null);
@@ -121,7 +207,8 @@ function Tree(props: TreeProps) {
         const controller = new AbortController();
         request.current = controller;
         api<Page>(
-            '/files' + params({ volume, path, dirs: '1', cursor: after }),
+            '/files' +
+                params({ volume, path, dirs: '1', hidden: props.showHidden ? '1' : '0', cursor: after }),
             undefined,
             'GET',
             controller.signal,
@@ -138,14 +225,14 @@ function Tree(props: TreeProps) {
     useEffect(() => {
         load();
         return () => request.current?.abort();
-    }, [path, volume, version]);
+    }, [path, volume, version, props.showHidden]);
 
     // Follow just this level of the path. A manual collapse lasts until navigation.
     const prefix = path ? path + '/' : '';
     const name = current.startsWith(prefix) ? current.slice(prefix.length).split('/')[0] : '';
     const child = prefix + name;
     useEffect(() => {
-        if (name) toggle((old) => (old.includes(child) ? old : [...old, child]));
+        if (name) toggle((old) => (old.has(child) ? old : new Set(old).add(child)));
     }, [current, child, name]);
     // A search result can be beyond the loaded page. Show the known branch without scanning all siblings.
     const branches =
@@ -162,7 +249,7 @@ function Tree(props: TreeProps) {
         <div className="tree">
             {!path && branches.length > 0 && <p className="nav-label">Folders</p>}
             {branches.map((f) => {
-                const on = !!f.HasSubfolders && expanded.includes(f.Path);
+                const on = !!f.HasSubfolders && expanded.has(f.Path);
                 return (
                     <div key={f.Path}>
                         <div
@@ -175,11 +262,12 @@ function Tree(props: TreeProps) {
                                 <button
                                     aria-label={(on ? 'Collapse ' : 'Expand ') + f.Name}
                                     aria-expanded={on}
-                                    onClick={() =>
-                                        toggle(
-                                            on ? expanded.filter((x) => x !== f.Path) : [...expanded, f.Path],
-                                        )
-                                    }
+                                    onClick={() => {
+                                        const next = new Set(expanded);
+                                        if (on) next.delete(f.Path);
+                                        else next.add(f.Path);
+                                        toggle(next);
+                                    }}
                                 >
                                     <ChevronRight />
                                 </button>
@@ -211,16 +299,62 @@ function Tree(props: TreeProps) {
         </div>
     );
 }
-function DeleteTargets({ items, volume }: { items: Item[]; volume: string }) {
+function DeleteDialog({
+    volume,
+    selected,
+    cancel,
+    confirm,
+}: {
+    volume: Volume;
+    selected: Item[];
+    cancel: () => void;
+    confirm: (background: boolean) => Promise<void>;
+}) {
+    const [background, runLater] = useState(false);
+    const first = selected[0];
+    return (
+        <Confirmation
+            icon={Trash2}
+            title={
+                selected.length === 1
+                    ? first.Dir
+                        ? 'Delete folder?'
+                        : 'Delete file?'
+                    : 'Delete ' + selected.length + ' items?'
+            }
+            action="Delete"
+            onCancel={cancel}
+            confirm={() => confirm(background)}
+        >
+            {selected.length === 1 ? (
+                <>
+                    {volume.Retention ? 'Move to Trash' : 'Permanently delete'}{' '}
+                    <b>{join(volume.Name, first.Path)}</b>
+                    {first.Dir && ' and all its contents'}?
+                </>
+            ) : (
+                <DeleteTargets items={selected} volume={volume.Name} retained={!!volume.Retention} />
+            )}{' '}
+            {volume.Retention
+                ? 'This drive retains deleted items for ' + volume.Retention + ' days.'
+                : 'This cannot be undone.'}
+            <label className="flex gap-2 items-center mt-3">
+                <input type="checkbox" checked={background} onChange={(e) => runLater(e.target.checked)} />
+                Run in background
+            </label>
+        </Confirmation>
+    );
+}
+function DeleteTargets({ items, volume, retained }: { items: Item[]; volume: string; retained: boolean }) {
     const groups = new Map<string, Item[]>();
     for (const item of items) {
-        const parent = item.Path.split('/').slice(0, -1).join('/');
+        const parent = parentPath(item.Path);
         if (!groups.has(parent)) groups.set(parent, []);
         groups.get(parent)!.push(item);
     }
     return (
         <>
-            Permanently delete these items?
+            {retained ? 'Move these items to Trash?' : 'Permanently delete these items?'}
             <div className="targets" tabIndex={0} role="region" aria-label="Items to delete">
                 {Array.from(groups, ([parent, rows]) => (
                     <div key={parent}>
@@ -282,11 +416,15 @@ export default function Browser({
     const signOut = () => reviewSignOut(true);
     const [collapsed, collapse] = useState(() => localStorage.sidebar === 'collapsed');
     const volumes = profile.volumes || [];
-    const sharedDrives = volumes.filter((v) => !v.Personal);
+    const sharedDrives = useMemo(() => volumes.filter((v) => !v.Personal), [profile.volumes]);
     const codes = useMemo(() => driveCodes(sharedDrives), [profile.volumes]);
     const home = volumes.find((v) => v.Personal);
     const [vid, choose] = useState(
-        () => initialVolume || localStorage.getItem('volume:' + profile.user.ID) || '',
+        () =>
+            initialVolume ||
+            (location.pathname === '/history' && new URLSearchParams(location.search).get('volume')) ||
+            localStorage.getItem('volume:' + profile.user.ID) ||
+            '',
     );
     // Respect a saved choice. Avoid opening an upload-only drive by default.
     const volume =
@@ -295,23 +433,53 @@ export default function Browser({
             home ||
             sharedDrives[0],
         id = volume?.ID || '',
-        rights = volume?.Rights || 0;
-    const list = !!(rights & 1),
-        read = !!(rights & 2),
-        write = !!(rights & 4),
-        del = !!(rights & 8);
+        driveRights = volume?.Rights || 0;
+    const [folderAccess, setFolderAccess] = useState<{ id: string; path: string; rights: number }>();
+    const [includeHidden, showDots] = useState(
+        () => localStorage.getItem('hidden:' + profile.user.ID) !== '0',
+    );
+    const showHidden = includeHidden && !volume?.HiddenLocked;
+    const noteSetting = 'readme:' + profile.user.ID;
+    const [showNotes, setNotes] = useState(() => localStorage.getItem(noteSetting) !== '0');
     const [folderLink, setFolderLink] = useState<{ volume: string; path: string; id: string }>();
+    const [playback, setPlayback] = useState<Queue | undefined>(() => restoreQueue(profile.user.ID));
+    function play(tracks: Item[], index = 0, converted = false, volume = fromFavourite || id) {
+        setPlayback((prior) => ({
+            tracks,
+            index,
+            converted,
+            volume,
+            request: (prior?.request ?? 0) + 1,
+        }));
+    }
+    useEffect(() => {
+        if (playback && !volumes.some((v) => v.ID === playback.volume && (v.Rights & 3) === 3))
+            setPlayback(undefined);
+    }, [volumes, playback]);
     const [path, setPath] = useState(() =>
-            initialItem
-                ? initialItem.Dir
-                    ? initialItem.Path
-                    : initialItem.Path.split('/').slice(0, -1).join('/')
-                : '',
+            initialItem ? (initialItem.Dir ? initialItem.Path : parentPath(initialItem.Path)) : '',
         ),
         [input, search] = useState(''),
         [q, query] = useState(''),
-        [sort, order] = useState('name'),
-        [desc, reverse] = useState(false);
+        [filters, filter] = useState<Filters>();
+    const searching = !!(q || filters);
+    const rights =
+        driveRights &
+        (folderAccess?.id === id && folderAccess.path === path ? folderAccess.rights : driveRights);
+    const list = !!(driveRights & 1),
+        read = !!(rights & 2),
+        write = !!(rights & 4);
+    const browsing = useBrowsing(profile.user.ID, id, volume?.Browsing ?? profile.browsing, read, path);
+    const { sort, desc } = browsing;
+    // Show in folder must be able to reveal a file hidden by this view.
+    const [revealing, setRevealing] = useState<'raw' | 'file'>();
+    const folderFilters = searching || revealing ? '' : browsing.summary;
+    const hideRaw = browsing.hideRaw && revealing !== 'raw';
+    function toggleDots() {
+        if (showHidden && path.split('/').some((n) => n.startsWith('.'))) open('');
+        localStorage.setItem('hidden:' + profile.user.ID, showHidden ? '0' : '1');
+        showDots(!showHidden);
+    }
     const workspace = useWorkspace(
         profile.user.Admin,
         profile.appearance,
@@ -320,68 +488,199 @@ export default function Browser({
         profile.appearance.ShowUploadProgress ? engine.uploadStatus() : '',
         initialItem?.Dir ? undefined : initialItem,
     );
-    const { section, link, fileView, showFile, go } = workspace;
+    const [version, tick] = useState(0);
+    const library = useLibrary(volumes, version);
+    const { section, link, fileView, showFile, go, libraryID } = workspace;
+    const libraryName =
+        libraryID === 'favourites'
+            ? 'Favourites'
+            : libraryID === 'recent'
+              ? 'Recent'
+              : (library.rows.find((c) => c.id === libraryID)?.name ?? 'Collection');
+    const savedView = useBrowsing(profile.user.ID, 'library:' + libraryID, profile.browsing, true);
+
+    const fromFavourite = fileView && 'preview' in fileView ? fileView.fromFavourite : undefined;
+    const viewerDrive = fromFavourite ? volumes.find((v) => v.ID === fromFavourite) : volume;
     const queue = section === 'queue';
-    const settings = section && !queue ? section : undefined;
+    const favourites = section === 'favourites';
+    const fromSecond = fileView?.second;
+    const keepFavourites = favourites || (!!fromFavourite && !fromSecond);
+    const past = section === 'history';
+    const saved = favourites || past;
+    const collection = queue || saved;
+    const historyDrives = useMemo(
+        () => volumes.filter((v) => v.HasHistory && (v.Rights & 3) === 3),
+        [profile.volumes],
+    );
+    const historyID =
+        (past && workspace.retained.volume) ||
+        historyDrives.find((v) => v.ID === id)?.ID ||
+        historyDrives[0]?.ID;
+    const historyDrive = historyDrives.find((v) => v.ID === historyID);
+    const settings = section && !collection ? section : undefined;
+    const [savedSearch, filterSaved] = useState('');
     const [transferSearch, filterTransfers] = useState('');
-    const [transferFocus, focusTransfer] = useState<number>();
-    const searchText = queue ? transferSearch : input;
-    const searchLabel = queue ? 'Search transfers' : 'Search files';
+    const [transferFocus, focusTransfer] = useState<number | string>();
+    const searchText = saved ? savedSearch : queue ? transferSearch : input;
+    const searchLabel = past
+        ? 'Search trash and versions'
+        : favourites
+          ? libraryID === 'favourites'
+              ? 'Search favourites'
+              : 'Search ' + libraryName
+          : queue
+            ? 'Search transfers'
+            : 'Search files';
     const scope = path.split('/').pop() || volume?.Name;
     const destination = join(volume?.Name || '', path);
     const [revealTarget, reveal] = useState<string>();
     useEffect(() => {
         if (!queue) filterTransfers('');
-    }, [queue]);
+        filterSaved('');
+    }, [queue, keepFavourites, past, libraryID]);
     useEffect(() => {
         // A retry can fail again with the same task key.
         if (transferFocus !== undefined) focusTransfer(undefined);
     }, [transferFocus]);
     const [items, set] = useState<Item[]>([]),
         [cursor, more] = useState(''),
+        [revision, setRevision] = useState(''),
         [total, count] = useState(0),
         [folderWithChildren, setFolderWithChildren] = useState<string>(),
         [loading, busy] = useState(true),
         [selected, setSelected] = useState<Item[]>([]);
+    const selectionRights = useMemo(
+        () => commonRights(selected, rights, driveRights),
+        [selected, rights, driveRights],
+    );
+    const del = !!(selectionRights & 8),
+        move = !!(selectionRights & 32) && !!(selectionRights & 4),
+        canRead = read && !!(selectionRights & 2);
     const [editing, edit] = useState<Edit>(),
         [deleting, confirmDelete] = useState(false);
-    function select(next: Item[]) {
+    const [selectionCriterion, setSelectionCriterion] = useState('');
+    function select(next: Item[], criterion = '') {
+        setSelectionCriterion(criterion);
         confirmDelete(false);
         edit(undefined);
         setSelected(next);
     }
+    function targetForMenu(item: Item) {
+        if (selectedSet.has(item.ID)) return;
+        select([item]);
+        if (selected.length) return () => select(selected, selectionCriterion);
+    }
     useEffect(() => {
-        if (!write || (!del && editing?.op === 'rename')) edit(undefined);
+        if (!write || (!move && editing?.op === 'rename')) edit(undefined);
         if (!del) confirmDelete(false);
-    }, [write, del]);
-    const [mobile, setMobile] = useState(() => matchMedia(drawerQuery).matches);
+    }, [write, del, move]);
+    const [folderTools, showFolderTools] = useState(false);
+    const stacked = useMediaQuery(stackedQuery);
+    const mobile = useMediaQuery(drawerQuery);
     const compact = collapsed && !mobile;
     const { hint, tooltip } = useSidebarTooltip(compact);
+    const [second, setSecond] = useState<PaneLocation>();
+    const incoming = useRef<PaneLocation | undefined>(undefined);
+    const otherDrive = volumes.find((v) => v.ID === second?.id && v.Rights & 1);
+    const split = !!(second && otherDrive && list);
+    const foldTools = useMediaQuery(
+        split && !stacked ? '(max-height: 360px)' : '(min-width: 520px) and (max-height: 288px)',
+    );
+    const secondMenu = useFileMenu();
+    const [secondActive, activateSecond] = useState(false);
+    const [secondWritable, setSecondWritable] = useState(false);
+    const secondaryUpload = split && secondActive;
+    const uploadDrive = secondaryUpload ? otherDrive : volume;
+    const uploadPath = secondaryUpload ? second.path : path;
+    const canUpload = secondaryUpload ? secondWritable : write;
+    const uploadName = join(uploadDrive?.Name ?? '', uploadPath);
+    const uploadTarget = useRef<{ drive: Volume; path: string } | undefined>(undefined);
+    function focusPane(event: { target: EventTarget }) {
+        if (split && event.target instanceof Element && event.target.closest('.directory'))
+            activateSecond(!!event.target.closest('.second-pane'));
+    }
+    useLayoutEffect(() => {
+        showFolderTools(false);
+        if (!split) {
+            activateSecond(false);
+            secondMenu.close();
+        }
+    }, [split]);
     const [inspect, inspectFiles] = useState(() => localStorage.inspector === 'open');
-    const direct = initialVolume === id && fileView && 'preview' in fileView ? fileView.direct : undefined;
+    const direct =
+        (fromFavourite || initialVolume === id) && fileView && 'preview' in fileView
+            ? fileView.direct
+            : undefined;
     // A linked file may be past page one. Never scan the entire folder to open it.
-    const filesInView = useMemo(() => items.filter((x) => !x.Dir), [items]);
+    const hints = useMemo(() => nameHints(items.map((f) => f.Name)), [items]);
+    const filesInView = useMemo(
+        () => items.filter((x) => !x.Dir && (x.Rights ?? rights) & 2),
+        [items, rights],
+    );
+    const duplicateGroups = useMemo(() => {
+        const groups = new Map<string, number>();
+        if (filters?.duplicates)
+            for (const item of items) {
+                if (item.Duplicate && !groups.has(item.Duplicate))
+                    groups.set(item.Duplicate, groups.size + 1);
+            }
+        return groups;
+    }, [items, filters]);
     const linked =
         direct ??
         (fileView && 'preview' in fileView
-            ? selected.find((f) => f.ID === fileView.preview && !f.Dir)
+            ? (fileView.description ?? selected.find((f) => f.ID === fileView.preview && !f.Dir))
             : undefined);
-    const standalone = linked && !filesInView.some((f) => f.ID === linked.ID);
+    const standalone = linked && (!!fromFavourite || !filesInView.some((f) => f.ID === linked.ID));
     const previewFiles = standalone ? [linked] : filesInView;
-    const closeView = () => (direct ? go() : history.back());
+    const closeView = () => {
+        if ((direct || !window.navigation) && !confirmDiscard()) return;
+        if (direct && !fromFavourite) go();
+        else history.back();
+    };
     const previewIndex =
-        fileView && 'preview' in fileView && read && list
+        fileView &&
+        'preview' in fileView &&
+        (fromFavourite ? viewerDrive && (viewerDrive.Rights & 3) === 3 : read && list)
             ? previewFiles.findIndex((x) => x.ID === fileView.preview)
             : -1;
-    const preview = previewFiles[previewIndex];
+    const [linkedEdit, setLinkedEdit] = useState<{ id: string; marks: FileMarks }>();
+    const currentFile = previewFiles[previewIndex];
+    const recentID =
+        currentFile?.ID ||
+        (!section && !fileView && !searching && folderLink?.volume === id && folderLink.path === path
+            ? folderLink.id
+            : '');
+    const [visits] = useState(createRecentVisits);
+    useEffect(() => {
+        if (recentID) visits.record(recentID);
+    }, [recentID, visits]);
+    useEffect(() => {
+        const flush = () => void visits.flush();
+        window.addEventListener('pagehide', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, [visits]);
+    const preview =
+        standalone && linkedEdit && currentFile?.ID === linkedEdit.id
+            ? withMarkings(currentFile, linkedEdit.marks)
+            : currentFile;
+    useEffect(() => {
+        setLinkedEdit(undefined);
+    }, [direct?.ID]);
+    useEffect(() => {
+        if (fromFavourite && !preview) history.back();
+    }, [fromFavourite, preview]);
     const detailView = !!fileView && 'details' in fileView && list;
-    const inspecting = list && !section && !preview && (detailView || (!mobile && inspect));
+    const inspecting = list && !section && !preview && (detailView || (!mobile && !split && inspect));
     function details(show = true) {
         if (detailView) {
             history.back();
             return;
         }
-        if (mobile) {
+        if (mobile || split) {
             if (show) {
                 returnFocus.current = scroll.current?.querySelector('.chosen .filename') ?? null;
                 showFile({ details: true });
@@ -392,20 +691,32 @@ export default function Browser({
         inspectFiles(show);
     }
     function step(direction: number) {
+        if (direction > 0 && retryNext) {
+            void load(cursor);
+            return;
+        }
         const next = previewFiles[previewIndex + direction];
-        if (!next) return;
-        const move = () => showFile({ preview: next.ID, direct: direct ? next : undefined });
-        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return move();
-        startTransition(() => {
-            addTransitionType(direction > 0 ? 'next' : 'previous');
-            move();
+        if (!next || !confirmDiscard()) return;
+        // Commit navigation immediately, even while the previous image is decoding.
+        showFile({
+            preview: next.ID,
+            direct: direct ? next : undefined,
+            fromFavourite,
+            second: !!fromSecond,
         });
     }
-    const [grid, view] = useState(() => localStorage.view === 'grid'),
-        [version, tick] = useState(0);
+    const { grid, columns, density } = browsing;
+    const view = (grid: boolean) => browsing.save({ grid });
+    const [viewOptions, showOptions] = useState(false);
+
     const { menu, trigger, context, close: closeMenu } = useFileMenu();
-    const [clip, copy] = useState<{ op: string; paths: string[]; volume: string; source: string }>(),
-        [toast, say] = useState<Toast>(),
+    const { clip, copy, finish: finishPaste } = useFileClipboard(profile.user.ID, () => tick((n) => n + 1));
+    const [renaming, renameBatch] = useState<{ volume: string; paths: string[]; secondary?: boolean }>();
+    const [removing, remove] = useState<{ volume: Volume; path: string; items: Item[] }>();
+    const [otherDetails, inspectOther] = useState<PaneDetails>();
+    const internalDrag = useRef<{ volume: string; paths: string[] } | null>(null);
+    const [pasting, pasteBusy] = useState(false);
+    const [toast, say] = useState<Toast>(),
         [side, toggle] = useState(false),
         [drag, hover] = useState<string>();
     const notice = usePresence(toast);
@@ -416,9 +727,22 @@ export default function Browser({
     const uploads = useUploadHistory(version, queue);
     const usage = useStorageUsage(version, profile.storageLimit, !settings);
     const storageFull = !!usage && usage.limit > 0 && usage.used >= usage.limit;
-    const scopeKey = JSON.stringify([id, path, q, sort, desc, list]);
+    const scopeKey = JSON.stringify([
+        id,
+        path,
+        q,
+        filters,
+        folderFilters,
+        sort,
+        desc,
+        list,
+        showHidden,
+        hideRaw,
+    ]);
     const [loadedScope, setLoadedScope] = useState('');
-    const latest = useRef(0),
+    const clipboardBar = useRef<HTMLDivElement>(null);
+    const pasteButton = useRef<HTMLButtonElement>(null);
+    const listingRequest = useRef<AbortController | null>(null),
         loadedPages = useRef(1);
     const files = useRef<HTMLInputElement>(null),
         folder = useRef<HTMLInputElement>(null),
@@ -426,11 +750,29 @@ export default function Browser({
         last = useRef(0),
         scroll = useRef<HTMLDivElement>(null);
     const scrollPosition = useRef(0);
+    // Re-list on return. Cache positions only, never file data or permissions.
+    type Position = { top: number; pages: number; focused?: string; activate?: boolean };
+    const positions = useRef(new Map<string, Position>());
+    const returning = useRef<Position | undefined>(undefined);
+    const position = useMemo<Position>(() => ({ top: 0, pages: 1 }), [scopeKey]);
+    useLayoutEffect(() => {
+        const cache = positions.current;
+        const saved = cache.get(scopeKey);
+        returning.current = saved;
+        if (saved) Object.assign(position, saved);
+        cache.delete(scopeKey);
+        cache.set(scopeKey, position);
+        if (cache.size > 80) cache.delete(cache.keys().next().value!);
+    }, [position, scopeKey]);
     const returnFocus = useRef<HTMLElement | null>(null);
     const [loadError, setLoadError] = useState<{ message: string; after: string }>();
     const drawerButton = useRef<HTMLButtonElement>(null);
     const closeButton = useRef<HTMLButtonElement>(null);
     const workspacePane = useRef<HTMLElement>(null);
+    useLayoutEffect(() => {
+        if (!settings || (mobile && !side)) return;
+        document.querySelector('#sidebar .admin-links [aria-current]')?.scrollIntoView({ block: 'nearest' });
+    }, [settings, mobile, side]);
     const drawerOpen = useRef(false);
     useLayoutEffect(() => {
         if (side) closeButton.current?.focus();
@@ -438,19 +780,57 @@ export default function Browser({
         drawerOpen.current = side;
     }, [side, mobile]);
     const hidden = !!(section || preview || detailView);
+    useStackedGridRow(scroll, split && stacked && grid && !hidden, items);
     useLayoutEffect(() => {
         if (!hidden && scroll.current) scroll.current.scrollTop = scrollPosition.current;
     }, [hidden]);
+    useLayoutEffect(() => {
+        const saved = returning.current;
+        const root = scroll.current;
+        if (
+            !root ||
+            !saved ||
+            loading ||
+            loadedScope !== scopeKey ||
+            hidden ||
+            (!items.length && !saved.activate)
+        )
+            return;
+        returning.current = undefined;
+        if (revealTarget) return;
+        root.scrollTop = saved.top;
+        scrollPosition.current = root.scrollTop;
+        if (saved.activate) root.focus({ preventScroll: true });
+        if (saved.focused && (document.activeElement === document.body || document.activeElement === root)) {
+            const index = items.findIndex((item) => item.ID === saved.focused);
+            if (index >= 0) focusRow(root, index, '.filename', true);
+        }
+    }, [loadedScope, scopeKey, loading, items, hidden, revealTarget]);
     // Move focus with the active pane. Keep the initiating file focused on return.
     const mounted = useRef(false);
-    const pane = preview ? '.viewer' : detailView ? '.inspector' : section ? '.admin-page' : '.listing';
+    const pane = preview
+        ? '.viewer'
+        : detailView
+          ? '.inspector'
+          : favourites
+            ? '.favourites .listing'
+            : section
+              ? '.admin-page'
+              : '.listing';
     useLayoutEffect(() => {
         if (!mounted.current) {
             mounted.current = true;
             return;
         }
         const target = returnFocus.current;
-        if (pane === '.listing' && target?.isConnected && scroll.current?.contains(target)) {
+        if (favourites && target?.isConnected && target.closest('.favourites')) {
+            target.focus({ preventScroll: true });
+            returnFocus.current = null;
+        } else if (
+            pane === '.listing' &&
+            target?.isConnected &&
+            (scroll.current?.contains(target) || target.closest('.second-pane'))
+        ) {
             target.focus({ preventScroll: true });
         } else if (pane !== '.listing' || document.activeElement === document.body) {
             workspacePane.current?.querySelector<HTMLElement>(pane)?.focus({ preventScroll: true });
@@ -458,6 +838,13 @@ export default function Browser({
         if (pane === '.listing') returnFocus.current = null;
     }, [pane, section, path, id]);
     const reviewing = !!editing || deleting;
+    useBand(scroll, {
+        items,
+        selected,
+        select,
+        scope: scopeKey,
+        disabled: hidden || reviewing || !list || !volume,
+    });
     const wasReviewing = useRef(false);
     useLayoutEffect(() => {
         const focus = document.activeElement;
@@ -479,28 +866,36 @@ export default function Browser({
             say({ status: 'error', title: message(e) });
     }, []);
     const refreshHistory = useCallback(() => tick((n) => n + 1), []);
+    const jobs = useJobs(false, refreshHistory, queue);
+    const [later, runLater] = useState(false);
     const refresh = useCallback(() => {
         refreshHistory();
         select([]);
     }, []);
-    const open = (p: string, next = id) => {
+    const open = (p: string, next = id, push = false) => {
+        if (fileView && !confirmDiscard()) return false;
         if (section || fileView) go();
-        else if (p !== path || next !== id || q)
+        else if (push || p !== path || next !== id || searching)
             history.pushState({ folder: { volume: next, path: p } }, '', '/');
+        activateSecond(false);
         if (next !== id) choose(next);
+        setRevealing(undefined);
         search('');
         query('');
+        filter(undefined);
         setPath(p);
         reveal(undefined);
         select([]);
         closeMenu();
         toggle(false);
+        return true;
     };
     useLayoutEffect(() => {
         if (section || !id) return;
-        const folder = { volume: id, path, q };
+        const folder = { volume: id, path, q, filters };
         if (fileView) {
-            if (direct) history.replaceState({ folder, fileView }, '');
+            // A direct item URL has no folder entry on its initial load.
+            if (direct && !history.state?.folder) history.replaceState({ folder, fileView }, '');
             return;
         }
         const href = !path
@@ -509,47 +904,54 @@ export default function Browser({
               ? '/item/' + folderLink.id
               : undefined;
         history.replaceState({ folder }, '', href);
-    }, [id, path, section, fileView, folderLink, q]);
+    }, [id, path, section, fileView, folderLink, q, filters]);
     useEffect(() => {
         function restore() {
             const folder = history.state?.folder;
             if (!folder || !volumes.some((v) => v.ID === folder.volume)) return;
-            if (folder.volume === id && folder.path === path && (folder.q || '') === q) return;
+            if (
+                folder.volume === id &&
+                folder.path === path &&
+                (folder.q || '') === q &&
+                JSON.stringify(folder.filters) === JSON.stringify(filters)
+            )
+                return;
             choose(folder.volume);
+            setRevealing(undefined);
             localStorage.setItem('volume:' + profile.user.ID, folder.volume);
             setPath(folder.path);
             search(folder.q || '');
             query(folder.q || '');
+            filter(folder.filters);
             reveal(undefined);
         }
         window.addEventListener('popstate', restore);
         return () => window.removeEventListener('popstate', restore);
-    }, [id, path, profile, q]);
+    }, [id, path, profile, q, filters]);
     useEffect(() => {
         if (vid !== id) {
             choose(id);
+            setRevealing(undefined);
             setPath('');
             search('');
             query('');
+            filter(undefined);
         }
     }, [id]);
+    // Only reset the workspace on entry and exit. Stepping between photos
+    // must not queue a second set of updates for each key press.
     useEffect(() => {
         say(undefined);
         toggle(false);
         closeMenu();
+        secondMenu.close();
         edit(undefined);
         confirmDelete(false);
         hover(undefined);
-    }, [section, fileView]);
+    }, [section, !!fileView]);
     useEffect(() => {
-        const mobile = matchMedia(drawerQuery);
-        const resize = () => {
-            if (!mobile.matches) toggle(false);
-            setMobile(mobile.matches);
-        };
-        mobile.addEventListener('change', resize);
-        return () => mobile.removeEventListener('change', resize);
-    }, []);
+        if (!mobile) toggle(false);
+    }, [mobile]);
     const itemCount =
         !items.length && (loading || loadError)
             ? ''
@@ -562,33 +964,76 @@ export default function Browser({
     useEffect(() => {
         const onPaste = (e: ClipboardEvent) => {
             if (
-                write &&
+                canUpload &&
                 !section &&
                 !preview &&
                 !detailView &&
                 !editing &&
                 !deleting &&
                 !menu &&
-                !document.querySelector('#account-menu:popover-open, dialog[open]') &&
-                !(e.target instanceof HTMLInputElement) &&
+                !secondMenu.menu &&
+                !document.querySelector(openOverlay) &&
+                !(
+                    e.target instanceof Element &&
+                    e.target.closest('input:not([type=checkbox]),textarea,select,[contenteditable]')
+                ) &&
+                !e.defaultPrevented &&
                 e.clipboardData?.files.length
-            )
-                enqueue(e.clipboardData.files);
+            ) {
+                e.preventDefault();
+                enqueue(e.clipboardData.files, uploadPath, uploadDrive);
+            }
         };
         window.addEventListener('paste', onPaste);
         return () => window.removeEventListener('paste', onPaste);
     });
-    const selectedSet = useMemo(() => new Set(selected.map((f) => f.ID)), [selected]);
-    const visible = useMemo(() => items.filter((x) => selectedSet.has(x.ID)).length, [items, selectedSet]);
+    const selectedSet = useMemo(() => itemIDs(selected), [selected]);
+    const visible = useMemo(
+        () =>
+            selectedSet.size ? items.reduce((count, item) => count + Number(selectedSet.has(item.ID)), 0) : 0,
+        [items, selectedSet],
+    );
     const offPage = selected.length - visible;
+    const pageSummary =
+        (offPage > 0 ? offPage + ' outside this page · ' : '') +
+        items.length +
+        ' of ' +
+        total +
+        ' loaded · ' +
+        Math.max(0, total - selected.length) +
+        ' unselected';
+    useLayoutEffect(() => {
+        if (!selectionCriterion) return;
+        scroll.current?.querySelector('.entry.chosen')?.scrollIntoView({ block: 'nearest' });
+    }, [selectionCriterion]);
     const allLoaded = items.length > 0 && visible === items.length;
     const active = engine.tasks.filter((t) => t.state !== 'Completed');
-    useLeaveWarning(active.some((t) => canPause(t) || (t.state === 'Paused' && !t.id)));
-    const unfinished =
-        uploads.history?.filter((h) => h.state !== 'done' && !active.some((t) => t.id === h.id)).length ?? 0;
+    const nextCheck = useRef(0);
+    const [checks, setChecks] = useState<UploadCheck[]>([]);
+    useLeaveWarning(checks.length > 0 || active.some((t) => canPause(t) || (t.state === 'Paused' && !t.id)));
+    let unfinished = 0;
+    if (uploads.history?.length) {
+        const activeIDs = activeUploadIDs(active);
+        for (const row of uploads.history) if (row.state !== 'done' && !activeIDs.has(row.id)) unfinished++;
+    }
+    const listingParams: Record<string, string> = useMemo(
+        () => ({
+            ...filterParams(filters),
+            ...(folderFilters && { defaults: '1' }),
+            hidden: showHidden ? '1' : '0',
+            hideRaw: hideRaw ? '1' : '0',
+            volume: id,
+            path,
+            sort,
+            q,
+            desc: desc ? '1' : '0',
+        }),
+        [filters, folderFilters, showHidden, hideRaw, id, path, sort, q, desc],
+    );
     const load = useCallback(
-        async (after = '', signal?: AbortSignal) => {
-            const current = ++latest.current;
+        async (after = '') => {
+            if (after && listingRequest.current) return;
+            listingRequest.current?.abort();
             setLoadError(undefined);
             if (!id || !list) {
                 set([]);
@@ -596,47 +1041,72 @@ export default function Browser({
                 busy(false);
                 return;
             }
+            const { signal } = (listingRequest.current = new AbortController());
             busy(true);
             try {
                 // Keep the loaded portion on a background refresh, including edits or previews past page one.
-                const rows: Item[] = [];
-                let cursor = after;
-                const pages = after ? 1 : loadedPages.current;
-                for (let n = 1; n <= pages; n++) {
-                    const page = await api<Page>(
-                        '/files' + params({ volume: id, path, sort, q, desc: desc ? '1' : '0', cursor }),
-                        undefined,
-                        'GET',
+                const incomingPane = incoming.current;
+                const snapshot =
+                    !after &&
+                    incomingPane?.id === id &&
+                    incomingPane.path === path &&
+                    (incomingPane.q || '') === q &&
+                    JSON.stringify(incomingPane.filters) === JSON.stringify(filters)
+                        ? incomingPane.resume
+                        : undefined;
+                const pages = after ? 1 : (snapshot?.pages ?? loadedPages.current);
+                const result = await readPages(
+                    { ...listingParams, watch: searching ? '0' : '1' },
+                    after,
+                    pages,
+                    signal,
+                    (page) => {
+                        setRevision(page.revision ?? '');
+                        setFolderAccess({ id, path, rights: page.rights ?? driveRights });
+                        if (page.folderID) setFolderLink({ volume: id, path, id: page.folderID });
+                    },
+                );
+                if (!result || signal.aborted) return;
+                const { page, rows, count: loaded } = result;
+                if (snapshot) {
+                    const verified = await reconcileSelection(
+                        snapshot.selected,
+                        rows,
+                        page.cursor,
+                        listingParams,
                         signal,
                     );
-                    if (signal?.aborted || current !== latest.current) return;
-                    if (n === 1 && !after && page.folderID)
-                        setFolderLink({ volume: id, path, id: page.folderID });
-                    rows.push(...page.items);
-                    cursor = page.cursor;
-                    if (!cursor || n === pages) {
-                        loadedPages.current = after ? loadedPages.current + 1 : n;
-                        set((old) => (after ? [...old, ...rows] : rows));
-                        // The current folder may be outside its parent’s loaded sidebar page.
-                        // Folders sort first, regardless of the selected sort direction.
-                        if (!after && !q) setFolderWithChildren(rows[0]?.Dir ? path : undefined);
-                        setLoadedScope(scopeKey);
-                        count(page.total);
-                        more(cursor);
-                        break;
-                    }
+                    if (signal.aborted) return;
+                    setSelected(verified);
+                    returning.current = {
+                        top: snapshot.top,
+                        pages: loaded,
+                        focused: snapshot.focused,
+                        activate: true,
+                    };
                 }
+                if (!after && incoming.current === incomingPane) incoming.current = undefined;
+                loadedPages.current = after ? loadedPages.current + 1 : loaded;
+                position.pages = loadedPages.current;
+                set((old) => (after || loaded > 1 ? mergePages(after ? old : [], rows) : rows));
+                // Folders sort first, including those outside the sidebar's loaded page.
+                if (!after && !searching) setFolderWithChildren(rows[0]?.Dir ? path : undefined);
+                setLoadedScope(scopeKey);
+                count(page.total);
+                more(page.cursor);
             } catch (e) {
-                if (!signal?.aborted && current === latest.current)
-                    setLoadError({ message: message(e), after });
+                if (!signal.aborted) setLoadError({ message: message(e), after });
             } finally {
-                if (!signal?.aborted && current === latest.current) busy(false);
+                if (!signal.aborted) {
+                    listingRequest.current = null;
+                    busy(false);
+                }
             }
         },
-        [id, path, sort, q, desc, version, list],
+        [listingParams, version, list, driveRights, volume?.RulesRevision],
     );
     useEffect(() => {
-        loadedPages.current = 1;
+        loadedPages.current = position.pages;
         setLoadedScope('');
         last.current = 0;
         count(0);
@@ -644,45 +1114,79 @@ export default function Browser({
         more('');
         scrollPosition.current = 0;
         if (scroll.current) scroll.current.scrollTop = 0;
-    }, [id, path, sort, q, desc, list]);
+    }, [id, path, sort, q, filters, folderFilters, desc, list, showHidden, hideRaw]);
     useLayoutEffect(() => {
         select([]);
         if (!list) {
             search('');
             query('');
+            filter(undefined);
         }
-    }, [id, path, q, list]);
+        if (!read && contentFilter(filters)) filter(undefined);
+    }, [id, path, q, filters, folderFilters, hideRaw, list, read]);
     useEffect(() => {
         if (!selected.length || loading || loadError || loadedScope !== scopeKey) return;
-        const byID = new Map(items.map((item) => [item.ID, item]));
-        const listed = new Set(items.map((item) => item.Path));
-        const current = selected.flatMap((old) => {
+        const byID = new Map<string, Item>();
+        const listed = cursor ? new Set<string>() : undefined;
+        for (const item of items) {
+            byID.set(item.ID, item);
+            listed?.add(item.Path);
+        }
+        const current: Item[] = [];
+        for (const old of selected) {
             const item = byID.get(old.ID);
             // A re-sort can push selected IDs onto the next page.
-            if (!item && cursor && !listed.has(old.Path)) return [old];
-            return item?.Path === old.Path ? [item] : [];
-        });
+            if (item?.Path === old.Path) current.push(item);
+            else if (!item && listed && !listed.has(old.Path)) current.push(old);
+        }
         if (current.length !== selected.length) select(current);
         else setSelected(current);
     }, [items, loading, cursor, loadError, loadedScope, scopeKey]);
-    // Folders sort first, so once a file is visible all subsequent pages contain only files.
     useEffect(() => {
-        if (preview && !standalone && previewIndex === previewFiles.length - 1 && cursor && !loading)
-            load(cursor);
-    }, [preview?.ID, cursor, standalone]);
-    useEffect(() => {
-        const c = new AbortController();
-        load('', c.signal);
-        return () => c.abort();
+        void load();
+        return () => listingRequest.current?.abort();
     }, [load]);
+    useFolderWatch(scroll, {
+        volume: id,
+        path,
+        revision,
+        items,
+        paused:
+            hidden || reviewing || searching || loading || !!menu || !!loadError || loadedScope !== scopeKey,
+        refresh: () => {
+            if (!listingRequest.current) void load();
+        },
+    });
+    // The listing and its retry control are hidden while a file is open.
+    const atPageEnd = !!preview && !standalone && previewIndex === previewFiles.length - 1 && !!cursor;
+    const retryNext = atPageEnd && loadError?.after === cursor;
+    useEffect(() => {
+        if (atPageEnd && !loading && !loadError && !listingRequest.current && loadedScope === scopeKey)
+            void load(cursor);
+    }, [atPageEnd, cursor, loading, loadError, loadedScope, scopeKey, load]);
     useEffect(() => {
         if (input) reveal(undefined);
         const t = setTimeout(() => query(input.trim()), 250);
         return () => clearTimeout(t);
     }, [input]);
     useEffect(() => {
+        // A folder upload can finish many files in one burst. Refresh the
+        // listing, history and quota together instead of restarting all three per file.
+        let refresh: number | undefined;
+        engine.changed = () => {
+            refresh ??= window.setTimeout(() => {
+                refresh = undefined;
+                refreshHistory();
+            }, 200);
+        };
+        return () => {
+            clearTimeout(refresh);
+            engine.changed = () => {};
+        };
+    }, [refreshHistory]);
+    useEffect(() => {
         engine.update = () => render((n) => n + 1);
-        engine.changed = refreshHistory;
+        engine.idle = (failed) => notifyTransfers(profile.user.ID, profile.appearance.AppName, failed);
         engine.uploadFailed = (file, reason, key) =>
             say({
                 status: 'error',
@@ -705,6 +1209,10 @@ export default function Browser({
                 </>
             ) : task.source ? (
                 'Downloaded'
+            ) : task.skipped === 'identical' ? (
+                'Identical file already present'
+            ) : task.skipped ? (
+                'Kept the newer or matching file'
             ) : (
                 'Uploaded'
             );
@@ -724,50 +1232,166 @@ export default function Browser({
             );
         };
         return () => {
-            engine.update = engine.changed = engine.completed = engine.uploadFailed = () => {};
+            engine.update = engine.completed = engine.uploadFailed = () => {};
+            engine.idle = () => {};
         };
-    }, [profile.volumes]);
+    }, [profile.volumes, profile.user.ID, profile.appearance.AppName]);
     useEffect(() => {
-        if (!toast) return;
+        if (!toast || (toast.check && !toast.action)) return;
         const t = setTimeout(
             () => {
                 if (!notice.props.ref.current?.matches(':focus-within')) say(undefined);
             },
-            toast.action ? 9000 : 4500,
+            toast.undo ? 15000 : toast.action ? 9000 : 4500,
         );
         return () => clearTimeout(t);
     }, [toast]);
+    const recentActions = useUndoList(profile.user.ID);
+    const [undoing, undoBusy] = useState(false);
+    async function reverse(id: NonNullable<Toast['undo']>) {
+        if (undoing) return;
+        undoBusy(true);
+        try {
+            if (typeof id !== 'string') {
+                await api(id.endpoint, { ids: [id.id] }, 'PUT');
+                say({ status: 'success', title: 'Restored to ' + id.collection });
+                return;
+            }
+            const result = await api<{ count: number }>('/undo/' + id, {});
+            recentActions.remove(id);
+            say({
+                status: 'success',
+                title: 'Undone',
+                detail: result.count + ' ' + (result.count === 1 ? 'item' : 'items') + ' restored',
+            });
+            reload();
+        } catch (e) {
+            if (typeof id === 'string' && e instanceof ApiError && e.status === 404) recentActions.remove(id);
+            const done = e instanceof ApiError ? e.failedIndex : undefined;
+            say({
+                status: 'error',
+                title: 'Couldn’t finish undo',
+                detail: (done ? done + ' already restored. ' : '') + message(e),
+                undo: e instanceof ApiError && e.status === 404 ? null : id,
+            });
+        } finally {
+            refresh();
+            undoBusy(false);
+        }
+    }
     const [batch, report] = useState<{
         op: string;
         to: string;
         volume: string;
         chosen: string[];
+        from: string;
+        target: string;
+        skipped: Set<number>;
+        completed: number;
+        retry: string[];
         failed: number;
         error: string;
     }>();
-    async function act(op: string, to = path, name = '', chosen = paths) {
+    const fileReview = useFileReview();
+    const [comparison, compare] = useState<{ items: Item[]; secondary?: string }>();
+    async function act(
+        op: string,
+        to = path,
+        name = '',
+        chosen = paths,
+        from = id,
+        targetID = id,
+        secondary = false,
+        background = false,
+    ) {
+        const skipped = new Set<number>();
         try {
-            await api('/files', { op, volume: id, to, name, paths: chosen });
+            const mutation = {
+                op: op === 'group' ? 'move' : op,
+                newFolder: op === 'group',
+                volume: from,
+                toVolume: from === targetID ? undefined : targetID,
+                to,
+                name,
+                paths: chosen,
+            };
+            const targetDrive = volumes.find((v) => v.ID === targetID);
+            const plan = await api<Plan>('/files/plan', mutation);
+            const decisions = await fileReview.review({
+                plan,
+                paths: chosen,
+                action: (
+                    {
+                        group: 'New folder with selection',
+                        mkdir: 'Create folder',
+                        create: 'Create file',
+                        delete: 'Delete',
+                        rename: 'Rename',
+                        copy: 'Copy',
+                        move: 'Move',
+                    } as Record<string, string>
+                )[op],
+                destination: join(targetDrive?.Name ?? '', to),
+                retention: targetDrive?.Retention,
+            });
+            if (!decisions) {
+                if (!secondary && (op === 'rename' || op === 'create' || op === 'mkdir')) edit(undefined);
+                return;
+            }
+            plan.conflicts.forEach((c, i) => {
+                if (decisions[i] === 'skip') skipped.add(c.index);
+            });
+            if (background) {
+                if (plan.conflicts.length)
+                    throw new Error('Resolve name conflicts with Run in background turned off.');
+                await queueJob({ operation: { ...mutation, decisions, proof: plan.proof } });
+                if (op === 'move' || op === 'copy') finishPaste(chosen);
+                if (!secondary) clearSelection();
+                say({ status: 'info', title: 'Job queued', detail: 'Check Transfers for progress.' });
+                refreshHistory();
+                return;
+            }
+            const result = await request('/files', { ...mutation, decisions, proof: plan.proof });
+            const summary = (await result.json()) as { target: string; completed: number; skipped: number };
             if (batch?.volume === id && batch.op === op) report(undefined);
-            if (op === 'move' || op === 'copy') copy(undefined);
-            refresh();
+            if (op === 'move' || op === 'copy') finishPaste(chosen);
+            if (secondary) refreshHistory();
+            else refresh();
             const labels: Record<string, string> = {
                 copy: 'Copied',
+                group: 'Moved to new folder',
                 move: 'Moved',
-                delete: 'Deleted',
+                delete: targetDrive?.Retention ? 'Moved to Trash' : 'Deleted',
                 rename: 'Renamed',
             };
             const creating = op === 'mkdir' || op === 'create';
-            const locating = q && (creating || op === 'move' || op === 'copy');
-            const target = creating ? chosen[0] : join(to, chosen[0]?.split('/').pop() || '');
+            const locating = (searching || targetID !== id) && (creating || op === 'move' || op === 'copy');
+            const target = summary.target;
+            const undo = result.headers.get('X-Lunaris-Undo');
+            const single = chosen.find((_, i) => !skipped.has(i));
+            recentActions.remember(
+                undo,
+                labels[op] + ' · ' + (summary.completed === 1 ? single : summary.completed + ' items'),
+            );
             say({
                 status: 'success',
-                title: labels[op] || 'Created',
-                detail: locating ? join(volume.Name, chosen.length === 1 ? target : to) : undefined,
-                action: locating && list && chosen.length === 1 ? { target, volume: id } : undefined,
+                title: !summary.completed ? 'Skipped' : labels[op] || 'Created',
+                undo,
+                detail: summary.skipped
+                    ? summary.completed + ' completed · ' + summary.skipped + ' skipped'
+                    : locating
+                      ? join(
+                            volumes.find((v) => v.ID === targetID)?.Name ?? '',
+                            chosen.length === 1 ? target : to,
+                        )
+                      : undefined,
+                action:
+                    locating && list && !!target && chosen.length === 1
+                        ? { target, volume: targetID }
+                        : undefined,
             });
         } catch (e) {
-            tick((n) => n + 1);
+            if (!secondary || op === 'delete') refreshHistory();
             if (
                 e instanceof ApiError &&
                 e.failedIndex !== undefined &&
@@ -775,12 +1399,42 @@ export default function Browser({
                 ['copy', 'move', 'delete'].includes(op)
             ) {
                 say(undefined);
-                report({ op, to, volume: id, chosen, failed: e.failedIndex, error: e.message });
-                if (op !== 'delete') copy(undefined);
+                const failed = e.failedIndex;
+                report({
+                    skipped,
+                    completed: failed - [...skipped].filter((i) => i < failed).length,
+                    retry: chosen.filter((_, i) => i >= failed && !skipped.has(i)),
+                    op,
+                    to,
+                    volume: id,
+                    chosen,
+                    from,
+                    target: targetID,
+                    failed: e.failedIndex,
+                    error: e.message,
+                });
+                if (op !== 'delete') finishPaste(chosen);
                 return;
             }
-            if (op === 'copy' || op === 'move') error(e);
-            else throw e;
+            if (op !== 'copy' && op !== 'move') throw e;
+            if (
+                chosen.length === 1 &&
+                e instanceof ApiError &&
+                e.status === 409 &&
+                e.message === 'Destination exists'
+            ) {
+                const file = chosen[0].split('/').pop();
+                say({
+                    status: 'error',
+                    title: 'Name already in use',
+                    detail: (
+                        <>
+                            <bdi>{file}</bdi> already exists in <bdi>{join(volume.Name, to)}</bdi>. Nothing
+                            was replaced. Rename the source or choose another folder.
+                        </>
+                    ),
+                });
+            } else error(e);
         }
     }
     function beginEdit(next: Edit) {
@@ -794,13 +1448,24 @@ export default function Browser({
             <NameEditor
                 key={draft.op === 'rename' ? draft.item.ID : draft.op}
                 edit={draft}
-                destination={q && draft.op !== 'rename' ? destination : undefined}
+                captureSort={sort === 'captured'}
+                destination={searching && draft.op !== 'rename' ? destination : undefined}
                 cancel={() => edit(undefined)}
-                submit={(name) =>
-                    draft.op === 'rename'
+                submit={async (name) => {
+                    if (draft.op === 'playlist') {
+                        createPlaylist(name, draft.tracks, path, id);
+                        edit(undefined);
+                        return;
+                    }
+                    if (draft.op === 'group') {
+                        await act('group', join(path, name), '', draft.paths);
+                        edit(undefined);
+                        return;
+                    }
+                    return draft.op === 'rename'
                         ? act('rename', path, name, [draft.item.Path])
-                        : act(draft.op, path, '', [join(path, name)])
-                }
+                        : act(draft.op, path, '', [join(path, name)]);
+                }}
             />
         );
     }
@@ -812,24 +1477,44 @@ export default function Browser({
         last.current = i;
         select(selectedSet.has(f.ID) ? selected.filter((x) => x.ID !== f.ID) : [...selected, f]);
     }
+    function previewFile(f: Item) {
+        scrollPosition.current = scroll.current?.scrollTop ?? 0;
+        returnFocus.current =
+            scroll.current?.querySelector<HTMLButtonElement>(
+                '[data-file-index="' + items.indexOf(f) + '"] .filename',
+            ) ?? null;
+        showFile({ preview: f.ID });
+    }
     function enter(f: Item) {
-        if (f.Dir) open(f.Path);
-        else if (read) {
-            scrollPosition.current = scroll.current?.scrollTop ?? 0;
-            returnFocus.current =
-                scroll.current?.querySelectorAll<HTMLButtonElement>('.filename')[items.indexOf(f)] ?? null;
-            showFile({ preview: f.ID });
+        if (f.Dir) {
+            position.focused = f.ID;
+            position.top = scroll.current?.scrollTop ?? 0;
+            open(f.Path);
+        } else if ((f.Rights ?? rights) & 2) {
+            if (kind(f.Name, true) === 'audio') play([f]);
+            else previewFile(f);
         } else {
             select([f]);
             details();
         }
     }
     function showInFolder(target: string, volume = id) {
-        open(target.split('/').slice(0, -1).join('/'), volume);
+        const parent = parentPath(target);
+        if (!open(parent, volume)) return;
+        setRevealing(isRaw(target) ? 'raw' : 'file');
+        // An unchanged folder keeps its listing mounted while Transfers is open.
+        // Recheck it before focusing a path that may have changed on disk.
+        if (parent === path && volume === id && !searching) {
+            setLoadedScope('');
+            set([]);
+            count(0);
+            more('');
+            load();
+        }
         reveal(target);
     }
     function followNotice(action: NonNullable<Toast['action']>) {
-        if (settings && !confirmDiscard()) return;
+        if ((settings || (preview && 'transfer' in action)) && !confirmDiscard()) return;
         say(undefined);
         if ('transfer' in action) {
             filterTransfers('');
@@ -838,27 +1523,43 @@ export default function Browser({
         } else showInFolder(action.target, action.volume);
     }
     useEffect(() => {
-        if (!revealTarget || loading || hidden || loadError || loadedScope !== scopeKey || q) return;
+        if (!revealTarget || loading || hidden || loadError || loadedScope !== scopeKey || searching) return;
         const index = items.findIndex((f) => f.Path === revealTarget);
-        if (index < 0) return;
+        if (index < 0) {
+            if (cursor) void load(cursor);
+            return;
+        }
         select([items[index]]);
-        scroll.current?.querySelectorAll<HTMLButtonElement>('.filename')[index]?.focus();
+        focusRow(scroll.current, index);
         reveal(undefined);
-    }, [items, revealTarget, loading, hidden, loadError, loadedScope, scopeKey, q]);
+    }, [items, revealTarget, loading, hidden, loadError, loadedScope, scopeKey, searching]);
+    const pendingSearchFocus = useRef(false);
+    useEffect(() => {
+        if (!pendingSearchFocus.current || loading || input.trim() !== q || loadedScope !== scopeKey) return;
+        pendingSearchFocus.current = false;
+        if (!hidden && document.activeElement === finder.current)
+            scroll.current?.querySelector<HTMLElement>('.entry .filename')?.focus();
+    }, [loading, input, q, loadedScope, scopeKey, hidden]);
     function clearSearch() {
-        if (queue) filterTransfers('');
+        if (saved) filterSaved('');
+        else if (queue) filterTransfers('');
         else {
             search('');
             query('');
+            filter(undefined);
         }
         finder.current?.focus();
     }
     function paste() {
-        if (clip && write && list && id === clip.volume && (clip.op === 'copy' ? read : del))
-            act(clip.op, path, '', clip.paths);
+        if (!clip || !canPaste || pasting) return;
+        pasteBusy(true);
+        act(clip.op, path, '', clip.paths, clip.volume, id, false, later).finally(() => pasteBusy(false));
     }
-    function hold(op: string) {
-        const locations = new Set(paths.map((p) => p.split('/').slice(0, -1).join('/')));
+    function hold(op: 'copy' | 'move') {
+        runLater(false);
+        if (paths.length > 5000) return error('Choose up to 5,000 items.');
+
+        const locations = new Set(paths.map(parentPath));
         const parent = locations.values().next().value;
         const source =
             locations.size > 1
@@ -866,11 +1567,18 @@ export default function Browser({
                 : parent
                   ? join(volume.Name, parent)
                   : volume.Name;
-        copy({ op, paths, volume: id, source });
+        copy({
+            op,
+            paths,
+            volume: id,
+            source,
+            directory: paths.length === 1 && first.Dir,
+            rights: selectionRights,
+        });
     }
-    function save(chosen = selected, format: 'auto' | 'zip' = 'auto') {
+    function save(chosen = selected, format: 'auto' | ArchiveFormat = 'auto', source = id) {
         engine
-            .save(id, chosen, profile.archiveName, format)
+            .save(source, chosen, profile.archiveName, format)
             .then((managed) => {
                 say({
                     status: 'info',
@@ -882,21 +1590,25 @@ export default function Browser({
     function warnStorageFull() {
         say({ status: 'warning', title: 'Storage full', detail: 'Free up space before uploading.' });
     }
-    function announceUpload(dest: string) {
+    function announceUpload(dest: string, drive = volume) {
         say({
             status: 'info',
             title: 'Keep this tab open while uploading',
-            detail: 'To ' + join(volume.Name, dest) + ' · Only recorded uploads can be resumed in Transfers.',
+            detail: 'To ' + join(drive.Name, dest) + ' · Only recorded uploads can be resumed in Transfers.',
         });
     }
-    function drop(e: DragEvent, dest: string) {
+    function drop(e: DragEvent, dest: string, destination: Volume = volume) {
         e.stopPropagation();
         e.preventDefault();
         hover(undefined);
-        if (!write) return error('Write access required');
+        if (!(destination.Rights & 4)) return error('Write access required');
         const local = e.dataTransfer.getData('application/x-lunaris');
         if (local) {
-            act(e.altKey ? 'copy' : 'move', dest, '', JSON.parse(local));
+            // Only accept paths from this tab's own drag, never a drop payload.
+            const source = internalDrag.current;
+            internalDrag.current = null;
+            if (source)
+                act(e.altKey ? 'copy' : 'move', dest, '', source.paths, source.volume, destination.ID);
             return;
         }
         if (storageFull) return warnStorageFull();
@@ -904,29 +1616,222 @@ export default function Browser({
             .map((x) => x.webkitGetAsEntry?.())
             .filter(Boolean) as FileSystemEntry[];
         if (entries.length) {
-            announceUpload(dest);
-            dropEntries(entries, id, dest)
-                .then(() => tick((n) => n + 1))
+            dropEntries(entries, dest)
+                .then(({ files, dirs }) => queueUploads(files, dest, destination, dirs))
                 .catch(error);
-        } else enqueue(e.dataTransfer.files, dest);
+        } else enqueue(e.dataTransfer.files, dest, destination);
     }
-    function enqueue(batch: FileList | null, dest = path) {
+    function pickUpload(input: HTMLInputElement | null) {
+        if (!input || !canUpload || !uploadDrive) return;
+        // The native picker may return after focus has moved to another pane.
+        uploadTarget.current = { drive: uploadDrive, path: uploadPath };
+        input.click();
+    }
+    function pickedUpload(input: HTMLInputElement) {
+        const target = uploadTarget.current;
+        uploadTarget.current = undefined;
+        if (target || canUpload)
+            enqueue(input.files, target?.path ?? uploadPath, target?.drive ?? uploadDrive);
+        input.value = '';
+    }
+    async function pasteDevice(dest = path, drive = volume) {
+        const hint = 'Use ' + (apple ? '⌘V' : 'Ctrl+V') + ' in the folder to paste files or images.';
+        try {
+            if (!navigator.clipboard?.read) throw new Error(hint);
+            const pasted = await navigator.clipboard.read();
+            const files: File[] = [];
+            for (const item of pasted) {
+                const type = item.types.find((t) =>
+                    ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(t),
+                );
+                if (!type) continue;
+                const blob = await item.getType(type);
+                const filename =
+                    'Pasted ' +
+                    new Date().toISOString().replaceAll(':', '-') +
+                    '-' +
+                    (files.length + 1) +
+                    '.' +
+                    type.slice(6);
+                files.push(blob instanceof File && blob.name ? blob : new File([blob], filename, { type }));
+            }
+            if (!files.length) return error('No supported image on the clipboard. ' + hint);
+            enqueue(files, dest, drive);
+        } catch {
+            error(hint);
+        }
+    }
+    function enqueue(batch: FileList | File[] | null, dest = path, drive = volume) {
         if (!batch?.length) return;
         if (storageFull) return warnStorageFull();
-        announceUpload(dest);
-        for (const file of Array.from(batch))
-            engine.add(file, id, join(dest, file.webkitRelativePath || file.name));
+        queueUploads(
+            Array.from(batch, (file) => ({ file, path: join(dest, file.webkitRelativePath || file.name) })),
+            dest,
+            drive,
+        ).catch(error);
     }
-    function selectAll() {
-        const loaded = new Set(items.map((x) => x.ID));
-        const rest = selected.filter((x) => !loaded.has(x.ID));
-        select(allLoaded ? rest : [...rest, ...items]);
+    function forgetCheck(id: string) {
+        setChecks((all) => all.filter((c) => c.id !== id));
+        say((current) => (current?.check === id ? undefined : current));
     }
+    function queueUploads(
+        batch: { file: File; path: string }[],
+        dest: string,
+        drive: Volume,
+        dirs: string[] = [],
+    ) {
+        const name = batch.length === 1 ? batch[0].file.name : batch.length + ' files';
+        return checkUpload({ id: 'check-' + ++nextCheck.current, batch, dest, drive, dirs, name });
+    }
+    async function checkUpload(check: UploadCheck) {
+        const { id, batch, dest, drive, dirs, name } = check;
+        const destination = join(drive.Name, dest);
+        const { policy, ttl } = profile.preferences.transfers;
+        if (batch.length) {
+            setChecks((all) => [...all.filter((c) => c.id !== id), { ...check, failure: undefined }]);
+            say({ status: 'info', check: id, title: 'Checking ' + name + ' for ' + destination + '…' });
+        }
+        const plan: Plan = { warnings: [], conflicts: [], proof: '' };
+        const proofs: string[] = [],
+            keep: string[] = [];
+        // Only planning is safe to retry as a batch. Nothing has been enqueued yet.
+        try {
+            for (let i = 0; i < batch.length; i += 200) {
+                const page = await api<Plan & { reviews: string[]; keep: string[] }>('/uploads/plan', {
+                    volume: drive.ID,
+                    policy,
+                    files: batch
+                        .slice(i, i + 200)
+                        .map(({ file, path }) => ({ path, size: file.size, mtime: file.lastModified })),
+                });
+                proofs.push(...page.reviews);
+                keep.push(...page.keep);
+                plan.conflicts.push(...page.conflicts.map((c) => ({ ...c, index: c.index + i })));
+                plan.warnings = [...new Set([...plan.warnings, ...page.warnings])];
+            }
+        } catch (e) {
+            const failure = e instanceof ApiError ? message(e) : 'Check your connection and try again.';
+            setChecks((all) => all.map((c) => (c.id === id ? { ...c, failure } : c)));
+            say({
+                status: 'error',
+                check: id,
+                title: 'Upload not started · ' + name,
+                detail: 'To ' + destination + ' · ' + failure,
+                action: { transfer: id },
+            });
+            return;
+        }
+        if (batch.length) forgetCheck(id);
+        const values = await fileReview.review({
+            plan,
+            paths: batch.map((f) => f.path),
+            destination: join(drive.Name, dest),
+            action: 'Upload',
+            retention: drive.Retention,
+        });
+        if (!values) return;
+        const choices = new Map(plan.conflicts.map((c, i) => [c.index, values[i]]));
+        const pending: Upload[] = [];
+        for (const [i, { file, path }] of batch.entries()) {
+            const choice = choices.get(i);
+            if (choice === 'skip') continue;
+            const next = policy === 'ask' ? (choice === 'replace' ? 'replace' : 'rename') : policy;
+            pending.push({
+                file,
+                path,
+                policy: next,
+                ttl,
+                review: (next === 'rename' ? keep[i] : proofs[i]) || undefined,
+            });
+        }
+        if (pending.length) {
+            announceUpload(dest, drive);
+            engine.add(drive.ID, pending);
+        } else if (batch.length) say({ status: 'info', title: 'All uploads skipped' });
+        for (const dir of dirs) await act('mkdir', dest, '', [dir], drive.ID, drive.ID);
+        if (dirs.length) refreshHistory();
+    }
+    function clearSelection() {
+        const listing = scroll.current;
+        if (document.activeElement?.closest('.selection')) {
+            (listing?.querySelector<HTMLElement>('.chosen .filename') ?? listing)?.focus({
+                preventScroll: true,
+            });
+        }
+        select([]);
+    }
+    // Serialize marking edits even if the user moves to the next file.
+    const edits = useRef(Promise.resolve(true));
+    const [reviewDirty, markDirty] = useState(false);
     useEffect(() => {
+        if (reviewDirty && !preview && !detailView && !comparison) {
+            markDirty(false);
+            if (split || folderFilters || filters?.flag || filters?.colour || filters?.tag || favourites)
+                refreshHistory();
+        }
+    }, [
+        reviewDirty,
+        preview,
+        detailView,
+        comparison,
+        filters,
+        folderFilters,
+        favourites,
+        split,
+        refreshHistory,
+    ]);
+    const editMarkings: EditMarkings = (chosen, patch, onFailure) => {
+        const secondID =
+            comparison?.secondary ?? (detailView && fromSecond ? otherDetails?.volume.ID : undefined);
+        const marks = markings(chosen[0])!;
+        const volume = secondID ?? viewerDrive!.ID;
+        const submit = async () => {
+            try {
+                const updated = await api<Record<string, FileMarks>>(
+                    '/photos',
+                    {
+                        volume,
+                        ids: chosen.map((it) => it.ID),
+                        sharedFlags: marks.SharedFlags,
+                        sharedTags: marks.SharedTags,
+                        ...patch,
+                    },
+                    'PUT',
+                );
+                const apply = (list: Item[]) => list.map((it) => withMarkings(it, updated[it.ID]));
+                set(apply);
+                setSelected(apply);
+                if (secondID) {
+                    compare((previous) => previous && { ...previous, items: apply(previous.items) });
+                    inspectOther(
+                        (previous) => previous && { ...previous, selected: apply(previous.selected) },
+                    );
+                }
+                if (standalone) setLinkedEdit({ id: chosen[0].ID, marks: updated[chosen[0].ID] });
+                markDirty(true);
+                return true;
+            } catch (e) {
+                if (onFailure) onFailure(message(e));
+                else error(e);
+                refreshHistory();
+                return false;
+            }
+        };
+        edits.current = edits.current.then(submit);
+        return edits.current;
+    };
+    function selectAll() {
+        select(toggleLoaded(items, selected, allLoaded));
+    }
+    // Switch the shortcut targets with the rendered frame. A quick flag key
+    // during a viewer transition must never edit the previous photo.
+    useLayoutEffect(() => {
         const key = (e: KeyboardEvent) => {
+            const overlay = document.querySelector(openOverlay);
             if (
                 menu ||
-                document.querySelector('#account-menu:popover-open, dialog[open]') ||
+                secondMenu.menu ||
+                (overlay && !overlay.matches('.marking-popover')) ||
                 (e.key === 'Enter' &&
                     (e.target as Element).closest?.('.person, [aria-haspopup="menu"], [role="menuitem"]'))
             )
@@ -935,11 +1840,61 @@ export default function Browser({
                 if (e.key === 'Escape') toggle(false);
                 return;
             }
-            if (settings) return;
+            if (settings || (e.target as Element).closest?.('.second-pane')) return;
+            if ((e.target as Element).closest?.('.media-dock') && e.key !== 'Escape') return;
             if (e.defaultPrevented || e.isComposing) return;
             const mod = e.metaKey || e.ctrlKey;
             const k = e.key.toLowerCase();
+            if (
+                !preview &&
+                !detailView &&
+                !collection &&
+                mod &&
+                e.shiftKey &&
+                e.code === 'Period' &&
+                !volume?.HiddenLocked
+            ) {
+                e.preventDefault();
+                toggleDots();
+                return;
+            }
+            if ((e.target as Element).closest?.('.photo-tags input,.archive-view input')) return;
+            if (
+                !mod &&
+                !e.altKey &&
+                !e.shiftKey &&
+                !editing &&
+                !deleting &&
+                (!collection || preview) &&
+                !(e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') &&
+                !(e.target instanceof HTMLTextAreaElement) &&
+                !(e.target instanceof HTMLSelectElement)
+            ) {
+                const patch = markingKey(k);
+                const chosen = preview
+                    ? [preview]
+                    : detailView && fromSecond
+                      ? (otherDetails?.selected ?? [])
+                      : selected;
+                // Match Details, which explicitly skips selected folders.
+                const targets = patch && inspecting ? chosen.filter((f) => !f.Dir) : chosen;
+                if (
+                    patch &&
+                    targets.length &&
+                    targets.length <= 500 &&
+                    targets.every((f) =>
+                        patch.flag !== undefined ? f.Photo?.CanFlag : markings(f)?.CanColour,
+                    )
+                ) {
+                    e.preventDefault();
+                    if (!e.repeat) editMarkings(targets, patch);
+                    return;
+                }
+            }
+            // Escape dismisses the native markings popover before the viewer.
+            if (overlay) return;
             if (preview || detailView) {
+                if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
                 if (k === 'escape') closeView();
                 if (
                     preview &&
@@ -966,19 +1921,22 @@ export default function Browser({
                 finder.current?.focus();
                 return;
             }
-            if (queue) return;
+            if (collection) return;
             if (k === 'enter' && (e.target as Element).closest?.('button, a')) return;
             if (list && mod && k === 'a') {
                 e.preventDefault();
                 selectAll();
             }
-            if (mod && k === 'c' && first && read && write) hold('copy');
-            if (mod && k === 'x' && first && write && del) hold('move');
-            if (mod && k === 'v') paste();
+            if (mod && k === 'c' && first && canRead) hold('copy');
+            if (mod && k === 'x' && first && write && move) hold('move');
+            if (mod && k === 'v' && canPaste) {
+                e.preventDefault();
+                paste();
+            }
             if (k === 'escape') {
-                if (!first && input) clearSearch();
-                select([]);
-                copy(undefined);
+                if (first) clearSelection();
+                else if (input || filters) clearSearch();
+                else if (clip) copy(undefined);
             }
             if (k === 'backspace' && !mod) {
                 e.preventDefault();
@@ -989,8 +1947,10 @@ export default function Browser({
                 e.preventDefault();
                 confirmDelete(true);
             }
-            if (k === 'f2' && !offPage && selected.length === 1 && write && del)
-                beginEdit({ op: 'rename', item: first });
+            if (k === 'f2' && first && write && move) {
+                if (selected.length > 1) renameBatch({ volume: id, paths });
+                else if (!offPage) beginEdit({ op: 'rename', item: first });
+            }
             if (mod && k === 'n' && e.shiftKey && write) {
                 e.preventDefault();
                 beginEdit({ op: 'mkdir' });
@@ -1007,118 +1967,416 @@ export default function Browser({
         },
     };
     function changeSort(k: string) {
-        reverse(k === sort ? !desc : false);
-        order(k);
+        browsing.save({ sort: k, desc: k === sort ? !desc : false });
     }
-    const [sharing, share] = useState<Item>();
+    const [sharing, share] = useState<{
+        items: Item[];
+        rights: number;
+        access: PaneActions['access'];
+        secondary: boolean;
+    }>();
+    async function saveFavourite(selected: Item[], starred: boolean) {
+        try {
+            await api('/favourites', { ids: selected.map((f) => f.ID), remove: starred }, 'PUT');
+            refreshHistory();
+            say({ status: 'success', title: starred ? 'Removed from favourites' : 'Added to favourites' });
+        } catch (e) {
+            error(e);
+        }
+    }
     const access = useLinkStatus(list ? id : '', items, path, !!sharing || !!section);
     const inspectorProps = {
+        editMarkings,
+        download: (file: Item) => save([file]),
         access: access[selected.length === 1 ? first.Path : path],
         manage: link('sharing'),
-        read,
-        showInFolder: q ? showInFolder : undefined,
+        copyFeed: (folder: string) => copyLink('feed', folder),
+        read: canRead,
+        write: write && !!(selectionRights & 4),
+        showInFolder: searching ? showInFolder : undefined,
     };
-    const canPaste = !!clip && clip.volume === id && write && list && (clip.op === 'copy' ? read : del);
+    const sourceRights = clip ? clip.rights & (volumes.find((v) => v.ID === clip.volume)?.Rights ?? 0) : 0;
+    const pasteRights = clip?.op === 'copy' ? 2 : clip?.volume === id ? 4 | 32 : 2 | 4 | 8 | 32;
+    const pasteHint = useMemo(
+        () => (clip?.volume === id ? pasteProblem(clip.paths, path) : ''),
+        [clip, id, path],
+    );
+    const canPaste = !!clip && list && write && (sourceRights & pasteRights) === pasteRights && !pasteHint;
+    const clipName = clip?.paths.length === 1 ? clip.paths[0].split('/').pop() : undefined;
+    const clipAction = clip?.op === 'copy' ? 'Copy' : 'Move';
     const [manualCopy, showCopy] = useState('');
-    async function copyLink(kind: 'item' | 'download') {
-        const href = location.origin + '/' + kind + '/' + first.ID;
+    async function copyLink(kind: 'item' | 'download' | 'feed', folder = path, drive = volume, item = first) {
+        const href =
+            kind === 'feed'
+                ? location.origin +
+                  base +
+                  '/feed' +
+                  params({
+                      volume: drive.ID,
+                      path: folder,
+                      hidden: includeHidden && !drive.HiddenLocked ? '1' : '0',
+                  })
+                : location.origin + '/' + kind + '/' + item.ID;
         try {
             await navigator.clipboard.writeText(href);
             say({
                 status: 'success',
-                title: kind === 'item' ? 'Link copied' : 'Download link copied',
-                detail: 'Requires sign-in and access to this item.',
+                title:
+                    kind === 'feed'
+                        ? 'Folder RSS link copied'
+                        : kind === 'item'
+                          ? 'Link copied'
+                          : 'Download link copied',
+                detail:
+                    kind === 'feed'
+                        ? 'Use the username lunaris and a read-only app password for this drive.'
+                        : 'Requires sign-in and access to this item.',
             });
         } catch {
             showCopy(href);
         }
     }
-    const canShare = selected.length === 1 && read && !!(rights & 16);
     const bundled = selected.length > 1 || first?.Dir;
     const selectionName =
-        selected.length > 1 ? selected.length + ' selected items' : q ? first?.Path : first?.Name;
+        selected.length > 1 ? selected.length + ' selected items' : searching ? first?.Path : first?.Name;
     const menuHeading =
         popup.value?.type === 'item'
             ? selectionName
-            : q && popup.value?.type === 'upload'
-              ? 'Upload to ' + destination
-              : q && popup.value?.type === 'new'
+            : (split || searching || (mobile && !!uploadPath)) && popup.value?.type === 'upload'
+              ? 'Upload to ' + uploadName
+              : (split || searching) && popup.value?.type === 'new'
                 ? 'In ' + destination
                 : undefined;
     const existingAccess = 'Only people who already have access can open this link.';
-    const actions: FileAction[] = [
-        ['Open', FolderOpen, () => enter(first), selected.length === 1 && (first.Dir || read)],
-        ['Show in folder', Folder, () => showInFolder(first.Path), !!q && selected.length === 1],
-        ['Download', Download, () => save(), read && selected.length === 1 && !first.Dir],
-        ['Download as ZIP', FileArchive, () => save(selected, 'zip'), list && read],
-        ['Details', Info, () => details(), true],
-        [
-            'Copy link',
-            Link2,
-            () => copyLink('item'),
-            selected.length === 1 && (first.Dir || read),
-            'link',
-            existingAccess,
-        ],
-        [
-            'Copy download link',
-            FileDown,
-            () => copyLink('download'),
-            selected.length === 1 && read,
-            'link',
-            existingAccess,
-        ],
-        [
-            'Share',
-            Globe,
-            () => share(first),
-            canShare,
-            'share',
-            'Choose what guests can do with a public link.',
-        ],
-        ['Copy', Copy, () => hold('copy'), read && write],
-        ['Cut', Scissors, () => hold('move'), write && del],
-        [
-            'Rename',
-            Pencil,
-            () => beginEdit({ op: 'rename', item: first }),
-            selected.length === 1 && !offPage && write && del,
-        ],
-        ['Delete', Trash2, () => confirmDelete(true), del, 'danger'],
-    ];
-    const sortDescription = 'Sorted by ' + sort + ', ' + (desc ? 'descending' : 'ascending');
+    function canCompare(selected: Item[], canRead: boolean) {
+        return (
+            canRead &&
+            selected.length >= 2 &&
+            selected.length <= 4 &&
+            selected.every((it) => !it.Dir && kind(it.Name, true) === 'image')
+        );
+    }
+    // Bind every command to the listing that supplied the selection. Both panes
+    // can have checked files, even at identical relative paths on different drives.
+    function actionsFor(pane: PaneActions): FileAction[] {
+        const {
+            volume,
+            selected,
+            selectionRights,
+            write,
+            canRead,
+            searching,
+            offPage,
+            enter,
+            previewFile,
+            hold,
+            beginEdit,
+            second: other,
+        } = pane;
+        const secondary = !!other;
+        const id = volume.ID;
+        const first = selected[0];
+        const move = (selectionRights & 36) === 36;
+        const del = !!(selectionRights & 8);
+        const starred = selected.every((f) => f.Favourite);
+        const canShare =
+            canRead &&
+            !!(selectionRights & 16) &&
+            (selected.length === 1 ||
+                (selected.length > 1 && selected.length <= 5000 && selected.every((item) => !item.Dir)));
+        const songs =
+            canRead &&
+            list &&
+            selected.length > 0 &&
+            selected.every((it) => !it.Dir && kind(it.Name, true) === 'audio');
+        const singleSong = songs && selected.length === 1;
+        const linkable = selected.length === 1 && (first.Dir || canRead);
+        const privateLinks: FileAction[] = [
+            [
+                mobile ? 'Copy link' : 'Copy private link',
+                Link2,
+                () => copyLink('item', first.Path, volume, first),
+                linkable,
+                'link',
+                existingAccess,
+            ],
+            [
+                mobile ? 'Copy download link' : 'Copy private download link',
+                FileDown,
+                () => copyLink('download', first.Path, volume, first),
+                selected.length === 1 && canRead,
+                'link',
+                existingAccess,
+            ],
+            [
+                'Copy folder RSS link',
+                Rss,
+                () => copyLink('feed', first.Path, volume, first),
+                selected.length === 1 && first.Dir && list && canRead,
+                'link',
+                'Subscribe with a read-only app password for this drive.',
+            ],
+            [
+                mobile ? 'Show QR code' : 'Show private QR code',
+                QrCode,
+                () => showCopy(location.origin + '/item/' + first.ID),
+                linkable,
+                'link',
+                existingAccess,
+            ],
+        ];
+        return [
+            [
+                singleSong ? 'Play' : 'Open',
+                singleSong ? Play : FolderOpen,
+                () => (singleSong ? play(selected, 0, false, id) : enter(first)),
+                selected.length === 1 && (first.Dir || canRead),
+            ],
+            ['Preview', Eye, () => previewFile(first), singleSong],
+            [
+                'Compare photos',
+                Images,
+                () => compare({ items: selected, secondary: secondary ? id : undefined }),
+                canCompare(selected, canRead),
+            ],
+            [
+                'Show in folder',
+                Folder,
+                () => (other ? other.locate(first) : showInFolder(first.Path, id)),
+                searching && selected.length === 1,
+            ],
+            [
+                'Download',
+                Download,
+                () => save(selected, 'auto', id),
+                canRead && selected.length === 1 && !first.Dir,
+            ],
+            ...(canRead && selected.length === 1 && first.Photo?.Pair
+                ? [
+                      [
+                          'Download ' + pairType(first.Photo.Pair),
+                          FileDown,
+                          () => save([first.Photo!.Pair!], 'auto', id),
+                          true,
+                      ] as FileAction,
+                  ]
+                : []),
+            [
+                'Download archive',
+                FileArchive,
+                [
+                    ...(['zip', 'tar', 'tar.gz', 'tar.xz'] as const).map((format): FileAction => [
+                        'Download as ' + format.toUpperCase(),
+                        FileArchive,
+                        () => save(selected, format, id),
+                        true,
+                    ]),
+                    [
+                        'Prepare resumable ZIP',
+                        FileArchive,
+                        () =>
+                            queueJob({
+                                operation: {
+                                    volume: id,
+                                    op: 'archive',
+                                    paths: selected.map((item) => item.Path),
+                                    format: 'zip',
+                                },
+                            })
+                                .then(() =>
+                                    say({
+                                        status: 'info',
+                                        title: 'Preparing ZIP',
+                                        detail: 'Download it from Transfers within 24 hours.',
+                                    }),
+                                )
+                                .catch(error),
+                        true,
+                    ],
+                ],
+                list && canRead,
+            ],
+            [
+                secondary ? 'Open in main pane' : 'Open in second pane',
+                mobile ? Rows2 : Columns2,
+                () => (secondary ? open(first.Path, id) : setSecond({ id, path: first.Path })),
+                selected.length === 1 && first.Dir && !!(selectionRights & 1),
+            ],
+            ['Details', Info, pane.details, true],
+            ['Copy', Copy, () => hold('copy'), canRead, 'organize'],
+            ['Cut', Scissors, () => hold('move'), write && move, 'organize'],
+            [
+                selected.length > 1 ? 'Batch rename' : 'Rename',
+                Pencil,
+                () =>
+                    selected.length > 1
+                        ? renameBatch({ volume: id, paths: selected.map((it) => it.Path), secondary })
+                        : beginEdit({ op: 'rename', item: first }),
+                selected.length > 0 &&
+                    selected.length <= 5000 &&
+                    (selected.length > 1 || !offPage) &&
+                    write &&
+                    move,
+                'organize',
+            ],
+            [
+                starred ? 'Remove from favourites' : 'Add to favourites',
+                starred ? StarOff : Star,
+                () => saveFavourite(selected, starred),
+                selected.length > 0 && selected.length <= 500,
+                'organize',
+            ],
+            [
+                'Add to collection',
+                LibraryIcon,
+                () => library.edit({ ids: selected.map((it) => it.ID) }),
+                selected.length > 0 && selected.length <= 500,
+                'organize',
+            ],
+            [
+                'File history',
+                History,
+                () => go('history', first.Path, id),
+                !!volume?.HasHistory && selected.length === 1 && !first.Dir && canRead,
+            ],
+            ['Play selection', Play, () => play(selected, 0, false, id), songs && selected.length > 1],
+            [
+                'Create playlist',
+                ListMusic,
+                () => beginEdit({ op: 'playlist', tracks: selected }),
+                songs && write && selected.length <= 5000,
+            ],
+            ['Private links', Link2, privateLinks, linkable, 'link', existingAccess],
+            [
+                'Share publicly',
+                Globe,
+                () => share({ items: selected, rights: selectionRights, access: pane.access, secondary }),
+                canShare,
+                'share',
+                'Choose what guests can do with a public link.',
+            ],
+            [
+                'New folder with selection',
+                FolderPlus,
+                () => beginEdit({ op: 'group', paths: selected.map((x) => x.Path) }),
+                write && move && selected.length <= 5000,
+                'organize',
+            ],
+            [
+                'Delete',
+                Trash2,
+                () => (other ? remove({ volume, path: other.path, items: selected }) : confirmDelete(true)),
+                del,
+                'danger',
+            ],
+        ];
+    }
+    const sortDescription =
+        'Sorted by ' +
+        (sort === 'captured' ? 'capture date' : sort) +
+        ', ' +
+        (desc ? 'descending' : 'ascending');
     const options: FileAction[] =
         popup.value?.type === 'item'
-            ? actions
+            ? actionsFor({
+                  volume,
+                  selected,
+                  selectionRights,
+                  canRead,
+                  write,
+                  searching,
+                  offPage: !!offPage,
+                  details,
+                  enter,
+                  previewFile,
+                  hold,
+                  beginEdit,
+                  access: first ? access[first.Path] : undefined,
+              })
             : popup.value?.type === 'upload'
               ? [
-                    ['Upload files', FileUp, () => files.current?.click(), true],
-                    ['Upload folder', FolderUp, () => folder.current?.click(), true],
+                    ['Upload files', FileUp, () => pickUpload(files.current), canUpload],
+                    ['Upload folder', FolderUp, () => pickUpload(folder.current), canUpload],
                 ]
               : popup.value?.type === 'sort'
-                ? ['name', 'modified', 'size', 'type'].map((k) => [
-                      k[0].toUpperCase() + k.slice(1),
-                      sort === k ? (desc ? ArrowDown : ArrowUp) : ArrowUpDown,
-                      () => changeSort(k),
-                      true,
-                      undefined,
-                      k === sort ? sortDescription : undefined,
-                  ])
+                ? [
+                      [
+                          grid ? 'Thumbnail size' : 'List columns',
+                          SlidersHorizontal,
+                          () => showOptions(!viewOptions),
+                          true,
+                      ],
+                      ...Object.entries(sortFields).map(([k, label]): FileAction => [
+                          label,
+                          sort === k ? (desc ? ArrowDown : ArrowUp) : ArrowUpDown,
+                          () => changeSort(k),
+                          k !== 'captured' || read,
+                          'order',
+                          k === sort ? sortDescription : undefined,
+                      ]),
+                      [
+                          hideRaw ? 'Show paired RAWs' : browseLabels.HideRaw,
+                          hideRaw ? Eye : EyeOff,
+                          () => {
+                              setRevealing(undefined);
+                              browsing.save({ hideRaw: !hideRaw });
+                          },
+                          read && list,
+                      ],
+                      [
+                          showHidden ? 'Hide hidden files' : 'Show hidden files',
+                          showHidden ? EyeOff : Eye,
+                          toggleDots,
+                          !volume?.HiddenLocked,
+                      ],
+                      [
+                          showNotes ? 'Hide folder descriptions' : 'Show folder descriptions',
+                          showNotes ? EyeOff : Eye,
+                          () => {
+                              localStorage.setItem(noteSetting, showNotes ? '0' : '1');
+                              setNotes(!showNotes);
+                          },
+                          read && list,
+                      ],
+                      [
+                          'Reset folder view',
+                          RotateCcw,
+                          () => {
+                              setRevealing(undefined);
+                              browsing.save();
+                          },
+                          list &&
+                              (browsing.overridden ||
+                                  hideRaw !== browsing.hideRaw ||
+                                  !!(revealing && browsing.summary)),
+                          undefined,
+                          'Restore the default layout, sort order, RAW visibility and filters for this folder.',
+                      ],
+                  ]
                 : [
                       ['New folder', FolderPlus, () => beginEdit({ op: 'mkdir' }), write],
                       ['New file', FilePlus2, () => beginEdit({ op: 'create' }), write],
                       ['Paste here', ClipboardPaste, paste, canPaste],
+                      ['Paste from clipboard', ClipboardPaste, () => pasteDevice(), write],
                   ];
+    const backText = fromSecond
+        ? 'Back to second pane'
+        : fromFavourite
+          ? libraryID === 'favourites'
+              ? 'Back to favourites'
+              : 'Back to ' + libraryName
+          : 'Back to files';
+    const backInHeading = !!preview || queue || past || (detailView && !mobile);
     const backProps = {
-        tone: 'secondary' as const,
-        className: 'back-link',
-        ...hint('Back to files'),
-        'aria-label': 'Back to files',
-    };
+        tone: backInHeading ? 'quiet' : 'secondary',
+        className: backInHeading ? 'back-link icon-btn' : 'back-link',
+        ...(settings && !mobile ? hint(backText) : { title: backText }),
+        'aria-label': backText,
+    } as const;
     const backLabel = (
         <>
             <ArrowLeft />
-            <span>Back to files</span>
+            {!backInHeading && <span>{backText}</span>}
         </>
     );
     const back =
@@ -1126,7 +2384,7 @@ export default function Browser({
             <Button {...backProps} onClick={closeView}>
                 {backLabel}
             </Button>
-        ) : section ? (
+        ) : settings || queue || (past && workspace.retained.file) ? (
             <ActionLink {...link()} {...backProps}>
                 {backLabel}
             </ActionLink>
@@ -1156,8 +2414,29 @@ export default function Browser({
             </button>
         );
     }
-    const treeVisible = !queue && (mobile ? side : !collapsed);
-    const showTransfers = !hidden || (!queue && active.length > 0);
+    const treeVisible = !collection && (mobile ? side : !collapsed);
+    const splitToggle = !hidden && list && (
+        <Icon
+            label={split ? 'Close split view' : 'Split view'}
+            icon={mobile ? Rows2 : Columns2}
+            active={split}
+            aria-pressed={split}
+            onClick={() => setSecond(split ? undefined : { id, path })}
+        />
+    );
+    const showTransfers = !hidden || saved || (!queue && active.length > 0);
+    const drawerToggle = mobile && (
+        <div className="drawer-toggle">
+            <Icon
+                ref={drawerButton}
+                aria-expanded={side}
+                aria-controls="sidebar"
+                label="Toggle sidebar"
+                icon={PanelLeft}
+                onClick={() => toggle(!side)}
+            />
+        </div>
+    );
     const nav = (
         <>
             <div className="sidebar-heading between">
@@ -1176,7 +2455,7 @@ export default function Browser({
                     />
                 )}
             </div>
-            {!mobile && back}
+            {settings && back}
             {settings ? (
                 <nav className="nav admin-links" aria-label={workspace.area}>
                     <p className="nav-label">{workspace.area}</p>
@@ -1185,17 +2464,51 @@ export default function Browser({
             ) : (
                 <div className="sidebar-files">
                     <div className="sidebar-scroll">
-                        {volumes.length > 0 && (
+                        {(volumes.length > 0 || saved) && (
                             <nav className="nav" aria-label="Locations">
                                 <p className="nav-label">Locations</p>
                                 {sharedDrives.map(driveButton)}
                                 {home && driveButton(home)}
+                                {(past || historyDrives.length > 0) && (
+                                    <a
+                                        {...link('history', historyID)}
+                                        {...hint('Trash and versions')}
+                                        aria-label="Trash and versions"
+                                        aria-current={past ? 'page' : undefined}
+                                    >
+                                        <History />
+                                        <span className="truncate">Trash and versions</span>
+                                    </a>
+                                )}
+                                {(saved || volumes.some((v) => v.Rights & 1)) && (
+                                    <LibraryLinks
+                                        library={library}
+                                        workspace={workspace}
+                                        active={favourites}
+                                        hint={hint}
+                                        refresh={refreshHistory}
+                                        apply={(row) => {
+                                            if (!row.search || !open(row.path, row.volume, true)) return;
+                                            search(row.search.query);
+                                            query(row.search.query);
+                                            filter(row.search.filters);
+                                        }}
+                                    />
+                                )}
                             </nav>
                         )}
-                        <div className="tree-wrap" hidden={queue} inert={!treeVisible}>
+                        <div className="tree-wrap" hidden={collection} inert={!treeVisible}>
                             {list && (
                                 <Tree
-                                    {...{ path: '', volume: id, current: path, open, version, drop }}
+                                    {...{
+                                        path: '',
+                                        volume: id,
+                                        current: path,
+                                        open,
+                                        version,
+                                        drop,
+                                        showHidden,
+                                    }}
                                     listingFailed={!!loadError}
                                     currentHasSubfolders={folderWithChildren === path}
                                     visible={treeVisible}
@@ -1213,12 +2526,7 @@ export default function Browser({
         </>
     );
     return (
-        <main
-            className={'shell' + (side ? ' switched' : '') + (collapsed ? ' collapsed' : '')}
-            // WebKit can match :focus-visible when navigation moves focus after a pointer click.
-            onPointerDownCapture={(e) => e.currentTarget.setAttribute('data-pointer', '')}
-            onKeyDownCapture={(e) => e.currentTarget.removeAttribute('data-pointer')}
-        >
+        <main className={'shell' + (side ? ' switched' : '') + (collapsed ? ' collapsed' : '')}>
             <button
                 className="skip"
                 hidden={side}
@@ -1236,25 +2544,59 @@ export default function Browser({
                 {nav}
             </ResizablePanel>
             <section ref={workspacePane} className="workspace glass" inert={side}>
-                {(showTransfers || queue || mobile) && (
+                {(showTransfers || queue || (mobile && !preview)) && (
                     <header>
-                        <div className="drawer-toggle">
-                            <Icon
-                                ref={drawerButton}
-                                aria-expanded={side}
-                                aria-controls="sidebar"
-                                label="Toggle sidebar"
-                                icon={PanelLeft}
-                                onClick={() => toggle(!side)}
-                            />
-                        </div>
-                        {mobile && back}
-                        {((!hidden && list) || queue) && (
-                            <div className="finder">
+                        {drawerToggle}
+                        {mobile && settings && (
+                            <ActionLink
+                                {...link()}
+                                className="back-link icon-btn"
+                                tone="quiet"
+                                aria-label="Back to files"
+                                title="Back to files"
+                            >
+                                <ArrowLeft />
+                            </ActionLink>
+                        )}
+                        {mobile && settings && <strong className="truncate">{workspace.area}</strong>}
+                        {mobile && detailView && back}
+                        {((!hidden && list) || queue || favourites || (past && historyDrive)) && (
+                            <Finder
+                                key={collection ? section : JSON.stringify([id, path, read])}
+                                tools={
+                                    collection
+                                        ? undefined
+                                        : {
+                                              volume,
+                                              term: input,
+                                              volumes,
+                                              location: destination,
+                                              filters,
+                                              apply: (next) => {
+                                                  reveal(undefined);
+                                                  filter(next);
+                                              },
+                                              locate: showInFolder,
+                                              issues: () => {
+                                                  open('');
+                                                  filter({ integrity: '1' });
+                                              },
+                                              refresh: refreshHistory,
+                                          }
+                                }
+                            >
                                 <Search />
                                 <input
-                                    placeholder={queue ? 'Search transfers…' : 'Search in ' + scope}
-                                    title={queue ? searchLabel : 'Search in ' + scope + ' and subfolders'}
+                                    placeholder={
+                                        mobile && collection
+                                            ? 'Search'
+                                            : collection
+                                              ? searchLabel + '…'
+                                              : 'Search in ' + scope
+                                    }
+                                    title={
+                                        collection ? searchLabel : 'Search in ' + scope + ' and subfolders'
+                                    }
                                     name="search"
                                     autoComplete="off"
                                     autoCapitalize="none"
@@ -1263,6 +2605,26 @@ export default function Browser({
                                     spellCheck={false}
                                     onKeyDown={(e) => {
                                         if (e.nativeEvent.isComposing) return;
+                                        if (
+                                            e.key === 'ArrowDown' &&
+                                            !e.altKey &&
+                                            !e.ctrlKey &&
+                                            !e.metaKey &&
+                                            !e.shiftKey &&
+                                            (favourites || !collection)
+                                        ) {
+                                            e.preventDefault();
+                                            if (
+                                                !favourites &&
+                                                (input.trim() !== q || loading || loadedScope !== scopeKey)
+                                            ) {
+                                                pendingSearchFocus.current = true;
+                                            } else
+                                                workspacePane.current
+                                                    ?.querySelector<HTMLElement>(pane + ' .entry .filename')
+                                                    ?.focus();
+                                            return;
+                                        }
                                         if (e.key === 'Enter' && matchMedia('(pointer: coarse)').matches) {
                                             // Results update as you type. Dismiss the keyboard to reveal them.
                                             e.preventDefault();
@@ -1271,29 +2633,111 @@ export default function Browser({
                                         }
                                         if (e.key !== 'Escape') return;
                                         e.preventDefault();
-                                        if (searchText) clearSearch();
+                                        if (searchText || (!collection && filters)) clearSearch();
                                         else workspacePane.current?.querySelector<HTMLElement>(pane)?.focus();
                                     }}
                                     aria-label={searchLabel}
                                     value={searchText}
                                     ref={finder}
-                                    onChange={(e) => (queue ? filterTransfers : search)(e.target.value)}
+                                    onBlur={() => {
+                                        pendingSearchFocus.current = false;
+                                    }}
+                                    onChange={(e) =>
+                                        (saved ? filterSaved : queue ? filterTransfers : search)(
+                                            e.target.value,
+                                        )
+                                    }
                                 />
                                 {searchText ? (
                                     <Icon label="Clear search" icon={X} onClick={clearSearch} />
                                 ) : (
                                     <kbd>{shortcuts.Search}</kbd>
                                 )}
-                            </div>
+                            </Finder>
                         )}
+                        {mobile && foldTools && !hidden && list && (
+                            <Button
+                                className="folder-tools-toggle"
+                                tone="secondary"
+                                aria-expanded={folderTools}
+                                onClick={() => showFolderTools(!folderTools)}
+                            >
+                                Folder tools <ChevronDown />
+                            </Button>
+                        )}
+                        {!!recentActions.actions.length && !hidden && (
+                            <UndoList actions={recentActions.actions} undo={reverse} busy={undoing} />
+                        )}
+                        {!mobile && splitToggle}{' '}
                         {showTransfers && (
-                            <TransferIndicator unfinished={unfinished} active={active} link={link} />
+                            <TransferIndicator
+                                unfinished={unfinished + jobs.running}
+                                active={active}
+                                link={link}
+                                checks={checks}
+                            />
                         )}
                     </header>
                 )}
+                {past && (
+                    <DriveHistory
+                        key={JSON.stringify([historyID, workspace.retained.file])}
+                        back={back}
+                        volumes={historyDrives}
+                        volume={historyDrive}
+                        admin={profile.user.Admin}
+                        requested={workspace.retained.volume ?? undefined}
+                        file={workspace.retained.file}
+                        choose={(next) => go('history', undefined, next)}
+                        query={savedSearch}
+                        refresh={props.refresh}
+                    />
+                )}
+                {keepFavourites && (
+                    <Favourites
+                        flushRecent={visits.flush}
+                        hidden={!favourites}
+                        key={libraryID}
+                        id={libraryID}
+                        title={libraryName}
+                        removed={(item, endpoint, collection) =>
+                            say({
+                                status: 'success',
+                                title: 'Removed from ' + collection,
+                                detail: item.Name,
+                                undo: { endpoint, id: item.ID, collection },
+                            })
+                        }
+                        {...{ volumes, version, error }}
+                        grid={savedView.grid}
+                        view={(grid) => savedView.save({ grid })}
+                        query={savedSearch}
+                        refresh={refreshHistory}
+                        locate={({ volume, item }, parent, origin) => {
+                            // A preview is a temporary view. Only explicit navigation
+                            // changes the working folder or the next upload destination.
+                            if (!parent && !item.Dir && (item.Rights ?? 0) & 2) {
+                                if (kind(item.Name, true) === 'audio') return play([item], 0, false, volume);
+                                returnFocus.current = origin;
+                                showFile({ preview: item.ID, direct: item, fromFavourite: volume });
+                                return;
+                            }
+                            localStorage.setItem('volume:' + profile.user.ID, volume);
+                            if (!showHidden && item.Path.split('/').some((n) => n.startsWith('.')))
+                                showDots(true);
+                            if (!parent && item.Dir) open(item.Path, volume);
+                            else showInFolder(item.Path, volume);
+                        }}
+                    />
+                )}
                 {queue && (
                     <Transfers
-                        {...{ profile, uploads, link, active, showInFolder }}
+                        jobs={jobs}
+                        {...{ profile, uploads, active, showInFolder, back, checks, forgetCheck }}
+                        retryCheck={(id) => {
+                            const check = checks.find((c) => c.id === id && c.failure);
+                            if (check) checkUpload(check).catch(error);
+                        }}
                         query={transferSearch}
                         focusKey={transferFocus}
                         refresh={refreshHistory}
@@ -1301,7 +2745,11 @@ export default function Browser({
                 )}
                 {settings && (
                     <>
-                        <nav className="admin-tabs" aria-label={workspace.area}>
+                        <nav
+                            className="admin-tabs"
+                            aria-label={workspace.area}
+                            data-admin={!personal(settings) || undefined}
+                        >
                             <SettingsLinks {...workspace} />
                         </nav>
                         {personal(settings) ? (
@@ -1311,19 +2759,45 @@ export default function Browser({
                                 {...{ profile, signOut, reload, workspace }}
                             />
                         ) : (
-                            <Admin key={settings} go={go} {...props} tab={settings} />
+                            <Admin
+                                key={isServerSection(settings) ? 'server-settings' : settings}
+                                workspace={workspace}
+                                {...props}
+                                tab={settings}
+                                defaults={profile.browsing}
+                            />
                         )}
                     </>
                 )}
-                {preview && (
+                {library.draft && (
+                    <CollectionEditor
+                        {...library}
+                        draft={library.draft}
+                        close={() => library.edit(undefined)}
+                        done={(text, deleted) => {
+                            library.edit(undefined);
+                            if (favourites && deleted === libraryID) go('favourites');
+                            refreshHistory();
+                            say({ status: 'success', title: text });
+                        }}
+                    />
+                )}
+                {preview && viewerDrive && (
                     <Viewer
+                        opened={(p) => open(p, viewerDrive.ID)}
                         file={preview}
-                        volume={volume.Name}
+                        back={back}
+                        drawer={!showTransfers && drawerToggle}
+                        changed={refreshHistory}
+                        play={play}
+                        volume={viewerDrive.Name}
                         index={previewIndex}
                         count={standalone ? 1 : total - items.length + previewFiles.length}
-                        disabledNext={previewIndex === previewFiles.length - 1}
+                        disabledNext={!retryNext && previewIndex === previewFiles.length - 1}
+                        retryNext={retryNext}
                         step={step}
-                        save={() => save([preview])}
+                        editMarkings={editMarkings}
+                        save={(shown) => save([shown], 'auto', viewerDrive.ID)}
                     />
                 )}
                 <div className="body" style={{ display: hidden ? 'none' : undefined }}>
@@ -1332,10 +2806,7 @@ export default function Browser({
                         hidden
                         multiple
                         type="file"
-                        onChange={(e) => {
-                            enqueue(e.target.files);
-                            e.target.value = '';
-                        }}
+                        onChange={(e) => pickedUpload(e.currentTarget)}
                     />
                     <input
                         ref={folder}
@@ -1343,31 +2814,122 @@ export default function Browser({
                         multiple
                         type="file"
                         {...{ webkitdirectory: '' }}
-                        onChange={(e) => {
-                            enqueue(e.target.files);
-                            e.target.value = '';
-                        }}
+                        onChange={(e) => pickedUpload(e.currentTarget)}
                     />
                     <FileToolbar
                         {...{
                             parts,
                             open,
                             drop,
-                            q,
+                            searching,
                             grid,
                             view,
                             write,
+                            canUpload,
                             storageFull,
                             sortDescription,
                             itemCount,
+                            mobile,
                             trigger,
                         }}
                         volume={volume}
+                        triggerNew={secondaryUpload ? secondMenu.trigger : trigger}
+                        uploadDestination={split ? uploadName : undefined}
                         inspecting={inspecting}
+                        navigation={
+                            list && (
+                                <>
+                                    {' '}
+                                    <PathEditor
+                                        key={id + ':' + path}
+                                        volume={id}
+                                        name={volume.Name}
+                                        path={path}
+                                        open={open}
+                                        hidden={showHidden}
+                                    />
+                                    {mobile && splitToggle}
+                                </>
+                            )
+                        }
+                        selectionMenu={
+                            <FileSelect
+                                read={read}
+                                total={total}
+                                key={scopeKey}
+                                query={listingParams}
+                                searching={searching}
+                                disabled={
+                                    loading ||
+                                    !!loadError ||
+                                    !!editing ||
+                                    !!section ||
+                                    loadedScope !== scopeKey
+                                }
+                                pending={edits}
+                                replacing={!!selected.length}
+                                select={select}
+                            />
+                        }
                         toggleDetails={list ? () => details(!inspecting) : undefined}
                         refresh={props.refresh}
-                        status={<LinkStatus access={access[path]} />}
+                        status={
+                            <>
+                                {!write && list && !searching && (
+                                    <small className="shrink-0 muted" role="status">
+                                        {rights & 8 ? 'No uploads' : !read ? 'List only' : 'Read only'}
+                                    </small>
+                                )}
+                                {searching && list && (
+                                    <Icon
+                                        label="Save smart folder"
+                                        icon={FolderSearch}
+                                        onClick={() =>
+                                            library.edit({
+                                                smart: { volume: id, path, search: { query: q, filters } },
+                                            })
+                                        }
+                                    />
+                                )}
+                                <LinkStatus access={access[path]} />
+                            </>
+                        }
                     />
+                    {viewOptions && list && (
+                        <FolderOptions
+                            {...{ grid, density, columns }}
+                            save={browsing.save}
+                            close={() => showOptions(false)}
+                        />
+                    )}
+                    {(filters || folderFilters || sort === 'captured') && list && (
+                        <div className="search-summary">
+                            {folderFilters && (
+                                <div className="applied-filters">
+                                    <span className="truncate pl-3" title={folderFilters}>
+                                        Folder filters · {folderFilters}
+                                    </span>
+                                    <Icon
+                                        label="Clear folder filters"
+                                        icon={X}
+                                        onClick={() => browsing.save({ skipFilters: true })}
+                                    />
+                                </div>
+                            )}
+                            {filters && <ActiveFilters filters={filters} clear={() => filter(undefined)} />}
+                            {!hidden && (
+                                <IndexHint
+                                    key={id + version}
+                                    volume={id}
+                                    content={
+                                        read &&
+                                        (sort === 'captured' || !!folderFilters || contentFilter(filters))
+                                    }
+                                    refresh={refreshHistory}
+                                />
+                            )}
+                        </div>
+                    )}
                     {revealTarget &&
                         !loading &&
                         !loadError &&
@@ -1378,11 +2940,7 @@ export default function Browser({
                                     {cursor ? 'Looking for ' : 'Item unavailable · '}
                                     <bdi>{revealTarget.split('/').pop()}</bdi>
                                 </div>
-                                {cursor && (
-                                    <Button tone="secondary" compact onClick={() => load(cursor)}>
-                                        Load next page
-                                    </Button>
-                                )}
+
                                 <Icon
                                     icon={X}
                                     label="Dismiss item search"
@@ -1391,34 +2949,80 @@ export default function Browser({
                             </div>
                         )}
                     {clip && (
-                        <div className="clipboard">
+                        <div className="clipboard" ref={clipboardBar} tabIndex={-1}>
                             <div className="min-w-0 flex-1">
-                                <strong>
-                                    {clip.op === 'copy' ? 'Copy' : 'Move'}{' '}
-                                    {clip.paths.length === 1 ? (
-                                        <bdi>{clip.paths[0].split('/').pop()}</bdi>
-                                    ) : (
-                                        clip.paths.length + ' items'
-                                    )}
-                                </strong>
-                                <small>
-                                    From {clip.source}
-                                    {clip.volume !== id
-                                        ? ' · Return to the source drive to paste.'
-                                        : !canPaste
-                                          ? ' · Access changed. Pasting is unavailable.'
-                                          : ''}
-                                </small>
-                                {q && canPaste && (
-                                    <small>
-                                        To <bdi>{destination}</bdi>
-                                    </small>
+                                {clipName ? (
+                                    <details className="clip-name" key={clip.paths[0]}>
+                                        <summary aria-label={clipAction + ' ' + clipName} title={clipName}>
+                                            {clipAction}
+                                            <FileLabel
+                                                item={{ Name: clipName, Dir: clip.directory }}
+                                                compact
+                                            />
+                                            <ChevronRight />
+                                        </summary>
+                                        <bdi>{clipName}</bdi>
+                                    </details>
+                                ) : (
+                                    <strong>
+                                        {clipAction} {clip.paths.length} items
+                                    </strong>
                                 )}
+                                <div className="clip-location">
+                                    <label className="flex gap-2 items-center">
+                                        <input
+                                            type="checkbox"
+                                            checked={later}
+                                            onChange={(e) => runLater(e.target.checked)}
+                                        />
+                                        Run in background
+                                    </label>
+                                    <small>
+                                        From <bdi>{clip.source}</bdi>
+                                        {!split &&
+                                            !canPaste &&
+                                            !pasteHint &&
+                                            (clip.volume !== id &&
+                                            clip.op === 'move' &&
+                                            (sourceRights & pasteRights) !== pasteRights
+                                                ? ' · Moving across drives also requires Read and Delete on the source.'
+                                                : ' · Pasting is unavailable here.')}
+                                    </small>
+                                    {(!split || mobile) && pasteHint && (
+                                        <small role="status">{pasteHint}</small>
+                                    )}
+                                    {(split || searching || clip.volume !== id) && canPaste && (
+                                        <small>
+                                            To <bdi>{destination}</bdi>
+                                        </small>
+                                    )}
+                                </div>
                             </div>
                             {canPaste && (
-                                <Button compact onClick={paste} aria-label="Paste">
+                                <Button
+                                    ref={pasteButton}
+                                    compact
+                                    onClick={paste}
+                                    disabled={pasting}
+                                    aria-label={
+                                        split && !pasting
+                                            ? 'Paste into ' + (path.split('/').at(-1) || volume.Name)
+                                            : undefined
+                                    }
+                                    title={split ? 'Paste into ' + destination : undefined}
+                                >
                                     <ClipboardPaste />
-                                    Paste here
+                                    {pasting ? (
+                                        'Pasting…'
+                                    ) : split && mobile ? (
+                                        'Paste'
+                                    ) : split ? (
+                                        <span className="truncate">
+                                            Paste into {path.split('/').at(-1) || volume.Name}
+                                        </span>
+                                    ) : (
+                                        'Paste here'
+                                    )}
                                 </Button>
                             )}
                             <Icon label="Cancel paste" icon={X} onClick={() => copy(undefined)} />
@@ -1429,8 +3033,13 @@ export default function Browser({
                         <div className="batch-result">
                             <div className="between">
                                 <div role="alert">
-                                    {batch.failed} of {batch.chosen.length} completed ·{' '}
-                                    {batch.chosen[batch.failed]} — {batch.error}
+                                    {batch.completed} of {batch.chosen.length} completed ·{' '}
+                                    {batch.skipped.size} skipped · 1 failed · {batch.retry.length - 1} not
+                                    attempted
+                                    <p>
+                                        <bdi>{batch.chosen[batch.failed]}</bdi> — {batch.error}
+                                    </p>
+                                    <small>Check the failed item for partial changes before retrying.</small>
                                 </div>
                                 <Icon
                                     label="Dismiss batch result"
@@ -1445,12 +3054,19 @@ export default function Browser({
                                         tone="secondary"
                                         onClick={() => {
                                             report(undefined);
-                                            act(batch.op, batch.to, '', batch.chosen.slice(batch.failed));
+                                            act(
+                                                batch.op,
+                                                batch.to,
+                                                '',
+                                                batch.retry,
+                                                batch.from,
+                                                batch.target,
+                                            );
                                         }}
                                     >
                                         Retry remaining
                                     </Button>
-                                    {batch.failed + 1 < batch.chosen.length && (
+                                    {batch.retry.length > 1 && (
                                         <Button
                                             compact
                                             tone="quiet"
@@ -1460,7 +3076,9 @@ export default function Browser({
                                                     batch.op,
                                                     batch.to,
                                                     '',
-                                                    batch.chosen.slice(batch.failed + 1),
+                                                    batch.retry.slice(1),
+                                                    batch.from,
+                                                    batch.target,
                                                 );
                                             }}
                                         >
@@ -1475,23 +3093,68 @@ export default function Browser({
                             <details>
                                 <summary>
                                     Review {batch.op} results
-                                    {batch.op !== 'delete' && ' in ' + join(volume.Name, batch.to)}
+                                    {batch.op !== 'delete' &&
+                                        ' in ' +
+                                            join(
+                                                volumes.find((v) => v.ID === batch.target)?.Name ?? '',
+                                                batch.to,
+                                            )}
                                 </summary>
                                 {batch.chosen.map((p, i) => (
                                     <small key={i}>
-                                        {i < batch.failed
-                                            ? 'Completed'
-                                            : i === batch.failed
-                                              ? 'Failed'
-                                              : 'Not attempted'}{' '}
+                                        {batch.skipped.has(i)
+                                            ? 'Skipped'
+                                            : i < batch.failed
+                                              ? 'Completed'
+                                              : i === batch.failed
+                                                ? 'Failed'
+                                                : 'Not attempted'}{' '}
                                         · {p}
                                     </small>
                                 ))}
                             </details>
                         </div>
                     )}
-                    <div className="directory">
-                        <div className="file-area" data-search={q ? '' : undefined}>
+                    <div
+                        className="directory"
+                        data-split={split || undefined}
+                        data-stacked={(split && stacked) || undefined}
+                        data-active-pane={split ? (secondaryUpload ? 'second' : 'main') : undefined}
+                        onPointerDownCapture={focusPane}
+                        onFocusCapture={focusPane}
+                    >
+                        <div
+                            className="file-area"
+                            data-search={searching ? '' : undefined}
+                            data-no-date={!(columns & 1) || undefined}
+                            data-no-size={!(columns & 2) || undefined}
+                            data-no-type={!(columns & 4) || undefined}
+                            style={
+                                grid && density !== 100
+                                    ? ({ '--density': density / 100 } as React.CSSProperties)
+                                    : undefined
+                            }
+                        >
+                            {showNotes &&
+                                read &&
+                                list &&
+                                !hidden &&
+                                !searching &&
+                                loadedScope === scopeKey &&
+                                !loadError && (
+                                    <FolderDescription
+                                        key={JSON.stringify([id, path, volume.RulesRevision])}
+                                        volume={id}
+                                        path={path}
+                                        version={version}
+                                        stacked={stacked && split}
+                                        open={(item, origin) => {
+                                            scrollPosition.current = scroll.current?.scrollTop ?? 0;
+                                            returnFocus.current = origin;
+                                            showFile({ preview: item.ID, description: item });
+                                        }}
+                                    />
+                                )}
                             {!grid && list && (
                                 <div className="row labels">
                                     <input
@@ -1504,7 +3167,12 @@ export default function Browser({
                                         aria-label="Select loaded items"
                                         onChange={selectAll}
                                     />
-                                    {['name', 'modified', 'size', 'type'].map((k) => (
+                                    {[
+                                        'name',
+                                        sort === 'captured' ? 'captured' : 'modified',
+                                        'size',
+                                        'type',
+                                    ].map((k) => (
                                         <button
                                             key={k}
                                             aria-description={
@@ -1523,20 +3191,23 @@ export default function Browser({
                                 </div>
                             )}
                             <div
-                                key={JSON.stringify([id, path, q])}
+                                key={JSON.stringify([id, path, q, filters])}
                                 className={
                                     'listing ' +
                                     (grid && list ? 'grid-view ' : 'list-view ') +
                                     (drag !== undefined ? 'drag' : '')
                                 }
                                 ref={scroll}
+                                data-loaded={items.length}
+                                data-windowed={total > 500 || undefined}
                                 tabIndex={0}
                                 role="region"
-                                aria-label={q ? 'Search results' : 'Files'}
+                                aria-label={searching ? 'Search results' : 'Files'}
                                 aria-busy={loading}
                                 onKeyDown={editing || deleting ? undefined : navigateFiles}
                                 onScroll={(e) => {
-                                    if (!hidden) scrollPosition.current = e.currentTarget.scrollTop;
+                                    if (!hidden && !returning.current && loadedScope === scopeKey)
+                                        position.top = scrollPosition.current = e.currentTarget.scrollTop;
                                 }}
                                 onDragOver={(e) => {
                                     e.preventDefault();
@@ -1558,85 +3229,111 @@ export default function Browser({
                                 }}
                             >
                                 {editing && editing.op !== 'rename' && editor(editing)}
-                                {items.map((f, i) => {
-                                    if (editing?.op === 'rename' && editing.item.ID === f.ID)
-                                        return editor(editing);
-                                    const chosen = selectedSet.has(f.ID);
-                                    return (
-                                        <div
-                                            key={f.ID}
-                                            data-destination={f.Dir ? f.Path : undefined}
-                                            draggable={write && del}
-                                            onDragStart={(e) => {
-                                                e.dataTransfer.setData(
-                                                    'application/x-lunaris',
-                                                    JSON.stringify(chosen ? paths : [f.Path]),
-                                                );
-                                                if (!chosen) select([f]);
-                                            }}
-                                            onDrop={f.Dir ? (e) => drop(e, f.Path) : undefined}
-                                            className={'row entry ' + (chosen ? 'chosen' : '')}
-                                            onContextMenu={(e) => {
-                                                e.preventDefault();
-                                                e.stopPropagation();
-                                                if (!chosen) select([f]);
-                                                context('item', e);
-                                            }}
-                                            onClick={(e) => {
-                                                if (
-                                                    (e.target as Element).closest('.filename') &&
-                                                    !e.metaKey &&
-                                                    !e.shiftKey &&
-                                                    !e.ctrlKey
-                                                ) {
-                                                    closeMenu();
-                                                    enter(f);
-                                                } else mark(f, i, e.shiftKey);
-                                            }}
-                                            onDoubleClick={(e) => {
-                                                if (!(e.target as Element).closest('button,input')) enter(f);
-                                            }}
-                                        >
-                                            <input
-                                                type="checkbox"
-                                                aria-label={'Select ' + (q ? f.Path : f.Name)}
-                                                checked={chosen}
-                                                onClick={(e) => e.stopPropagation()}
-                                                onChange={(e) =>
-                                                    mark(
-                                                        f,
-                                                        i,
-                                                        e.nativeEvent instanceof MouseEvent &&
-                                                            e.nativeEvent.shiftKey,
-                                                    )
+                                <FileRows
+                                    items={items}
+                                    root={scroll}
+                                    hidden={hidden}
+                                    windowed={total > 500}
+                                    freeze={!!editing}
+                                >
+                                    {(f, i) => {
+                                        if (editing?.op === 'rename' && editing.item.ID === f.ID)
+                                            return editor(editing);
+                                        const chosen = selectedSet.has(f.ID);
+                                        return (
+                                            <div
+                                                key={f.ID}
+                                                data-file-index={i}
+                                                onFocus={() => {
+                                                    position.focused = f.ID;
+                                                }}
+                                                data-destination={f.Dir ? f.Path : undefined}
+                                                draggable={
+                                                    chosen
+                                                        ? write && move
+                                                        : ((f.Rights ?? rights) & 36) === 36
                                                 }
-                                            />
-                                            <FileCells
-                                                access={access[f.Path]}
-                                                item={f}
-                                                grid={grid}
-                                                read={read}
-                                                search={!!q}
-                                            />
-                                            <button
-                                                className="more"
-                                                aria-label={
-                                                    'Actions for ' +
-                                                    (chosen && selected.length > 1
-                                                        ? selectionName
-                                                        : q
-                                                          ? f.Path
-                                                          : f.Name)
-                                                }
-                                                {...trigger('item', f.ID, () => {
+                                                onDragStart={(e) => {
+                                                    internalDrag.current = {
+                                                        volume: id,
+                                                        paths: chosen ? paths : [f.Path],
+                                                    };
+                                                    e.dataTransfer.setData(
+                                                        'application/x-lunaris',
+                                                        'selection',
+                                                    );
                                                     if (!chosen) select([f]);
-                                                })}
+                                                }}
+                                                onDragEnd={() => (internalDrag.current = null)}
+                                                onDrop={f.Dir ? (e) => drop(e, f.Path) : undefined}
+                                                className={'row entry ' + (chosen ? 'chosen' : '')}
+                                                onContextMenu={(e) => {
+                                                    e.preventDefault();
+                                                    e.stopPropagation();
+                                                    context('item', e, targetForMenu(f));
+                                                }}
+                                                onClick={(e) => {
+                                                    if (
+                                                        (e.target as Element).closest('.filename') &&
+                                                        !e.metaKey &&
+                                                        !e.shiftKey &&
+                                                        !e.ctrlKey
+                                                    ) {
+                                                        closeMenu();
+                                                        enter(f);
+                                                    } else mark(f, i, e.shiftKey);
+                                                }}
+                                                onDoubleClick={(e) => {
+                                                    if (!(e.target as Element).closest('button,input'))
+                                                        enter(f);
+                                                }}
                                             >
-                                                <Ellipsis />
-                                            </button>
-                                        </div>
-                                    );
-                                })}
+                                                <input
+                                                    type="checkbox"
+                                                    aria-label={'Select ' + (searching ? f.Path : f.Name)}
+                                                    checked={chosen}
+                                                    onClick={(e) => e.stopPropagation()}
+                                                    onChange={(e) =>
+                                                        mark(
+                                                            f,
+                                                            i,
+                                                            e.nativeEvent instanceof MouseEvent &&
+                                                                e.nativeEvent.shiftKey,
+                                                        )
+                                                    }
+                                                />
+                                                <FileCells
+                                                    captureSort={sort === 'captured'}
+                                                    access={access[f.Path]}
+                                                    hint={hints.get(f.Name)}
+                                                    item={f}
+                                                    grid={grid}
+                                                    read={!!((f.Rights ?? rights) & 2)}
+                                                    search={searching}
+                                                    duplicateGroup={
+                                                        f.Duplicate
+                                                            ? duplicateGroups.get(f.Duplicate)
+                                                            : undefined
+                                                    }
+                                                />
+                                                <button
+                                                    className="more"
+                                                    aria-label={
+                                                        'Actions for ' +
+                                                        (chosen && selected.length > 1
+                                                            ? selectionName
+                                                            : searching
+                                                              ? f.Path
+                                                              : f.Name)
+                                                    }
+                                                    {...trigger('item', f.ID, () => targetForMenu(f))}
+                                                >
+                                                    <Ellipsis />
+                                                </button>
+                                            </div>
+                                        );
+                                    }}
+                                </FileRows>
                                 {loadError && (
                                     <div className={items.length ? 'load-error' : 'empty'} role="alert">
                                         <CircleAlert />
@@ -1651,19 +3348,18 @@ export default function Browser({
                                         </Button>
                                     </div>
                                 )}
-                                {cursor && !loadError && (
-                                    <Button
-                                        tone="secondary"
-                                        className="my-1"
-                                        disabled={loading}
-                                        onClick={() => load(cursor)}
-                                    >
-                                        {loading ? 'Loading…' : 'Load more'}
-                                    </Button>
+                                {cursor && !loadError && loadedScope === scopeKey && (
+                                    <MoreFiles
+                                        cursor={cursor}
+                                        loading={loading || hidden || !!revealTarget}
+                                        load={load}
+                                    />
                                 )}
                                 {!items.length && !editing && !loadError && (
                                     <div className="empty" role="status">
-                                        <div className="empty-symbol">{q ? <Search /> : <FolderOpen />}</div>
+                                        <div className="empty-symbol">
+                                            {searching ? <Search /> : <FolderOpen />}
+                                        </div>
                                         <h2>
                                             {loading
                                                 ? 'Loading…'
@@ -1673,7 +3369,7 @@ export default function Browser({
                                                     ? write
                                                         ? 'Upload to ' + volume.Name
                                                         : 'Browsing unavailable'
-                                                    : q
+                                                    : searching || folderFilters
                                                       ? 'No matches'
                                                       : 'This folder is empty'}
                                         </h2>
@@ -1682,15 +3378,22 @@ export default function Browser({
                                                 You can add files and folders here. Existing files are hidden.
                                             </p>
                                         )}
-                                        {!loading && write && !q && (
+                                        {!loading && write && !searching && !folderFilters && (
                                             <p>
                                                 {storageFull
                                                     ? 'Storage full. Free up space before uploading.'
                                                     : 'Drop files here or use Upload to get started.'}
                                             </p>
                                         )}
-                                        {!loading && q && list && (
-                                            <Button tone="secondary" onClick={clearSearch}>
+                                        {!loading && (searching || folderFilters) && list && (
+                                            <Button
+                                                tone="secondary"
+                                                onClick={() => {
+                                                    if (browsing.summary)
+                                                        browsing.save({ skipFilters: true });
+                                                    clearSearch();
+                                                }}
+                                            >
                                                 Show all files
                                             </Button>
                                         )}
@@ -1707,50 +3410,103 @@ export default function Browser({
                                 </div>
                             )}
                             {deleting && first && del && (
-                                <Confirmation
-                                    icon={Trash2}
-                                    title={
-                                        selected.length === 1
-                                            ? first.Dir
-                                                ? 'Delete folder?'
-                                                : 'Delete file?'
-                                            : 'Delete ' + selected.length + ' items?'
-                                    }
-                                    action="Delete"
-                                    onCancel={() => confirmDelete(false)}
-                                    confirm={() => act('delete')}
-                                >
-                                    {selected.length === 1 ? (
-                                        <>
-                                            Permanently delete <b>{join(volume.Name, first.Path)}</b>
-                                            {first.Dir && ' and all its contents'}?
-                                        </>
-                                    ) : (
-                                        <DeleteTargets items={selected} volume={volume.Name} />
-                                    )}{' '}
-                                    This cannot be undone.
-                                </Confirmation>
+                                <DeleteDialog
+                                    volume={volume}
+                                    selected={selected}
+                                    cancel={() => confirmDelete(false)}
+                                    confirm={(bg) => act('delete', path, '', paths, id, id, false, bg)}
+                                />
                             )}
-                            {first && !editing ? (
-                                <div className="selection" role="group" aria-label="Selection actions">
-                                    <Icon label="Clear selection" icon={X} onClick={() => select([])} />
+                            {removing && (
+                                <DeleteDialog
+                                    volume={removing.volume}
+                                    selected={removing.items}
+                                    cancel={() => remove(undefined)}
+                                    confirm={(bg) =>
+                                        act(
+                                            'delete',
+                                            removing.path,
+                                            '',
+                                            removing.items.map((f) => f.Path),
+                                            removing.volume.ID,
+                                            removing.volume.ID,
+                                            true,
+                                            bg,
+                                        )
+                                    }
+                                />
+                            )}
+                            {first && !editing && (
+                                <div
+                                    ref={measureSelection}
+                                    className="selection floating"
+                                    data-on-clipboard={
+                                        (clip &&
+                                            clip.volume === id &&
+                                            clip.paths.length === paths.length &&
+                                            paths.every((p, i) => clip.paths[i] === p)) ||
+                                        undefined
+                                    }
+                                    role="group"
+                                    aria-label="Selection actions"
+                                >
+                                    <Icon label="Clear selection" icon={X} onClick={clearSelection} />
                                     <div role="status" className="selection-count">
-                                        <b>{selected.length} selected</b>
+                                        <span className="selection-main">
+                                            <b>{selected.length} selected</b>
+                                            {selected.every((x) => !x.Dir) && (
+                                                <span className="muted">
+                                                    {' · '}
+                                                    {bytes(selected.reduce((n, x) => n + x.Size, 0))}
+                                                </span>
+                                            )}
+                                            {selectionCriterion && (
+                                                <span className="selection-origin" title={selectionCriterion}>
+                                                    {selectionCriterion}
+                                                </span>
+                                            )}
+                                        </span>
                                         {(cursor || offPage > 0) && (
                                             <small>
-                                                {offPage > 0 ? offPage + ' outside this page · ' : ''}
-                                                {items.length} of {total} loaded ·{' '}
-                                                {Math.max(0, total - selected.length)} unselected
+                                                <span className="selection-summary" title={pageSummary}>
+                                                    {pageSummary}
+                                                </span>
+                                                {cursor &&
+                                                    selected.length < total &&
+                                                    !loading &&
+                                                    !loadError &&
+                                                    loadedScope === scopeKey &&
+                                                    !hidden &&
+                                                    !deleting && (
+                                                        <SelectResults
+                                                            key={
+                                                                scopeKey +
+                                                                ':' +
+                                                                version +
+                                                                ':' +
+                                                                selected.length
+                                                            }
+                                                            query={listingParams}
+                                                            total={total}
+                                                            select={select}
+                                                            error={error}
+                                                        />
+                                                    )}
                                             </small>
                                         )}
                                     </div>
-                                    {selected.every((x) => !x.Dir) && (
-                                        <span className="muted truncate">
-                                            {bytes(selected.reduce((n, x) => n + x.Size, 0))}
-                                        </span>
-                                    )}
                                     <div className="selection-actions">
-                                        {read && (
+                                        {canCompare(selected, canRead) && (
+                                            <Button
+                                                tone="quiet"
+                                                aria-label="Compare photos"
+                                                onClick={() => compare({ items: selected })}
+                                            >
+                                                <Images />
+                                                <span>Compare</span>
+                                            </Button>
+                                        )}
+                                        {canRead && (
                                             <Button
                                                 tone="quiet"
                                                 aria-label={bundled ? 'Download ZIP' : 'Download'}
@@ -1769,16 +3525,10 @@ export default function Browser({
                                                 </span>
                                             </Button>
                                         )}
-                                        <Button tone="quiet" onClick={() => details()}>
+                                        <Button tone="quiet" aria-label="Details" onClick={() => details()}>
                                             <Info />
                                             <span>Details</span>
                                         </Button>
-                                        {canShare && (
-                                            <Button tone="quiet" onClick={() => share(first)}>
-                                                <Share2 />
-                                                <span>Share</span>
-                                            </Button>
-                                        )}
                                         <Button
                                             tone="quiet"
                                             aria-label={
@@ -1793,16 +3543,126 @@ export default function Browser({
                                         </Button>
                                     </div>
                                 </div>
-                            ) : (
-                                <footer>
-                                    <span role="status">{list && itemCount}</span>
-                                    <a className="ml-auto flex items-center gap-2" {...link('shortcuts')}>
-                                        <Keyboard /> Keyboard shortcuts
-                                    </a>
-                                </footer>
                             )}
+                            <footer>
+                                <span role="status">{list && itemCount}</span>
+                                <a className="ml-auto flex items-center gap-2" {...link('shortcuts')}>
+                                    <Keyboard /> Keyboard shortcuts
+                                </a>
+                            </footer>
                         </div>
-                        {!mobile && !hidden && (
+                        {split && second && otherDrive && (
+                            <SecondPane
+                                pendingEdits={edits}
+                                recordVisit={visits.record}
+                                profile={profile}
+                                volume={otherDrive}
+                                location={second}
+                                fileMenu={secondMenu}
+                                setWritable={setSecondWritable}
+                                actionsFor={actionsFor}
+                                inspect={(info, origin) => {
+                                    returnFocus.current = origin;
+                                    inspectOther(info);
+                                    showFile({ details: true, second: true });
+                                }}
+                                batchRename={(items) =>
+                                    renameBatch({
+                                        volume: second.id,
+                                        paths: items.map((it) => it.Path),
+                                        secondary: true,
+                                    })
+                                }
+                                remove={(items) => remove({ volume: otherDrive, path: second.path, items })}
+                                submitEdit={(draft, name) =>
+                                    draft.op === 'group'
+                                        ? act(
+                                              'group',
+                                              join(second.path, name),
+                                              '',
+                                              draft.paths,
+                                              second.id,
+                                              second.id,
+                                              true,
+                                          )
+                                        : act(
+                                              draft.op,
+                                              second.path,
+                                              draft.op === 'rename' ? name : '',
+                                              [
+                                                  draft.op === 'rename'
+                                                      ? draft.item.Path
+                                                      : join(second.path, name),
+                                              ],
+                                              second.id,
+                                              second.id,
+                                              true,
+                                          )
+                                }
+                                change={setSecond}
+                                swap={(snapshot: PaneSnapshot) => {
+                                    const resume = {
+                                        selected,
+                                        pages: loadedPages.current,
+                                        top: scroll.current?.scrollTop ?? 0,
+                                        focused: position.focused ?? selected[0]?.ID,
+                                    };
+                                    if (!open(second.path, second.id)) return;
+                                    incoming.current = { ...second, resume: snapshot };
+                                    search(second.q || '');
+                                    query(second.q || '');
+                                    filter(second.filters);
+                                    setSecond({ id, path, q, filters, resume });
+                                    refreshHistory();
+                                }}
+                                close={() => setSecond(undefined)}
+                                version={version}
+                                hidden={includeHidden}
+                                stacked={stacked}
+                                clipboard={{
+                                    clip,
+                                    copy,
+                                    pasting,
+                                    destination: canPaste ? destination : undefined,
+                                    jump: () => {
+                                        activateSecond(false);
+                                        const bar = clipboardBar.current;
+                                        if (!bar) return;
+                                        (pasteButton.current ?? bar).focus({ preventScroll: true });
+                                        bar.scrollIntoView({ block: 'start' });
+                                    },
+                                }}
+                                drag={internalDrag}
+                                drop={drop}
+                                pasteDevice={() => pasteDevice(second.path, otherDrive)}
+                                paste={() => {
+                                    if (!clip || pasting) return;
+                                    pasteBusy(true);
+                                    act(
+                                        clip.op,
+                                        second.path,
+                                        '',
+                                        clip.paths,
+                                        clip.volume,
+                                        second.id,
+                                        true,
+                                        later,
+                                    ).finally(() => pasteBusy(false));
+                                }}
+                                preview={(item, origin) => {
+                                    returnFocus.current = origin;
+                                    showFile({
+                                        preview: item.ID,
+                                        direct: item,
+                                        fromFavourite: second.id,
+                                        second: true,
+                                    });
+                                }}
+                                download={(items) => save(items, 'auto', second.id)}
+                                error={error}
+                            />
+                        )}
+                        {!mobile && !hidden && !split && (
                             <Reveal open={inspecting} className="details-slot">
                                 <Inspector
                                     {...inspectorProps}
@@ -1817,9 +3677,31 @@ export default function Browser({
                         )}
                     </div>
                 </div>
-                {detailView && (
+                {detailView && fromSecond && otherDetails && (
                     <Inspector
                         {...inspectorProps}
+                        back={!mobile && back}
+                        items={otherDetails.selected}
+                        access={otherDetails.access}
+                        volume={otherDetails.volume.ID}
+                        name={otherDetails.volume.Name}
+                        path={otherDetails.path}
+                        read={otherDetails.canRead}
+                        write={!!(otherDetails.selectionRights & 4)}
+                        download={(file) => save([file], 'auto', otherDetails.volume.ID)}
+                        copyFeed={(folder) => copyLink('feed', folder, otherDetails.volume)}
+                        showInFolder={
+                            otherDetails.searching
+                                ? (target) => showInFolder(target, otherDetails.volume.ID)
+                                : undefined
+                        }
+                        close={() => details(false)}
+                    />
+                )}
+                {detailView && !fromSecond && (
+                    <Inspector
+                        {...inspectorProps}
+                        back={!mobile && back}
                         items={selected}
                         volume={id}
                         name={volume.Name}
@@ -1827,6 +3709,12 @@ export default function Browser({
                         close={() => details(false)}
                     />
                 )}
+                <MediaDock
+                    user={profile.user.ID}
+                    queue={playback}
+                    change={setPlayback}
+                    onNowPlaying={workspace.setNowPlaying}
+                />
             </section>
             {signingOut && (
                 <Confirmation
@@ -1844,12 +3732,56 @@ export default function Browser({
                     {hasUnsavedChanges() && ' Your unsaved changes will be lost.'}
                 </Confirmation>
             )}
+            {fileReview.dialog}
+            {comparison && (
+                <Compare
+                    files={comparison.items.map(
+                        (f) => selected.find((x) => x.ID === f.ID) ?? items.find((x) => x.ID === f.ID) ?? f,
+                    )}
+                    edit={editMarkings}
+                    close={() => compare(undefined)}
+                />
+            )}
+            {renaming && (
+                <BatchRename
+                    user={profile.user.ID}
+                    volume={renaming.volume}
+                    paths={renaming.paths}
+                    close={() => renameBatch(undefined)}
+                    changed={(count, undo) => {
+                        recentActions.remember(undo, 'Renamed ' + count + (count === 1 ? ' item' : ' items'));
+                        if (renaming.secondary) refreshHistory();
+                        else refresh();
+                        if (count)
+                            say({
+                                status: 'success',
+                                undo,
+                                title: 'Renamed ' + count + (count === 1 ? ' item' : ' items'),
+                            });
+                    }}
+                />
+            )}
             {sharing && (
                 <ShareDialog
-                    access={access[sharing.Path]}
-                    item={sharing}
-                    rights={rights}
-                    close={() => share(undefined)}
+                    access={sharing.items.length === 1 ? sharing.access : undefined}
+                    items={sharing.items}
+                    rights={sharing.rights}
+                    close={() => {
+                        share(undefined);
+                        if (sharing.secondary) refreshHistory();
+                        // A right-click menu has no trigger to restore focus to.
+                        requestAnimationFrame(() => {
+                            if (document.activeElement === document.body) {
+                                workspacePane.current
+                                    ?.querySelector<HTMLButtonElement>(
+                                        sharing.secondary
+                                            ? '.second-pane .other-actions [aria-haspopup]'
+                                            : '.selection-actions [aria-haspopup]',
+                                    )
+                                    ?.focus();
+                            }
+                        });
+                    }}
                 />
             )}
             {manualCopy && <CopyDialog href={manualCopy} close={() => showCopy('')} />}
@@ -1860,6 +3792,7 @@ export default function Browser({
                     heading={menuHeading}
                     {...popup.props}
                     options={options}
+                    expandLinks={!mobile}
                     close={closeMenu}
                 />
             )}
@@ -1869,8 +3802,21 @@ export default function Browser({
                     <div {...notice.props} className="toast">
                         <NoticeIcon status={notice.value.status} />
                         <div role={notice.value.status === 'error' ? 'alert' : 'status'} className="min-w-0">
-                            <strong>{notice.value.title}</strong>
-                            {notice.value.detail && <div className="muted">{notice.value.detail}</div>}
+                            <div className="toast-copy">
+                                <strong>{notice.value.title}</strong>
+                                {notice.value.detail && <div className="muted">{notice.value.detail}</div>}
+                            </div>
+                            {notice.value.undo && (
+                                <Button
+                                    tone="quiet"
+                                    compact
+                                    disabled={undoing}
+                                    onClick={() => reverse(notice.value!.undo!)}
+                                >
+                                    <RotateCcw />
+                                    {undoing ? 'Undoing…' : 'Undo'}
+                                </Button>
+                            )}
                             {noticeAction && (
                                 <Button tone="quiet" compact onClick={() => followNotice(noticeAction)}>
                                     {'transfer' in noticeAction ? 'View transfer' : 'Show in folder'}

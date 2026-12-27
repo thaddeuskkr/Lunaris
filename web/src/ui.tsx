@@ -10,10 +10,12 @@ import {
     FileImage,
     FileVideo,
     FileMusic,
+    ListMusic,
     FileType,
     type LucideIcon,
 } from 'lucide-react';
 import { kind, type Item, type Theme, base } from './api';
+import { loadThumbnail } from './thumbnails';
 import { useEffect, useState } from 'react';
 export function fontFamily(name: string) {
     return ['DM Sans', 'Inter', 'Fraunces'].includes(name) ? name + ' Variable' : name;
@@ -55,22 +57,33 @@ export function FileIcon({
     grid?: boolean;
     read?: boolean;
 }) {
-    const [failed, set] = useState(false);
+    read = read && ((item.Rights ?? 3) & 3) === 3;
+    const [failed, set] = useState('');
     if (item.Dir)
         return (
             <span className="folder" aria-hidden="true">
                 <i />
             </span>
         );
-    const k = kind(item.Name);
-    if (read && k === 'image' && !failed && item.Size < 12000000)
+    const k = kind(item.Name, true);
+    const small = !grid && k === 'image' ? '&small=1' : '';
+    const src = base + '/files/' + item.ID + '/thumbnail?optional=1&v=' + item.Modified + small;
+    const original = src + '-original';
+    const show = !!(read && item.ID && src !== failed && original !== failed);
+    // Browser-native WebP/AVIF previews remain available without server tools.
+    const fallback = grid && read && item.ID && item.Size <= 12 << 20 && /\.(webp|avif)$/i.test(item.Name);
+    if ((show && ['image', 'audio', 'video'].includes(k)) || (fallback && failed === src))
         return (
             <img
-                loading="lazy"
+                key={show ? src : original}
+                ref={loadThumbnail}
+                decoding="async"
                 className={grid ? 'thumb large' : 'thumb'}
-                src={base + '/files/' + item.ID + '?preview'}
+                data-src={show ? src : base + '/files/' + item.ID + '?preview'}
                 alt=""
-                onError={() => set(true)}
+                onError={(e) => {
+                    if (e.currentTarget.hasAttribute('src')) set(show ? src : original);
+                }}
             />
         );
     const Glyph: LucideIcon =
@@ -81,6 +94,7 @@ export function FileIcon({
                 archive: FileArchive,
                 sheet: FileSpreadsheet,
                 audio: FileMusic,
+                playlist: ListMusic,
                 video: FileVideo,
                 pdf: FileType,
             } as Record<string, LucideIcon>

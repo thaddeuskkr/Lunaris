@@ -1,0 +1,45 @@
+package server
+
+import (
+	"errors"
+	"io/fs"
+	"net/http"
+)
+
+// The folder stamp detects creates, unlinks and renames from outside the
+// server. Probe only the displayed children for in-place modifications.
+func (s *Server) watchFolder(w http.ResponseWriter, r *http.Request, u user) {
+	var req struct {
+		Volume, Path, Revision string
+		Visible                []struct {
+			Path           string
+			Size, Modified int64
+			Dir            bool
+		}
+	}
+	decode(r, &req)
+	require(len(req.Visible) <= 128, 400, "Too many visible items")
+	v := s.access(u, req.Volume, List)
+	dir := v.inspect(req.Path, false)
+	require(dir.IsDir(), 400, "Choose a folder")
+	changed := req.Revision != digest(stamp(dir))
+	for _, it := range req.Visible {
+		if changed {
+			break
+		}
+		valid(it.Path)
+		require(it.Path != "" && parent(it.Path) == req.Path, 400, "Select direct children only")
+		if !v.permits(it.Path, List) {
+			changed = true
+			break
+		}
+		st, e := v.Root.Lstat(it.Path)
+		if errors.Is(e, fs.ErrNotExist) {
+			changed = true
+			break
+		}
+		check(e)
+		changed = st.IsDir() != it.Dir || !st.IsDir() && !st.Mode().IsRegular() || st.Size() != it.Size || st.ModTime().UnixMilli() != it.Modified
+	}
+	respond(w, object{"changed": changed})
+}

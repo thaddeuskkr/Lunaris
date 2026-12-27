@@ -1,13 +1,53 @@
-export type Volume = { ID: string; Name: string; Rights: number; Quota: number; Personal: boolean };
+export type BrowseDefaults = {
+    Sort: string;
+    Desc: boolean;
+    HideRaw: boolean;
+    Flag: FileMarks['Flag'] | 'unflagged';
+    Colour: FileMarks['Colour'];
+    Tag: string;
+    Extensions: string;
+};
+export type Volume = {
+    Browsing?: BrowseDefaults;
+    ID: string;
+    Name: string;
+    Rights: number;
+    Quota: number;
+    Personal: boolean;
+    Retention?: number;
+    HasHistory?: boolean;
+    HiddenLocked?: boolean;
+    RulesRevision?: number;
+    Live?: boolean;
+};
 export type Theme = 'light' | 'system' | 'dark';
 export type ColourRole = 'Base' | 'Accent' | 'Sidebar' | 'Surface' | 'Selection' | 'Folder';
 export type ColourKey = ColourRole | `Dark${ColourRole}`;
-export type TransferPreferences = { parallel: number; chunks: number; policy: string; ttl: number };
+export type TransferPreferences = {
+    uploadLimit?: number;
+    downloadLimit?: number;
+    parallel: number;
+    chunks: number;
+    policy: string;
+    ttl: number;
+};
+export type Watermark = {
+    credit: string;
+    position: string;
+    camera: boolean;
+    lens: boolean;
+    exposure: boolean;
+    date: boolean;
+    opacity: number;
+};
 export type Profile = {
+    bandwidth: { upload: number; download: number };
     setup: boolean;
+    protocols?: { webdav?: string; sftp?: string; fingerprint?: string };
     revision: number;
     hasAdmin?: boolean;
     hasVolumes?: boolean;
+    hasHomes?: boolean;
     callback?: string;
     user: {
         ID: string;
@@ -18,7 +58,8 @@ export type Profile = {
         Email: string;
         Picture: string;
     };
-    preferences: { theme: Theme; transfers: TransferPreferences };
+    preferences: { watermark: Watermark; theme: Theme; transfers: TransferPreferences };
+    browsing: BrowseDefaults;
     providerName: string;
     oidc: boolean;
     only: boolean;
@@ -35,6 +76,7 @@ export type Profile = {
         AppName: string;
         TabTitle: string;
         ShowUploadProgress: boolean;
+        ShowNowPlaying: boolean;
         LoginTitle: string;
         LoginSubtitle: string;
         Icon: string;
@@ -44,22 +86,61 @@ export type Profile = {
         WallpaperHidden: boolean;
     };
 };
+export const colours = ['red', 'yellow', 'green', 'blue', 'purple'] as const;
+export type FileMarks = {
+    Flag: 'pick' | 'reject' | '';
+    Colour: (typeof colours)[number] | '';
+    Tags?: string[];
+    Embedded?: string[];
+    Pair?: Item;
+    SharedFlags: boolean;
+    SharedTags: boolean;
+    CanFlag: boolean;
+    CanColour: boolean;
+    CanTag: boolean;
+};
 export type Item = {
+    Photo?: FileMarks;
+    Marks?: FileMarks;
+    Captured?: string;
     ID: string;
+    Rights?: number;
+    Favourite?: boolean;
     Name: string;
     Path: string;
     Size: number;
     Dir: boolean;
     HasSubfolders?: boolean;
+    Duplicate?: string;
     Modified: number;
 };
-export type Page = { folderID: string; items: Item[]; total: number; cursor: string };
+export function markings(item: Item) {
+    return item.Photo ?? item.Marks;
+}
+
+export function withMarkings(item: Item, change?: FileMarks): Item {
+    if (!change) return item;
+    if (item.Photo) return { ...item, Photo: { ...change, Pair: item.Photo.Pair } };
+    return item.Marks ? { ...item, Marks: change } : item;
+}
+
+export type Page = {
+    revision?: string;
+    rights?: number;
+    folderID: string;
+    items: Item[];
+    total: number;
+    cursor: string;
+};
 export const base = '/api/v1';
 export function params(obj: Record<string, string>) {
     return '?' + new URLSearchParams(obj);
 }
 export function join(...names: string[]) {
     return names.filter(Boolean).join('/');
+}
+export function parentPath(path: string) {
+    return path.substring(0, path.lastIndexOf('/'));
 }
 export function bytes(n: number, precision = 1) {
     if (!n) return '0 B';
@@ -84,8 +165,12 @@ export async function request(
 ) {
     const blob = data instanceof Blob;
     const res = await fetch(base + path, {
+        // API bodies and resume credentials belong only to this origin.
+        // OIDC and download navigation use separate links.
+        redirect: 'error',
         method,
         signal,
+        keepalive: path === '/recent' && method === 'POST',
         headers: {
             'X-Lunaris': '1',
             'Content-Type': blob ? 'application/octet-stream' : 'application/json',
@@ -108,6 +193,44 @@ export async function request(
 export async function api<T = boolean>(...args: Parameters<typeof request>): Promise<T> {
     return (await request(...args)).json();
 }
+
+// Poll after each request settles, with a single owner for timers and
+// cancellation. Incoming uploads keep their fixed cadence across tab changes.
+export function pollResource<T>(
+    path: string,
+    delay: number | (() => number),
+    receive: (value: T) => void,
+    fail: (error: unknown) => void,
+    refreshOnShow = true,
+) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer = 0;
+    let busy = false;
+    async function poll() {
+        if (busy || signal.aborted || (document.hidden && refreshOnShow)) return;
+        busy = true;
+        clearTimeout(timer);
+        try {
+            if (document.hidden) return;
+            const value = await api<T>(path, undefined, 'GET', signal);
+            if (!signal.aborted) receive(value);
+        } catch (e) {
+            if (!signal.aborted) fail(e);
+        } finally {
+            busy = false;
+            if (!signal.aborted) timer = window.setTimeout(poll, typeof delay === 'number' ? delay : delay());
+        }
+    }
+    void poll();
+    if (refreshOnShow) document.addEventListener('visibilitychange', poll);
+    return () => {
+        controller.abort();
+        clearTimeout(timer);
+        if (refreshOnShow) document.removeEventListener('visibilitychange', poll);
+    };
+}
+
 export function message(e: unknown) {
     return e instanceof Error ? e.message : String(e);
 }
@@ -117,16 +240,48 @@ export function download(href: string, name = '') {
     a.download = name;
     a.click();
 }
-export function kind(name: string) {
-    const ext = name.toLowerCase().split('.').pop()!;
-    const types = {
-        image: 'jpeg jpg png gif webp avif',
-        video: 'mp4 webm mov m4v',
-        audio: 'wav mp3 flac m4a ogg opus',
-        text: 'txt md log ts js jsx tsx yaml yml go py rs rb csv json sql sh css html xml toml ini conf env',
-        archive: 'zip tar gz rar 7z',
-        pdf: 'pdf',
-        sheet: 'xls xlsx numbers',
-    };
-    return Object.entries(types).find(([, list]) => list.split(' ').includes(ext))?.[0] || 'file';
+const rawExtensions = new Set(
+    'dng nef cr2 cr3 arw raf rw2 orf pef srw raw nrw rwl 3fr iiq x3f erf dcr kdc'.split(' '),
+);
+function extension(name: string) {
+    const dot = name.lastIndexOf('.');
+    return dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+}
+export function isRaw(name: string) {
+    return rawExtensions.has(extension(name));
+}
+
+// Keep native browser formats separate from server-generated previews.
+function extensions(groups: Record<string, string>) {
+    const result = new Map<string, string>();
+    for (const [type, list] of Object.entries(groups))
+        for (const ext of list.split(' ')) result.set(ext, type);
+    return result;
+}
+const nativeTypes = extensions({
+    image: 'jpeg jpg png gif webp avif',
+    video: 'mp4 webm mov m4v',
+    audio: 'wav mp3 flac m4a ogg opus',
+    text: 'txt md log ts js jsx tsx yaml yml go py rs rb csv json sql sh css html xml toml ini conf env',
+    archive: 'zip tar gz tgz xz txz rar 7z',
+    pdf: 'pdf',
+    sheet: 'xls xlsx numbers',
+});
+const extraTypes = extensions({
+    image: 'heic heif tiff tif',
+    video: 'mkv avi mpg mpeg wmv m2ts mts',
+    audio: 'aac wma aiff aif',
+    playlist: 'm3u m3u8',
+    text: 'markdown java php swift c cpp cc h hpp mjs cjs bash zsh diff patch gitignore properties lua kt cs scss vue svelte mod sum jsonl',
+});
+const textNames = new Set(['readme', 'license', 'makefile', 'dockerfile', 'changelog']);
+export function kind(name: string, extendedMedia = false) {
+    const ext = extension(name);
+    if (extendedMedia) {
+        if (!ext && textNames.has(name.toLowerCase())) return 'text';
+        if (rawExtensions.has(ext)) return 'image';
+        const extra = extraTypes.get(ext);
+        if (extra) return extra;
+    }
+    return nativeTypes.get(ext) ?? 'file';
 }

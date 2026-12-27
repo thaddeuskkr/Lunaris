@@ -1,0 +1,104 @@
+dialog.batch-rename {
+    width: min(42rem, calc(100vw - 2rem));
+}
+.batch-rename .confirmation-title svg {
+    color: var(--link);
+}
+.batch-rename fieldset {
+    display: grid;
+    gap: 0.875rem;
+    margin-block: 1.25rem;
+    min-width: 0;
+}
+.rename-template,
+.rename-pair {
+    display: grid;
+    align-items: end;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--field-gap);
+}
+.rename-template {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+}
+.rename-template label,
+.rename-pair label {
+    min-width: 0;
+}
+.rename-tokens summary {
+    color: var(--link);
+    cursor: pointer;
+}
+.rename-tokens p {
+    margin-top: 0.5rem;
+    color: var(--muted);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+.rename-tokens code {
+    color: var(--ink);
+}
+.rename-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.rename-status span {
+    color: var(--muted);
+}
+.rename-results {
+    overflow: auto;
+    max-height: min(15rem, 28vh);
+    border-block: 1px solid var(--edge);
+    margin-top: 0.625rem;
+}
+.rename-results > div {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    gap: 0.625rem;
+    align-items: center;
+    padding: 0.65rem 0;
+    overflow-wrap: anywhere;
+}
+.rename-results > div + div {
+    border-top: 1px solid var(--edge);
+}
+.rename-results svg,
+.rename-results bdi:first-child {
+    color: var(--muted);
+}
+.rename-results .rename-error {
+    color: var(--error);
+}
+@media (max-width: 560px) {
+    .rename-template {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .batch-rename fieldset {
+        gap: 0.625rem;
+        margin-block: 1rem;
+    }
+}
+.rename-help,
+.rename-save {
+    display: flex;
+    gap: 0.5rem;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+.rename-help {
+    margin-block: -0.5rem;
+}
+.rename-help .btn {
+    color: var(--link);
+    padding-inline: 0.25rem;
+}
+.rename-save {
+    align-items: flex-end;
+}
+.rename-save label {
+    flex: 1 1 10rem;
+    min-width: 0;
+}

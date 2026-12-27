@@ -1,6 +1,10 @@
+import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
 import { PublicLinks } from './Links';
+import { DriveRules, useDriveRules } from './DriveRules';
+import { AppPasswords } from './AppPasswords';
+import { TransferAlerts, readAlerts, prepareAlerts, saveAlerts } from './TransferAlerts';
 import { Shortcuts } from './Shortcuts';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -15,7 +19,7 @@ import {
     Shield,
     ShieldCheck,
 } from 'lucide-react';
-import { api, message, type Profile, type TransferPreferences } from './api';
+import { api, message, type Profile, type TransferPreferences, type Watermark } from './api';
 import { PasswordInput, Button, Select, LoadError } from './controls';
 import { useUnsavedChanges, personalSections, type PersonalSection, type Workspace } from './navigation';
 import { SaveBar, useSaveNotice } from './SaveBar';
@@ -114,7 +118,7 @@ export function AccountMenu({
             >
                 {appearance ? (
                     <>
-                        <button onClick={back} aria-label="Back to account menu">
+                        <button onClick={back} aria-label="Appearance, back to account menu">
                             <ChevronLeft /> Appearance
                         </button>
                         <div className="account-links" role="group" aria-label="Colour theme">
@@ -201,7 +205,7 @@ function device(agent: string) {
                   : '';
     return platform ? browser + ' on ' + platform : browser;
 }
-function Account({ profile, signOut }: Props) {
+function Account({ profile, signOut, driveSettings }: Props & { driveSettings: React.ReactNode }) {
     const { ask, dialog } = useConfirmation();
     type Session = { id: string; current: number; agent: string; expires: number };
     const [sessions, set] = useState<Session[]>();
@@ -265,7 +269,7 @@ function Account({ profile, signOut }: Props) {
                                 children: (
                                     <>
                                         Changing the password for <b>{u.Name}</b> will sign you out of every
-                                        other session.
+                                        other session and revoke all app passwords.
                                     </>
                                 ),
                                 confirm: async () => {
@@ -382,11 +386,15 @@ function Account({ profile, signOut }: Props) {
                     )}
                 </div>
             ))}
+            {driveSettings}
+            <AppPasswords profile={profile} revision={changed} />
             {dialog}
-            <Button tone="secondary" className="mt-5" onClick={signOut}>
-                <LogOut />
-                Sign out
-            </Button>
+            <div className="border-t border-(--edge) pt-5">
+                <Button tone="secondary" onClick={signOut}>
+                    <LogOut />
+                    Sign out
+                </Button>
+            </div>
         </>
     );
 }
@@ -413,8 +421,8 @@ function browserTransfers(): TransferPreferences | undefined {
 function uploadWarning({ policy, ttl }: TransferPreferences) {
     const duration = ttl === 3600 ? '1 hour' : ttl === 86400 ? '1 day' : ttl / 86400 + ' days';
     return (
-        (policy === 'replace'
-            ? 'Matching files are permanently replaced. Undo cannot restore the old contents. '
+        (['replace', 'newer', 'different'].includes(policy)
+            ? 'Matching files are permanently replaced unless the drive keeps previous versions. '
             : '') + (ttl > 0 ? 'New uploads are deleted ' + duration + ' after completion.' : '')
     ).trim();
 }
@@ -429,9 +437,11 @@ export function UploadPolicy({ value }: { value: TransferPreferences }) {
 }
 
 function TransferEditor({
+    bandwidth,
     value: s,
     change,
 }: {
+    bandwidth: Profile['bandwidth'];
     value: TransferPreferences;
     change: (t: TransferPreferences) => void;
 }) {
@@ -443,17 +453,21 @@ function TransferEditor({
                     old.chunks !== s.chunks ||
                     old.policy !== s.policy ||
                     old.ttl !== s.ttl) && (
-                    <Button tone="secondary" className="self-start" onClick={() => change(old)}>
+                    <Button tone="secondary" className="self-start" onClick={() => change({ ...s, ...old })}>
                         Load previous browser settings
                     </Button>
                 )}
             <h2>New uploads</h2>
-            <div className="field-pair">
+            <div className="field-pair upload-defaults">
                 <label>
                     Name conflicts
                     <Select value={s.policy} onChange={(e) => change({ ...s, policy: e.target.value })}>
+                        <option value="ask">Ask before uploading</option>
+                        <option value="skip">Skip identical, keep both if different</option>
                         <option value="rename">Keep both</option>
                         <option value="fail">Stop</option>
+                        <option value="newer">Replace only if newer</option>
+                        <option value="different">Replace only if different</option>
                         <option value="replace">Replace</option>
                     </Select>
                 </label>
@@ -470,6 +484,34 @@ function TransferEditor({
             </div>
             <UploadPolicy value={s} />
             <small>Replacing files and setting an expiry require Delete permission.</small>
+            <h2>Bandwidth limits</h2>
+            <div className="field-pair">
+                {(['uploadLimit', 'downloadLimit'] as const).map((k) => (
+                    <label key={k}>
+                        {k === 'uploadLimit' ? 'Upload limit' : 'Download limit'} (KiB/s)
+                        <input
+                            inputMode="numeric"
+                            type="number"
+                            min={32}
+                            max={1048576}
+                            placeholder="Unlimited"
+                            value={s[k] || ''}
+                            onChange={(e) => change({ ...s, [k]: +e.target.value })}
+                        />
+                    </label>
+                ))}
+            </div>
+            {bandwidth?.upload || bandwidth?.download ? (
+                <small>
+                    Server caps · {bandwidth.upload || 'Unlimited'}
+                    {bandwidth.upload ? ' KiB/s' : ''} up · {bandwidth.download || 'Unlimited'}
+                    {bandwidth.download ? ' KiB/s' : ''} down. You can set lower limits here.
+                </small>
+            ) : null}
+            <small>
+                Leave blank for no personal limit. Each limit is shared by your signed-in web transfers across
+                devices. Previews are excluded.
+            </small>
             <details className="tuning">
                 <summary>Advanced transfer settings</summary>
                 <p className="muted">
@@ -518,16 +560,38 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
     const [footer, setFooter] = useState<HTMLDivElement | null>(null);
     const [saved, notice] = useSaveNotice(),
         [saveError, fail] = useState('');
-    const count = transfers ? changedFields(transfers, profile.preferences.transfers) : 0;
+    function edited() {
+        fail('');
+        notice('');
+    }
+    const home = tab === 'account' ? profile.volumes?.find((v) => v.Personal)?.ID : undefined;
+    const rules = useDriveRules(home, edited);
+    const [savedAlerts, rememberAlerts] = useState(() => readAlerts(profile.user.ID));
+    const [alerts, changeAlerts] = useState(savedAlerts);
+    const alertChanges = changedFields(alerts, savedAlerts);
+    const transferChanges = transfers ? changedFields(transfers, profile.preferences.transfers) : 0;
+    const [mark, setMark] = useState<Watermark>();
+    const count =
+        tab === 'account'
+            ? rules.count
+            : tab === 'sharing'
+              ? mark
+                  ? changedFields(mark, profile.preferences.watermark)
+                  : 0
+              : transferChanges + alertChanges;
     const unsaved = useUnsavedChanges(count > 0);
     function discard() {
+        rules.discard();
+        setMark(undefined);
+        changeAlerts(savedAlerts);
         configure(undefined);
         fail('');
         notice('');
     }
     function reviewTransfers(value: TransferPreferences) {
         const previous = profile.preferences.transfers;
-        const overwrite = value.policy === 'replace' && previous.policy !== 'replace';
+        const overwrite =
+            ['replace', 'newer', 'different'].includes(value.policy) && previous.policy !== value.policy;
         const expire = value.ttl > 0 && (!previous.ttl || value.ttl < previous.ttl);
         if (!overwrite && !expire) return save(value);
         ask({
@@ -542,9 +606,16 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
         fail('');
         notice('');
         try {
-            await api('/preferences/transfers', value, 'PUT');
-            await reload();
-            configure(undefined);
+            if (alerts.desktop && !savedAlerts.desktop) await prepareAlerts(alerts);
+            if (transferChanges) {
+                await api('/preferences/transfers', value, 'PUT');
+                await reload();
+                configure(undefined);
+            }
+            if (alertChanges) {
+                saveAlerts(profile.user.ID, alerts);
+                rememberAlerts(alerts);
+            }
             notice('Settings saved');
         } catch (e) {
             fail(message(e));
@@ -561,36 +632,103 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                 role="region"
             >
                 <div className="admin-content">
-                    <div className="admin-heading">
+                    <div className="admin-heading settings-heading">
                         <div className="admin-icon">
                             <Icon />
                         </div>
-                        <div className="min-w-0">
-                            <h1>{label}</h1>
-                            {tab === 'transfers' && (
-                                <a className="queue-link" {...workspace.link('queue')}>
-                                    View transfer queue
-                                </a>
-                            )}
-                        </div>
+                        <h1>{label}</h1>
+                        {tab === 'transfers' && (
+                            <a className="queue-link" {...workspace.link('queue')}>
+                                View transfer queue
+                            </a>
+                        )}
                     </div>
                     {tab === 'shortcuts' ? (
                         <Shortcuts />
                     ) : tab === 'account' ? (
-                        <Account {...{ profile, signOut }} />
+                        <Account
+                            {...{ profile, signOut }}
+                            driveSettings={
+                                home && (
+                                    <form
+                                        id="settings-form"
+                                        {...unsaved}
+                                        onSubmit={async (e) => {
+                                            e.preventDefault();
+                                            if (busy || !count) return;
+                                            saving(true);
+                                            edited();
+                                            try {
+                                                await rules.save();
+                                                await reload();
+                                                notice('Settings saved');
+                                            } catch (e) {
+                                                fail(message(e));
+                                            } finally {
+                                                saving(false);
+                                            }
+                                        }}
+                                    >
+                                        <DriveRules defaults={profile.browsing} rules={rules} busy={busy} />
+                                    </form>
+                                )
+                            }
+                        />
                     ) : tab === 'sharing' ? (
-                        <PublicLinks />
+                        <>
+                            <PublicLinks volumes={profile.volumes} />
+                            <details className="mark-settings">
+                                <summary>Default photo watermark</summary>
+                                <form
+                                    id="settings-form"
+                                    {...unsaved}
+                                    className="stack"
+                                    onSubmit={async (e) => {
+                                        e.preventDefault();
+                                        if (!mark || busy) return;
+                                        saving(true);
+                                        edited();
+                                        try {
+                                            await api('/preferences/watermark', mark, 'PUT');
+                                            await reload();
+                                            setMark(undefined);
+                                            notice('Watermark saved');
+                                        } catch (e) {
+                                            fail(message(e));
+                                        } finally {
+                                            saving(false);
+                                        }
+                                    }}
+                                >
+                                    <small>
+                                        Used on new preview-only links unless a folder or link has its own
+                                        watermark. Existing links keep their settings.
+                                    </small>
+                                    <fieldset className="stack" disabled={busy}>
+                                        <WatermarkFields
+                                            value={mark ?? profile.preferences.watermark}
+                                            change={(v) => {
+                                                edited();
+                                                setMark(v);
+                                            }}
+                                        />
+                                    </fieldset>
+                                </form>
+                            </details>
+                        </>
                     ) : (
                         <form
                             id="settings-form"
                             {...unsaved}
                             onSubmit={(e) => {
                                 e.preventDefault();
-                                if (!busy && count && transfers) reviewTransfers(transfers);
+                                if (!busy && count)
+                                    reviewTransfers(transfers ?? profile.preferences.transfers);
                             }}
                         >
                             <fieldset className="stack settings" disabled={busy}>
                                 <TransferEditor
+                                    bandwidth={profile.bandwidth}
                                     value={transfers ?? profile.preferences.transfers}
                                     change={(v) => {
                                         configure(v);
@@ -598,12 +736,19 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                                         notice('');
                                     }}
                                 />
+                                <TransferAlerts
+                                    value={alerts}
+                                    change={(value) => {
+                                        changeAlerts(value);
+                                        edited();
+                                    }}
+                                />
                             </fieldset>
                         </form>
                     )}
                 </div>
             </div>
-            {tab === 'transfers' && (
+            {(tab === 'transfers' || tab === 'account' || tab === 'sharing') && (
                 <>
                     {dialog}
                     <div className="admin-save" ref={setFooter} />

@@ -1,0 +1,400 @@
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Pause, Play, SkipBack, SkipForward, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import { Button, Icon, Slider } from './controls';
+import { base, kind, type Item } from './api';
+import { clock, mediaPath, useMedia, useMetadata, type Queue } from './Media';
+
+const Waveform = memo(function Waveform({ peaks }: { peaks: number[] }) {
+    return (
+        <svg viewBox="0 0 480 64" preserveAspectRatio="none" aria-hidden="true">
+            {peaks.map((peak, i) => (
+                <rect
+                    key={i}
+                    x={3 * i}
+                    y={32 - Math.max(1, peak * 32)}
+                    width="2"
+                    height={Math.max(2, peak * 64)}
+                    rx="1"
+                />
+            ))}
+        </svg>
+    );
+});
+
+type Playback = { queue: Queue; change: (value?: Queue) => void; onNowPlaying: (title: string) => void };
+type Sound = { volume: number; muted: boolean };
+
+export function restoreQueue(user: string): Queue | undefined {
+    const key = 'audio-queue:' + user;
+    try {
+        const saved = sessionStorage.getItem(key);
+        if (!saved) return;
+        const { tracks, index, volume, converted } = JSON.parse(saved);
+        if (
+            !Array.isArray(tracks) ||
+            !tracks.every((id) => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
+            !Number.isInteger(index) ||
+            !tracks[index] ||
+            typeof volume !== 'string'
+        )
+            return;
+        const time = Number(sessionStorage.getItem(key + ':time'));
+        return {
+            tracks,
+            index,
+            volume,
+            converted: converted === true,
+            request: 0,
+            resumeAt: Number.isFinite(time) && time > 0 ? time : 0,
+        };
+    } catch {
+        return;
+    }
+}
+
+function readSound(key: string): Sound {
+    try {
+        const saved = JSON.parse(localStorage.getItem(key) || 'null');
+        if (Number.isInteger(saved?.volume) && saved.volume > 0 && saved.volume <= 100)
+            return { volume: saved.volume, muted: saved.muted === true };
+    } catch {
+        // Storage may be unavailable or contain invalid JSON.
+    }
+    return { volume: 100, muted: false };
+}
+
+export function MediaDock({
+    user,
+    queue,
+    change,
+    onNowPlaying,
+}: {
+    user: string;
+    queue?: Queue;
+    change: Playback['change'];
+    onNowPlaying: Playback['onNowPlaying'];
+}) {
+    const key = 'audio-player:' + user;
+    const [sound, updateSound] = useState(() => readSound(key));
+    function setSound(next: Sound) {
+        updateSound(next);
+        try {
+            localStorage.setItem(key, JSON.stringify(next));
+        } catch {
+            // Keep the controls working in this tab if storage is full or blocked.
+        }
+    }
+    const queueKey = 'audio-queue:' + user;
+    const timeKey = queueKey + ':time';
+    // Store the ID list once per track, separately from frequent position updates.
+    useLayoutEffect(() => {
+        if (queue?.resumeAt !== undefined) return;
+        try {
+            sessionStorage.removeItem(queueKey);
+            sessionStorage.removeItem(timeKey);
+            if (!queue) return;
+            const { index, volume, converted } = queue;
+            const tracks = queue.tracks.map((track) => (typeof track === 'string' ? track : track.ID));
+            sessionStorage.setItem(queueKey, JSON.stringify({ tracks, index, volume, converted }));
+        } catch {
+            // Playback still works when session storage is unavailable.
+        }
+    }, [queue, queueKey, timeKey]);
+    const track = queue?.tracks[queue.index];
+    const { data, error } = useMedia<{ volume: string; item: Item }>(
+        typeof track === 'string' ? '/items/' + track : '',
+    );
+    const file = typeof track === 'string' ? data?.item : track;
+    const type = file && kind(file.Name, true);
+    const unavailable =
+        error ||
+        (data &&
+            (data.volume !== queue?.volume ||
+                data.item.Dir ||
+                (type !== 'audio' && !(type === 'video' && queue?.converted))));
+    useEffect(() => {
+        if (unavailable) change();
+    }, [unavailable, change]);
+    if (!queue || !file || unavailable) return null;
+    return (
+        <Track
+            key={queue.request + '-' + queue.index + '-' + queue.converted}
+            {...{ queue, change, onNowPlaying, sound, setSound, file, timeKey }}
+        />
+    );
+}
+
+function Track({
+    queue,
+    change,
+    onNowPlaying,
+    sound,
+    setSound,
+    file,
+    timeKey,
+}: Playback & { sound: Sound; setSound: (sound: Sound) => void; file: Item; timeKey: string }) {
+    const { tracks, index, resumeAt } = queue;
+    const { volume, muted } = sound;
+    const audio = useRef<HTMLAudioElement>(null);
+    const [running, playing] = useState(false);
+    const [time, elapsed] = useState(resumeAt ?? 0);
+    const [duration, length] = useState(0);
+    const [error, fail] = useState('');
+    const { data: meta, error: metaError } = useMetadata(file);
+    const { data: wave } = useMedia<{ peaks: number[] }>(
+        meta?.waveform ? mediaPath(file) + '/waveform?v=' + file.Modified : '',
+    );
+    const total = duration || meta?.duration || 0;
+    const native = kind(file.Name) === 'audio';
+    const converted = queue.converted || (!native && !!meta?.transcode);
+    const unsupported = !native && !converted;
+    const problem = error || (unsupported && (meta || metaError) ? 'Conversion needed' : '');
+    const offset = converted ? (resumeAt ?? 0) : 0;
+    const start = offset ? '&startMs=' + Math.round(offset * 1000) : '';
+    const src = base + mediaPath(file) + (converted ? '/stream?audio=1' + start : '?preview');
+    const next = (by: number) => {
+        const n = index + by;
+        if (n >= 0 && n < tracks.length)
+            change({ ...queue, index: n, converted: false, resumeAt: undefined });
+    };
+    function play() {
+        const el = audio.current;
+        if (!el) return;
+        // Replaying a completed conversion needs the full stream again.
+        if (offset && el.ended) return change({ ...queue, resumeAt: undefined });
+        el.play().catch((e) => {
+            if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') fail('Unable to play');
+        });
+    }
+    // Some devices reserve output volume for the system. Keep mute available.
+    const [adjustable] = useState(() => {
+        const probe = new Audio();
+        probe.volume = 0.5;
+        return probe.volume === 0.5;
+    });
+    useLayoutEffect(() => {
+        if (audio.current && adjustable) audio.current.volume = volume / 100;
+    }, [volume, adjustable]);
+    useLayoutEffect(() => {
+        if (!unsupported && resumeAt === undefined) play();
+    }, [unsupported, resumeAt]);
+    useEffect(() => {
+        const el = audio.current!;
+        function saveTime() {
+            if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
+            try {
+                sessionStorage.setItem(timeKey, String(el.ended ? 0 : offset + el.currentTime));
+            } catch {
+                // Session storage may be disabled.
+            }
+        }
+        window.addEventListener('pagehide', saveTime);
+        document.addEventListener('visibilitychange', saveTime);
+        el.addEventListener('pause', saveTime);
+        el.addEventListener('seeked', saveTime);
+        return () => {
+            window.removeEventListener('pagehide', saveTime);
+            document.removeEventListener('visibilitychange', saveTime);
+            el.removeEventListener('pause', saveTime);
+            el.removeEventListener('seeked', saveTime);
+        };
+    }, [timeKey, offset]);
+    useEffect(() => {
+        const el = audio.current;
+        if (!el) return;
+        function exclusive(e: Event) {
+            if (e.target === el) document.querySelector<HTMLVideoElement>('.video-preview video')?.pause();
+            if (e.target instanceof HTMLVideoElement && e.target.matches('.video-preview video')) el?.pause();
+        }
+        document.addEventListener('play', exclusive, true);
+        return () => {
+            document.removeEventListener('play', exclusive, true);
+            el.pause();
+            el.removeAttribute('src');
+            el.load();
+        };
+    }, []);
+    const title = meta?.title || file.Name;
+    const artist = meta?.artist;
+    useEffect(() => {
+        if (!running || problem) return;
+        onNowPlaying(artist ? title + ' — ' + artist : title);
+        return () => onNowPlaying('');
+    }, [running, problem, title, artist, onNowPlaying]);
+    useEffect(() => {
+        if (!navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
+        const session = navigator.mediaSession;
+        session.metadata = new MediaMetadata({
+            title,
+            artist: artist || '',
+            album: meta?.album || '',
+        });
+        function handle(action: MediaSessionAction, fn: MediaSessionActionHandler | null) {
+            try {
+                session.setActionHandler(action, fn);
+            } catch {
+                /* Support varies by device */
+            }
+        }
+        handle('play', play);
+        handle('pause', () => audio.current?.pause());
+        if (index > 0) handle('previoustrack', () => next(-1));
+        if (index + 1 < tracks.length) handle('nexttrack', () => next(1));
+        return () => {
+            session.metadata = null;
+            handle('play', null);
+            handle('pause', null);
+            handle('previoustrack', null);
+            handle('nexttrack', null);
+        };
+    }, [queue, meta]);
+    return (
+        <section className="media-dock" aria-label="Audio player">
+            <audio
+                ref={audio}
+                muted={muted}
+                preload={converted ? 'none' : 'metadata'}
+                src={unsupported ? undefined : src}
+                onLoadedMetadata={(e) => {
+                    const el = e.currentTarget;
+                    if (!converted && resumeAt) {
+                        el.currentTime = resumeAt < el.duration ? resumeAt : 0;
+                        elapsed(el.currentTime);
+                    }
+                }}
+                onPlaying={() => playing(true)}
+                onPause={() => playing(false)}
+                onEnded={() => {
+                    playing(false);
+                    next(1);
+                }}
+                onDurationChange={(e) => {
+                    if (Number.isFinite(e.currentTarget.duration)) length(offset + e.currentTarget.duration);
+                }}
+                onTimeUpdate={(e) => elapsed(offset + e.currentTarget.currentTime)}
+                onError={() => {
+                    playing(false);
+                    fail('Unable to play');
+                }}
+            />
+            <div className="media-transport">
+                {tracks.length > 1 && (
+                    <Icon label="Previous track" icon={SkipBack} disabled={!index} onClick={() => next(-1)} />
+                )}
+                <Icon
+                    label={running ? 'Pause audio' : 'Play audio'}
+                    icon={running ? Pause : Play}
+                    disabled={!!problem || unsupported}
+                    onClick={() => (running ? audio.current?.pause() : play())}
+                />
+                {tracks.length > 1 && (
+                    <Icon
+                        label="Next track"
+                        icon={SkipForward}
+                        disabled={index === tracks.length - 1}
+                        onClick={() => next(1)}
+                    />
+                )}
+            </div>
+            <div className="now-playing" aria-live="polite">
+                <bdi className="truncate" title={file.Name}>
+                    {title}
+                </bdi>
+                <small className="truncate">
+                    {problem ||
+                        [
+                            tracks.length > 1 ? index + 1 + ' of ' + tracks.length : '',
+                            artist,
+                            converted ? 'MP3' : '',
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                </small>
+            </div>
+            <div className="media-adjustments">
+                {problem ? (
+                    <div className="media-retry">
+                        {meta?.transcode && !converted ? (
+                            <Button
+                                compact
+                                tone="secondary"
+                                onClick={() => change({ ...queue, converted: true, resumeAt: undefined })}
+                            >
+                                Play as MP3
+                            </Button>
+                        ) : unsupported ? (
+                            <small>Media conversion unavailable.</small>
+                        ) : (
+                            <Button
+                                compact
+                                tone="secondary"
+                                onClick={() => {
+                                    fail('');
+                                    audio.current?.load();
+                                    play();
+                                }}
+                            >
+                                Retry
+                            </Button>
+                        )}
+                    </div>
+                ) : (
+                    <div className="media-position">
+                        <small>{clock(time)}</small>
+                        <label
+                            className={'media-seek' + (wave ? ' with-wave' : '')}
+                            style={
+                                {
+                                    '--played': Math.min(100, (time * 100) / (total || 1)) + '%',
+                                } as React.CSSProperties
+                            }
+                        >
+                            {wave && (
+                                <>
+                                    <Waveform peaks={wave.peaks} />
+                                    <Waveform peaks={wave.peaks} />
+                                </>
+                            )}
+                            <input
+                                aria-label="Seek audio"
+                                type="range"
+                                min={0}
+                                max={total || 1}
+                                step={1}
+                                value={Math.min(total, time)}
+                                disabled={!total || converted}
+                                aria-valuetext={clock(time) + ' of ' + clock(total)}
+                                onChange={(e) => {
+                                    if (audio.current) {
+                                        audio.current.currentTime = e.target.valueAsNumber;
+                                        elapsed(audio.current.currentTime);
+                                    }
+                                }}
+                            />
+                        </label>
+                        <small>{total ? clock(total) : '–:––'}</small>
+                    </div>
+                )}
+                <div className="media-volume">
+                    <Icon
+                        label={muted ? 'Unmute audio' : 'Mute audio'}
+                        icon={muted ? VolumeX : volume < 50 ? Volume1 : Volume2}
+                        onClick={() => setSound({ volume, muted: !muted })}
+                    />
+                    {adjustable && (
+                        <Slider
+                            compact
+                            label="Volume"
+                            unit="%"
+                            min={0}
+                            max={100}
+                            value={muted ? 0 : volume}
+                            onChange={(level) => setSound({ volume: level || volume, muted: level === 0 })}
+                        />
+                    )}
+                </div>
+            </div>
+            <Icon label="Close player" icon={X} onClick={() => change()} />
+        </section>
+    );
+}

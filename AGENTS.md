@@ -8,7 +8,7 @@ For questions about libraries, frameworks, SDKs, APIs, CLI tools or cloud servic
 
 ## Build and run
 
-Run commands from the repository root on macOS or Linux with Go 1.26+ (`go.mod`) and Node.js 24+ with npm. Storage relies on Unix inode and link counts, hard links and atomic rename.
+Run commands from the repository root on macOS or Linux with Go 1.27+ (`go.mod`) and Node.js 24+ with npm. Storage relies on Unix inode and link counts, hard links and atomic rename.
 
 | Task                                               | Command                                         |
 | -------------------------------------------------- | ----------------------------------------------- |
@@ -40,7 +40,7 @@ Go paths below are under `internal/server/` and client paths under `web/src/`.
 
 - **HTTP.** `New` in `server.go` registers feature routes. `s.route` authenticates and `s.storageRoute` also holds `rootsMu` for reading through the request. Check admin or volume rights inside the handler. `ServeHTTP` checks mutation headers and recovers panics from `require`, `fail` and `check`. Defer cleanup, group SQL writes with `s.tx` and `run(t, ...)`, and validate before streaming.
 - **Wire format.** In `api.ts`, use `api<T>` for JSON responses and `request` for raw responses. Both handle `/api/v1`, `X-Lunaris: 1`, blobs and `ApiError`. A 401 outside `/login` triggers a reload. Go's `decode` rejects unknown fields. `/me` returns `user.ID` and boolean `user.Admin`, while `/admin` user rows use `id` and numeric `admin`.
-- **Workspace.** `main.tsx` polls public `/me` while visible, applies appearance and reloads on signed-in user changes. Keep `Browser.tsx` mounted during administration to preserve folder state and transfer callbacks. New admin pages span `navigation.tsx` (`sections`, `pathFor`), `Panels.tsx` and the SPA route list in `server.go`. Check hard reload and back navigation.
+- **Workspace.** `main.tsx` polls public `/me` while visible, applies appearance and reloads on signed-in user changes. Keep `Browser.tsx` mounted during administration to preserve folder state and transfer callbacks. New admin pages span `navigation.tsx` (`sections`, `pathFor`), `Panels.tsx` and the SPA route list in `server.go`. Favourites and Trash and versions are workspace pages. Use the existing SaveBar for draft settings, including private and shared drive rules. Check hard reload and back navigation.
 - **UI.** Reuse `controls.tsx` for actions, segments and sliders (`Button` defaults to `type="button"`), `ui.tsx` for Radix dialogs, themes and file icons, and `FileToolbar.tsx` for breadcrumbs and responsive actions. Use Tailwind, Lucide and the theme variables and rem sizing in `style.css`. Its drawer breakpoint also appears in `Browser.tsx`.
 
 ## Settings and identity
@@ -53,7 +53,7 @@ Go paths below are under `internal/server/` and client paths under `web/src/`.
 
 ## Files and permissions
 
-- **Access.** `admin.go` unions user and group grants. Keep List/Read/Write/Delete bits aligned with `Browser.tsx` and `Panels.tsx`. Call `s.access` even for known IDs. It reads `s.roots` under the caller's lock.
+- **Access.** `admin.go` unions user and group grants. Folder rules in `rules.go` intersect these grants. Keep List/Read/Write/Delete/Share/Move bits aligned with `Browser.tsx` and `Panels.tsx`. Call `s.access` even for known IDs. It reads `s.roots` under the caller's lock.
 - **Volumes.** SQLite's `volumes.root` is the key in `s.roots` and can differ from the volume ID on upgrades. `/admin` exposes `volumes.location` as `root`. `changeVolume` in `roots.go` returns 409 if storage is busy. Disabling preserves identity. Replacement needs confirmation and a fresh ID to isolate grants, undo and expiry.
 - **Paths.** `files.go` uses volume-relative paths separated by `/` with `""` for the root. Validate before joining or cleaning. Use `safeName`, `valid`, `v.inspect` and `v.Root` to exclude traversal, symlinks, special files and reserved `.lunaris*` names. `v.walk` filters entries, but recursive deletion removes the entire subtree.
 - **Listing and preview.** Use the same comparator for ordering and cursors in `list`. Preserve bounded paging and stale-response checks in the main listing. Keep `previewTypes`, `kind` in `api.ts`, `Preview` and `FileIcon` aligned. Retain sandboxed responses.
@@ -63,9 +63,9 @@ Go paths below are under `internal/server/` and client paths under `web/src/`.
 
 - **Queue.** `engine.ts` owns per-tab tasks. In `Browser.tsx`, `engine.update` redraws progress and `engine.changed` refreshes listings, quota and history. Tab titles count confirmed bytes separately from hashing. Resuming from `Panels.tsx` history rehashes a reselected file for `?resume=<id>`. Preserve chunk boundaries.
 - **Writes.** Use `owned` in `transfers.go`. PUTs share a job read lock and serialize writes to the same chunk. Finish and cancellation take the job write lock before `s.mu`. Stream with bounded buffers. Verify and sync chunks, then recheck session and rights before recording `parts` and again after final verification. Require Delete for replacement or positive TTL. Expose only the contiguous acknowledged prefix.
-- **Completion.** Even a 200 from `finish` can report missing chunks. Retry within the engine's limit until `state: done` and use the returned `target`. Reuse requires the same owner, same readable and writable volume and verified source. Never write through a linked part. Quotas reserve pending sizes and count hard links separately.
+- **Completion.** Even a 200 from `finish` can report missing chunks. Retry within the engine's limit until `state: done` and use the returned `target`. Reuse can also use unowned indexed files with List and Read. Check current path rights and verify sources before reuse. Never write through a linked part. Quotas reserve pending sizes and count hard links separately.
 - **Recovery.** SQLite and filesystem changes cannot commit together. Record `publishing`, target and stamp before link/rename. Preserve stamp checks in `recoverOne` and `erase`. `sweep` handles recovery, abandoned jobs and expiry at startup and periodically. Use `?cancel` to avoid undoing an upload that just completed.
-- **Downloads.** Preserve Range, ETag and If-Range for managed file resume. ZIPs restart from zero. `Engine.save` uses `POST /archive` with a save picker or `POST /archives` then `GET /archives/{id}` for browser-managed ZIPs. Both require List and Read.
+- **Downloads.** Preserve Range, ETag and If-Range for managed file resume. Archives restart from zero. `Engine.save` uses `POST /archive` with a save picker or `POST /archives` then `GET /archives/{id}` for browser-managed archives. Both require List and Read.
 
 ## Verification
 
@@ -73,7 +73,7 @@ Go paths below are under `internal/server/` and client paths under `web/src/`.
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Backend only        | `go test ./internal/...` works before a UI build. For one test use `go test ./internal/server -run '^TestAuthorization$'`.                                                                                                     |
 | Frontend types      | `(cd web && npx tsc --noEmit)` after installing dependencies.                                                                                                                                                                  |
-| Build and Go checks | `make test` rebuilds, runs `go vet ./...` and `go test ./...`. For concurrency changes also run `go test -race ./...` with CGO enabled.                                                                                        |
+| Build and Go checks | `make test` rebuilds, runs `go vet ./...` and `go test ./...`. For concurrency changes also run `go test -race -timeout 30m ./...` with CGO enabled.                                                                                        |
 | Formatting          | `gofmt -l main.go internal/server` and `(cd web && npx prettier --check src e2e.mjs)`                                                                                                                                          |
 | Browser             | `make browser` rebuilds first. `(cd web && npm test)` launches the existing `../lunaris`. After installing dependencies, run `(cd web && npx playwright install chromium)` or set `CHROME` to an existing Chromium executable. |
 

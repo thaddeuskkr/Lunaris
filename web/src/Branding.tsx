@@ -31,8 +31,8 @@ export function tabTitle(a: Appearance, volume?: string, path = '') {
     return template.replace(/\{(app|folder|path|volume)\}/g, (_, key: keyof typeof values) => values[key]);
 }
 
-export function withUploadStatus(title: string, status: string) {
-    return status ? status + ' · ' + title : title;
+export function withTabStatus(title: string, upload: string, track: string) {
+    return [upload, track, title].filter(Boolean).join(' · ');
 }
 
 export function branding(a: Appearance) {
@@ -159,7 +159,7 @@ export function ImagePicker({
                         tone="secondary"
                         disabled={busy}
                         onClick={() => picker.current?.click()}
-                        aria-label={(custom ? 'Replace ' : 'Upload ') + label.toLowerCase()}
+                        aria-label={(custom ? 'Replace ' : 'Choose image for ') + label.toLowerCase()}
                     >
                         <Upload />
                         {custom ? 'Replace' : 'Choose image'}
@@ -181,11 +181,13 @@ export function ImagePicker({
 
 export function BrandingEditor({
     value: a,
+    nowPlaying,
     change,
     upload,
     busy,
 }: {
     value: Appearance;
+    nowPlaying: string;
     change: (value: Appearance) => void;
     upload: (field: ImageField, file?: File) => void;
     busy: boolean;
@@ -224,10 +226,11 @@ export function BrandingEditor({
             <div className="brand-preview" aria-label="Branding preview">
                 <div className="preview-tab">
                     <img src={brand.favicon} alt="" />
-                    <strong>
-                        {withUploadStatus(
+                    <strong className="truncate">
+                        {withTabStatus(
                             tabTitle(a, 'Shared storage', 'Projects/Design'),
                             a.ShowUploadProgress ? '↑ 42%' : '',
+                            a.ShowNowPlaying ? nowPlaying : '',
                         )}
                     </strong>
                 </div>
@@ -254,6 +257,14 @@ export function BrandingEditor({
                         onChange={(e) => change({ ...a, ShowUploadProgress: e.target.checked })}
                     />
                     Show upload progress in the tab title
+                </label>
+                <label className="col-span-full">
+                    <input
+                        type="checkbox"
+                        checked={a.ShowNowPlaying}
+                        onChange={(e) => change({ ...a, ShowNowPlaying: e.target.checked })}
+                    />
+                    Show song title and artist in the tab title
                 </label>
                 {fields.slice(2).map(renderField)}
             </div>

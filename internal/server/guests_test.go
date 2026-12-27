@@ -148,14 +148,16 @@ func TestGuestDelegation(t *testing.T) {
 			t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
 		}
 	}
+	// Prime the owner's quota before publication, then exercise the cache.
+	run(f.s.db, "INSERT INTO user_limits VALUES(?,3)", uid)
 	upload(200)
+	upload(413)
 	if len(f.s.rows("SELECT id FROM uploads WHERE policy='guest'")) != 0 {
 		t.Fatal("guest transfer left in owner history")
 	}
 	grant(0)
 	upload(403)
 	grant(Write)
-	run(f.s.db, "INSERT INTO user_limits VALUES(?,3)", uid)
 	upload(413)
 }
 

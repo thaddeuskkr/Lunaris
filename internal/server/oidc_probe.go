@@ -61,7 +61,7 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 		in.OIDC.retainSecret(current.OIDC)
 		begin(w, in.OIDC, in.Revision, session(r))
 	})
-	s.mux.HandleFunc("POST /api/v1/setup/oidc-test", func(w http.ResponseWriter, r *http.Request) {
+	s.entryRoute("POST /api/v1/setup/oidc-test", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Token string
 			OIDC  Identity
@@ -78,7 +78,7 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 		s.cookie(w, "setup_test", browser, 600)
 		begin(w, in.OIDC, 0, digest(browser))
 	})
-	s.mux.HandleFunc("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
+	s.entryRoute("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
 		state := r.URL.Query().Get("state")
 		if !strings.HasPrefix(state, "test-") {
 			login(w, r)
@@ -87,9 +87,9 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 		// Consume one state for the initiating browser before exchanging any code.
 		browser := session(r)
 		if s.settings.Load().Revision == 0 {
-			c, err := r.Cookie("setup_test")
-			require(err == nil, 403, "This sign-in test expired. Start a new test.")
-			browser = digest(c.Value)
+			key := cookieValue(r, "setup_test")
+			require(key != "", 403, "This sign-in test expired. Start a new test.")
+			browser = digest(key)
 		}
 		key := digest(browser + state)
 		mu.Lock()
@@ -151,7 +151,7 @@ func (s *Server) showSignInTest(w http.ResponseWriter, r *http.Request, test sig
 		result["admins"] = strings.Join(admins, ", ")
 	}
 	switch {
-	case len(s.rows("SELECT 1 FROM users WHERE subject=? AND disabled=1", o.Issuer+"\x00"+sub)) > 0:
+	case s.exists("SELECT 1 FROM users WHERE subject=? AND disabled=1", o.Issuer+"\x00"+sub):
 		result["title"] = "Sign-in test · Account disabled"
 		result["warning"] = "This account is disabled in Lunaris."
 	case len(o.Allowed) > 0 && len(allowed) == 0:

@@ -1,16 +1,28 @@
-import { StorageLimit, storageBytes, storageDraft } from './Storage';
+import { Overview } from './Overview';
+import { AuditLog } from './AuditLog';
+import { RecentUploads } from './Activity';
+import { DriveRules, pathProblem, useDriveRules, type FolderRule } from './DriveRules';
+import { SharedDriveLinks } from './Links';
+import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import './admin.css';
 import { Button, LoadError, PasswordInput, Select } from './controls';
 import { useConfirmation } from './Confirmation';
 import { useEffect, useMemo, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ChevronRight, Plus, LogOut, Trash2, HardDrive, Shield } from 'lucide-react';
-import { api, ApiError, bytes, message } from './api';
-import { confirmDiscard, useUnsavedChanges, sections, type Section, type Workspace } from './navigation';
+import { api, ApiError, bytes, message, type BrowseDefaults } from './api';
+import {
+    confirmDiscard,
+    isServerSection,
+    useUnsavedChanges,
+    sections,
+    type Section,
+    type Workspace,
+} from './navigation';
 import { ServerSettings } from './Settings';
 import { Avatar } from './ui';
 
-type Props = { refresh: () => void };
+type Props = { refresh: () => void; defaults: BrowseDefaults };
 type User = {
     id: string;
     name: string;
@@ -21,24 +33,41 @@ type User = {
     oidc: number;
     storageLimit: number | null;
     effectiveLimit: number;
+    personalBase: string;
+    hasHome: number;
+    personalOverride: number;
+    uploadLimit: number;
+    downloadLimit: number;
 };
 type Group = { id: string; name: string; source: string; storageLimit: number | null };
-type Vol = { id: string; name: string; root: string; quota: number; enabled: number; available: boolean };
+type Vol = {
+    id: string;
+    name: string;
+    root: string;
+    quota: number;
+    enabled: number;
+    available: boolean;
+    folderRules?: FolderRule[] | null;
+    hideHidden?: boolean;
+};
 type Data = {
     defaultStorageLimit: number;
+    personalBase: string;
+    storageBase: string;
     users: User[];
     groups: Group[];
     volumes: Vol[];
     members: { uid: string; gid: string }[];
     grants: { vid: string; principal: string; rights: number }[];
 };
-const rightsLabels = ['List', 'Read', 'Write', 'Delete', 'Share'];
+const rightsLabels = ['List', 'Read', 'Write', 'Delete', 'Share', 'Move'];
 const listAndRead = 1 | 2,
     writeRight = 4,
     deleteRight = 8,
-    shareRight = 16;
+    shareRight = 16,
+    moveRight = 32;
 const sharingRights = listAndRead | shareRight;
-const allRights = sharingRights | writeRight | deleteRight;
+const allRights = sharingRights | writeRight | deleteRight | moveRight;
 const accessLabel = (mask: number) => rightsLabels.filter((_, i) => mask & (1 << i)).join(', ') || 'None';
 
 type Entity = User | Group | Vol;
@@ -47,14 +76,17 @@ const displayName = (x: Entity) =>
 const groupOrigin = (g: Group) => (g.source ? 'OIDC group · ' + g.source : 'Local group');
 const limitLabel = (n: number) => (Number.isNaN(n) ? 'Invalid amount' : n ? bytes(n, 2) : 'Unlimited');
 
-function useFilter(label: string, filters: string[]) {
-    const [query, search] = useState('');
+function useFilter(label: string, filters: string[], initial?: Entity) {
+    const [query, search] = useState(initial ? displayName(initial) : '');
+    const [principal, setPrincipal] = useState(initial?.id);
     const [filter, choose] = useState('');
     const term = query.trim().toLowerCase();
     const matches = (x: Entity) =>
-        [displayName(x), 'root' in x ? x.root : 'source' in x ? x.source : ''].some((s) =>
-            s.toLowerCase().includes(term),
-        );
+        principal
+            ? x.id === principal
+            : [displayName(x), 'root' in x ? x.root : 'source' in x ? x.source : ''].some((s) =>
+                  s.toLowerCase().includes(term),
+              );
     const controls = (
         <div className="admin-filter">
             <input
@@ -62,7 +94,10 @@ function useFilter(label: string, filters: string[]) {
                 aria-label={'Search ' + label}
                 placeholder={'Search ' + label}
                 value={query}
-                onChange={(e) => search(e.target.value)}
+                onChange={(e) => {
+                    setPrincipal(undefined);
+                    search(e.target.value);
+                }}
                 onKeyDown={(e) => {
                     if (e.key === 'Enter') e.preventDefault();
                 }}
@@ -81,6 +116,7 @@ function useFilter(label: string, filters: string[]) {
         filter,
         term,
         showChanges: () => {
+            setPrincipal(undefined);
             search('');
             choose('Changed');
         },
@@ -154,12 +190,20 @@ function Directory({ entries, tab, edit }: { entries: Entity[]; tab: Section; ed
 // Keep the preview separate from submitted direct grants. A group can supply
 // one of the required rights while the rest come from another membership.
 function usableRights(mask: number) {
+    if (!(mask & writeRight)) mask &= ~moveRight;
     return (mask & listAndRead) === listAndRead ? mask : mask & ~shareRight;
+}
+
+function moveRequirement(mask: number, group = false) {
+    if (!(mask & moveRight) || mask & writeRight) return '';
+    return group
+        ? 'Members also need Write from another grant to move or rename items.'
+        : 'Move and rename also require Write.';
 }
 
 function delegation(mask: number, group = false) {
     if (!(mask & shareRight)) return '';
-    if (usableRights(mask) !== mask) {
+    if (!(usableRights(mask) & shareRight)) {
         const missing = listAndRead & ~mask;
         const needed = missing === listAndRead ? 'List and Read' : accessLabel(missing);
         return group
@@ -168,7 +212,7 @@ function delegation(mask: number, group = false) {
     }
     const actions = ['browse, preview and download files'];
     if (mask & writeRight) actions.push('upload to folders');
-    if (mask & deleteRight) actions.push('permanently delete individual files');
+    if (mask & deleteRight) actions.push('delete individual files');
     const last = actions.pop();
     return (
         (group ? 'This grant lets members allow guests to ' : 'Guests can be allowed to ') +
@@ -241,6 +285,133 @@ function GrantSources({ grants, groups }: { grants: Map<string, number>; groups:
     });
 }
 
+function applicable(rules: FolderRule[] | null | undefined, id: string | undefined, groups: Group[]) {
+    if (!rules?.length) return [];
+    const members = new Set(groups.map((group) => group.id));
+    return rules.filter((rule) => rule.Principal === id || members.has(rule.Principal));
+}
+
+type RuleResult = { path: string; rights: number; sources: number[] };
+
+function Restrictions({
+    rules,
+    hidden,
+    rights,
+    groups,
+    subject,
+    isGroup,
+    draft = false,
+    edit,
+}: {
+    rules: FolderRule[];
+    hidden?: boolean;
+    rights: number;
+    groups: Group[];
+    subject: string;
+    isGroup?: boolean;
+    draft?: boolean;
+    edit?: (rule: FolderRule) => void;
+}) {
+    const [open, expand] = useState(false);
+    const [preview, setPreview] = useState<{ request: string; rows?: RuleResult[]; error?: string }>();
+    const [attempt, retry] = useState(0);
+    // Resolve only expanded rows, including pending grant and membership changes.
+    const incomplete = open && draft ? rules.find((rule) => pathProblem(rule.Path)) : undefined;
+    const request =
+        open && !incomplete && rules.length
+            ? JSON.stringify({ rights, hideHidden: hidden, folders: rules })
+            : '';
+    useEffect(() => {
+        if (!request) return;
+        const controller = new AbortController();
+        api<RuleResult[]>('/rules/preview', JSON.parse(request), 'POST', controller.signal)
+            .then((rows) => {
+                if (!controller.signal.aborted) setPreview({ request, rows });
+            })
+            .catch((e) => {
+                if (!controller.signal.aborted) setPreview({ request, error: message(e) });
+            });
+        return () => controller.abort();
+    }, [request, attempt]);
+    const result = preview?.request === request ? preview : undefined;
+    const count = rules.length + Number(!!hidden);
+    if (!count) return null;
+    return (
+        <details className="access-restrictions" onToggle={(e) => expand(e.currentTarget.open)}>
+            <summary>
+                {draft ? 'Unsaved' : 'Saved'} · {count} folder {count === 1 ? 'restriction' : 'restrictions'}
+            </summary>
+            {hidden && <small>Dotfiles and dot folders are hidden.</small>}
+            {incomplete && (
+                <div className="rule-outcome">
+                    <small>Finish the folder path to preview access. {pathProblem(incomplete.Path)}</small>
+                    {edit && (
+                        <button type="button" onClick={() => edit(incomplete)}>
+                            Edit folder rule
+                        </button>
+                    )}
+                </div>
+            )}
+            {request && !result && <small role="status">Checking folder access…</small>}
+            {result?.error && (
+                <LoadError
+                    retry={() => {
+                        setPreview(undefined);
+                        retry(attempt + 1);
+                    }}
+                >
+                    {result.error}
+                </LoadError>
+            )}
+            {result?.rows?.map((row) => (
+                <div className="rule-outcome" key={row.path}>
+                    <strong>
+                        <bdi>{row.path}</bdi>
+                    </strong>
+                    <div>
+                        {isGroup ? 'Group grant' : 'Effective access'} ·{' '}
+                        {accessLabel(isGroup ? row.rights : usableRights(row.rights))}
+                    </div>
+                    {row.sources.map((i) => {
+                        const rule = rules[i];
+                        const group = groups.find((g) => g.id === rule.Principal);
+                        return (
+                            <div key={i}>
+                                <small>
+                                    {group || isGroup ? 'Group' : 'User'} ·{' '}
+                                    <bdi>{group?.name ?? subject}</bdi>
+                                    {rule.Path !== row.path && (
+                                        <>
+                                            {' '}
+                                            · <bdi>{rule.Path}</bdi>
+                                        </>
+                                    )}{' '}
+                                    · {rule.Rights ? 'Limited to ' + accessLabel(rule.Rights) : 'No access'}
+                                </small>
+                                {edit && (
+                                    <button
+                                        type="button"
+                                        className="text-link"
+                                        aria-label={
+                                            'Edit folder rule for ' +
+                                            (group?.name ?? subject) +
+                                            ' at ' +
+                                            rule.Path
+                                        }
+                                        onClick={() => edit(rule)}
+                                    >
+                                        Edit folder rule
+                                    </button>
+                                )}
+                            </div>
+                        );
+                    })}
+                </div>
+            ))}
+        </details>
+    );
+}
+
 function Impact({
     data,
     user,
@@ -249,6 +420,7 @@ function Impact({
     admin,
     disabled,
     changesOnly,
+    open,
 }: {
     data: ReturnType<typeof indexAccess>;
     user?: User;
@@ -257,6 +429,7 @@ function Impact({
     admin: boolean;
     disabled: boolean;
     changesOnly?: boolean;
+    open?: (volume: string) => void;
 }) {
     const oldGroups = (user && data.byUser.get(user.id)) || [];
     const previous =
@@ -268,12 +441,32 @@ function Impact({
         const after = combined(grants, groups, user?.id);
         const before = user && access(vol, old, !!user.admin, !!user.disabled);
         const result = access(vol, after, admin, disabled);
-        const changed = before && before !== result;
+        const restrictions = applicable(vol.folderRules, user?.id, groups);
+        const changed =
+            before &&
+            (before !== result ||
+                (!admin &&
+                    JSON.stringify(restrictions) !==
+                        JSON.stringify(applicable(vol.folderRules, user?.id, oldGroups))));
         if (changesOnly && !changed) return null;
         const direct = user && grants.get(user.id);
+        const active = !admin && vol.enabled && vol.available && !disabled ? after : 0;
+        const moveHint = moveRequirement(active);
         return (
             <div key={vol.id} className="impact-row">
-                <strong>{vol.name}</strong>
+                {open && user ? (
+                    <button
+                        className="access-link"
+                        type="button"
+                        aria-label={'Open access for ' + displayName(user) + ' on ' + vol.name}
+                        onClick={() => open(vol.id)}
+                    >
+                        <strong>{vol.name}</strong>
+                        <ChevronRight />
+                    </button>
+                ) : (
+                    <strong>{vol.name}</strong>
+                )}
                 {changed && <small>Now · {before}</small>}
                 <div>
                     {changed && 'After saving · '}
@@ -281,8 +474,17 @@ function Impact({
                 </div>
                 {!admin && !!direct && <small>Direct · {accessLabel(direct)}</small>}
                 {!admin && <GrantSources grants={grants} groups={groups} />}
-                {!admin && !!vol.enabled && vol.available && !disabled && !!(after & shareRight) && (
-                    <small>{delegation(after)}</small>
+                {moveHint && <small>{moveHint}</small>}
+                {!!(active & shareRight) && <small>{delegation(active)}</small>}
+                {!admin && (
+                    <Restrictions
+                        rules={restrictions}
+                        hidden={vol.hideHidden}
+                        rights={active}
+                        groups={groups}
+                        subject={user ? displayName(user) : 'New user'}
+                        draft={!!changed}
+                    />
                 )}
                 {!!vol.quota && <small>Separate volume quota · {limitLabel(vol.quota)}</small>}
             </div>
@@ -411,6 +613,8 @@ type Edits = Map<string, GrantEdit>;
 
 function Permissions({
     data,
+    rules,
+    editRule,
     volume,
     drafts,
     update,
@@ -418,18 +622,21 @@ function Permissions({
 }: {
     data: ReturnType<typeof indexAccess>;
     volume: Vol;
+    rules: ReturnType<typeof useDriveRules>;
+    editRule?: (rule: FolderRule) => void;
     drafts: Edits;
     update: React.Dispatch<React.SetStateAction<Edits>>;
     saving: boolean;
 }) {
-    const { controls, matches, filter, term, showChanges } = useFilter('permissions', [
-        'Changed',
-        'Groups',
-        'Users',
-        'With access',
-        'Without access',
-        ...rightsLabels,
-    ]);
+    const principal = history.state?.principal;
+    const initialPerson =
+        principal &&
+        (data.users.find((x) => x.id === principal) ?? data.groups.find((x) => x.id === principal));
+    const { controls, matches, filter, term, showChanges } = useFilter(
+        'permissions',
+        ['Changed', 'Groups', 'Users', 'With access', 'Without access', ...rightsLabels],
+        initialPerson,
+    );
     const persisted = grantsFor(data, volume.id);
     const proposed = new Map(persisted);
     for (const [id, edit] of drafts) if (!edit.saved) proposed.set(id, edit.rights);
@@ -448,6 +655,20 @@ function Permissions({
                 groupImpact.set(g.id, counts);
             }
         }
+    const editedGrant = useRef<HTMLInputElement | null>(null);
+    useLayoutEffect(() => {
+        const input = editedGrant.current;
+        editedGrant.current = null;
+        if (!input?.isConnected) return;
+        const hint = input.getAttribute('aria-describedby');
+        const result =
+            (hint && document.getElementById(hint)) ||
+            input.closest('.permission')?.querySelector('.grant-result');
+        if (!result) return;
+        const available = input.closest('.editor-body')?.clientHeight ?? 0;
+        if (result.getBoundingClientRect().bottom - input.getBoundingClientRect().top + 20 <= available)
+            result.scrollIntoView({ block: 'nearest' });
+    }, [drafts]);
     function toggle(id: string, bit: number) {
         update((previous) => {
             const next = new Map(previous);
@@ -459,6 +680,7 @@ function Permissions({
             return next;
         });
     }
+    const rightIndex = rightsLabels.indexOf(filter);
     const rows = [...data.groups, ...data.users].map((x) => {
         if (!matches(x)) return null;
         const group = 'source' in x;
@@ -487,11 +709,21 @@ function Permissions({
             (filter === 'Users' && group) ||
             (filter === 'With access' && !hasAccess && !hadAccess) ||
             (filter === 'Without access' && hasAccess && hadAccess) ||
-            (rightsLabels.includes(filter) && !((initial | active) & (1 << rightsLabels.indexOf(filter))))
+            (rightIndex >= 0 && !((hadAccess | hasAccess) & (1 << rightIndex)))
         )
             return null;
         const origin = group ? groupOrigin(x) : x.oidc ? 'OIDC user' : 'Local user';
         const shareHint = active & shareRight ? 'share-hint-' + x.id : undefined;
+        const moveHint = moveRequirement(active, group);
+        const saved = applicable(rules.saved ? rules.saved.Folders : volume.folderRules, x.id, sources);
+        const hideHidden = rules.saved?.HideHidden ?? volume.hideHidden;
+        const draft = rules.draft ? applicable(rules.draft.Folders, x.id, sources) : undefined;
+        const context = { groups: sources, subject: displayName(x), isGroup: group };
+        const changes =
+            draft &&
+            ((initial !== active && (saved.length || hideHidden)) ||
+                (!!rules.count && JSON.stringify(saved) !== JSON.stringify(draft)) ||
+                !!hideHidden !== rules.draft?.HideHidden);
         return (
             <div
                 key={x.id}
@@ -525,35 +757,53 @@ function Permissions({
                 </div>
                 <div>
                     {!admin && (
-                        <div className="grant-options">
-                            {rightsLabels.map((k, i) => (
-                                <label key={k}>
-                                    <input
-                                        type="checkbox"
-                                        checked={!!(mask & (1 << i))}
-                                        aria-describedby={k === 'Share' ? shareHint : undefined}
-                                        onChange={() => toggle(x.id, 1 << i)}
-                                    />
-                                    {k}
-                                </label>
-                            ))}
-                        </div>
+                        <fieldset>
+                            <legend className="muted text-sm">
+                                {group ? 'Group permissions' : 'Direct permissions'}
+                            </legend>
+                            <div className="grant-options">
+                                {rightsLabels.map((k, i) => (
+                                    <label key={k}>
+                                        <input
+                                            type="checkbox"
+                                            checked={!!(mask & (1 << i))}
+                                            aria-describedby={
+                                                k === 'Share'
+                                                    ? shareHint
+                                                    : k === 'Move' && moveHint
+                                                      ? 'move-hint-' + x.id
+                                                      : undefined
+                                            }
+                                            onChange={(e) => {
+                                                editedGrant.current = e.currentTarget;
+                                                toggle(x.id, 1 << i);
+                                            }}
+                                        />
+                                        {k}
+                                    </label>
+                                ))}
+                            </div>
+                        </fieldset>
                     )}
                     {group ? (
                         <>
-                            <div className={edit ? 'grant-state' : ''} role={edit ? 'status' : undefined}>
+                            <div
+                                className={edit ? 'grant-result grant-state' : 'grant-result'}
+                                role={edit ? 'status' : undefined}
+                            >
                                 {edit?.saved ? 'Saved group grant' : 'Group grant'} ·{' '}
                                 {pending && accessLabel(before) + ' → '}
                                 {accessLabel(mask)}
                             </div>
-                            {!enabled && <small>Effective access · {after}</small>}
+                            {!enabled && <small>Drive-level access · {after}</small>}
                         </>
                     ) : (
-                        <div>
-                            Effective access · {current !== after && current + ' → '}
+                        <div className="grant-result">
+                            Drive-level access · {current !== after && current + ' → '}
                             {after}
                         </div>
                     )}
+                    {moveHint && <small id={'move-hint-' + x.id}>{moveHint}</small>}
                     {shareHint && (
                         <small
                             id={shareHint}
@@ -565,12 +815,34 @@ function Permissions({
                         </small>
                     )}
                     {!admin && !!sources.length && <GrantSources grants={proposed} groups={sources} />}
+                    {!admin && (
+                        <Restrictions
+                            {...context}
+                            rights={initial}
+                            rules={changes || !draft ? saved : draft}
+                            hidden={hideHidden}
+                            edit={changes ? undefined : editRule}
+                        />
+                    )}
+                    {!admin &&
+                        changes &&
+                        (draft.length || rules.draft?.HideHidden ? (
+                            <Restrictions
+                                {...context}
+                                draft
+                                rights={active}
+                                rules={draft}
+                                hidden={rules.draft?.HideHidden}
+                                edit={editRule}
+                            />
+                        ) : (
+                            <small>Unsaved · Folder restrictions will be removed.</small>
+                        ))}
                     {impact && !!active && (
                         <small className={impact.remove ? 'destructive' : ''}>
                             Across all grants, {impact.share} non-admin{' '}
                             {impact.share === 1 ? 'member can' : 'members can'} share public links.{' '}
-                            {impact.upload} can allow uploads and {impact.remove} can allow permanent file
-                            deletion.
+                            {impact.upload} can allow uploads and {impact.remove} can allow file deletion.
                         </small>
                     )}
                 </div>
@@ -581,8 +853,8 @@ function Permissions({
         <>
             <h2>Volume permissions</h2>
             <p className="muted my-2">
-                User and group grants combine. Share needs List and Read. With Write or Delete, a link owner
-                can also let guests upload or permanently delete files.
+                User and group grants combine. Move needs Write. Share needs List and Read. With Write or
+                Delete, a link owner can also let guests upload or delete files.
             </p>
             {controls}
             {(term || (filter && filter !== 'Changed')) && [...drafts.values()].some((d) => !d.saved) && (
@@ -667,6 +939,8 @@ function GroupImpact({
                     <h2>Volume grants</h2>
                     {data.volumes.map((vol) => {
                         const rights = grantsFor(data, vol.id).get(group.id) ?? 0;
+                        const active = vol.enabled && vol.available ? rights : 0;
+                        const moveHint = moveRequirement(active, true);
                         return (
                             <button
                                 key={vol.id}
@@ -678,11 +952,10 @@ function GroupImpact({
                                     <strong>{vol.name}</strong>
                                     <small>Group grant · {accessLabel(rights)}</small>
                                     {(!vol.enabled || !vol.available) && (
-                                        <small>Effective access · {access(vol, rights)}</small>
+                                        <small>Drive-level access · {access(vol, rights)}</small>
                                     )}
-                                    {!!vol.enabled && vol.available && !!(rights & shareRight) && (
-                                        <small>{delegation(rights, true)}</small>
-                                    )}
+                                    {moveHint && <small>{moveHint}</small>}
+                                    {!!(active & shareRight) && <small>{delegation(active, true)}</small>}
                                 </span>
                                 <ChevronRight />
                             </button>
@@ -702,9 +975,61 @@ function GroupImpact({
     );
 }
 
-export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspace['go'] }) {
+function MovePrivateFiles({
+    from,
+    to,
+    name,
+    count,
+}: {
+    from: string;
+    to: string;
+    name?: string;
+    count?: number;
+}) {
+    return (
+        <>
+            {name ? (
+                <>
+                    Move private files for <b>{name}</b>?
+                </>
+            ) : (
+                <>
+                    Move{' '}
+                    <b>
+                        {count} {count === 1 ? 'private drive' : 'private drives'}
+                    </b>{' '}
+                    using the default? Accounts with a custom location stay in place.
+                </>
+            )}
+            <dl className="private-move">
+                <dt>From</dt>
+                <dd>{from}</dd>
+                <dt>To</dt>
+                <dd>{to}</dd>
+            </dl>
+            {name || count === 1 ? 'The drive will be unavailable' : 'These drives will be unavailable'}{' '}
+            during the move. Allow space for a full copy. Lunaris verifies the files before saving changes.
+            <p className="mt-2">
+                Track progress in <b>Overview → Jobs</b>. You can close the browser once the move starts.
+            </p>{' '}
+        </>
+    );
+}
+
+export function Admin(props: Props & { tab: Section; workspace: Workspace }) {
+    if (props.tab === 'overview') return <Overview workspace={props.workspace} />;
+    return props.tab === 'audit' ? <AuditLog /> : <AdminSettings {...props} tab={props.tab} />;
+}
+function AdminSettings({
+    tab,
+    refresh,
+    workspace,
+    defaults,
+}: Props & { tab: Exclude<Section, 'audit' | 'overview'>; workspace: Workspace }) {
+    const { go } = workspace;
+    const server = isServerSection(tab);
     const [snapshot, set] = useState<Data>(),
-        [id, setId] = useState<string | undefined>(() => history.state?.entity);
+        [id, setId] = useState<string | undefined>(() => (server ? undefined : history.state?.entity));
     const data = useMemo(() => snapshot && indexAccess(snapshot), [snapshot]);
     const [footer, setFooter] = useState<HTMLDivElement | null>(null);
     const [limit, setLimit] = useState<ReturnType<typeof storageDraft>>();
@@ -713,9 +1038,15 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     const [busy, saving] = useState(false);
     const [saveError, setSaveError] = useState('');
     const [root, setRoot] = useState<string>();
+    const [privateDraft, setPrivateDraft] = useState<string>();
+    function changeLocation(next: string) {
+        setPrivateDraft(next);
+        setSaveError('');
+        savedDetails('');
+    }
     const [acknowledged, acknowledge] = useState(false);
     const { ask, dismiss, dialog } = useConfirmation();
-    const [accessOpen, showAccess] = useState(false);
+    const [accessOpen, showAccess] = useState(() => tab === 'volume' && !!history.state?.principal);
     const [edits, setEdits] = useState<Edits>(new Map());
     const [savingAccess, setSavingAccess] = useState(false);
     const [draftMembers, setDraftMembers] = useState<Set<string>>();
@@ -725,8 +1056,19 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     const [notice, notify] = useState('');
     const [detailsNotice, savedDetails] = useSaveNotice();
     const [accessNotice, savedAccess] = useSaveNotice();
+    const rules = useDriveRules(
+        tab === 'volume' && snapshot?.volumes.some((v) => v.id === id && v.enabled && v.available)
+            ? id
+            : undefined,
+        () => {
+            setSaveError('');
+            savedDetails('');
+        },
+    );
     function discard() {
+        rules.discard();
         setRoot(undefined);
+        setPrivateDraft(undefined);
         acknowledge(false);
         dismiss();
         notify('');
@@ -755,7 +1097,8 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     useEffect(() => {
         function sync() {
             leaveEditor();
-            setId(history.state?.entity);
+            showAccess(tab === 'volume' && !!history.state?.principal);
+            setId(server ? undefined : history.state?.entity);
         }
         window.addEventListener('popstate', sync);
         return () => window.removeEventListener('popstate', sync);
@@ -769,17 +1112,25 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
             .catch((e) => fail(message(e)));
     };
     useEffect(() => {
-        if (tab !== 'setting') load();
+        if (!server) load();
     }, [tab]);
-    const entries =
-        tab === 'setting' ? [] : data?.[tab === 'user' ? 'users' : tab === 'group' ? 'groups' : 'volumes'];
+    const entries = server ? [] : data?.[tab === 'user' ? 'users' : tab === 'group' ? 'groups' : 'volumes'];
     const entity = entries?.find((x) => x.id === id);
     const u = tab === 'user' ? (entity as User) : undefined,
         v = tab === 'volume' ? (entity as Vol) : undefined,
         g = tab === 'group' ? (entity as Group) : undefined;
     useEffect(() => {
-        if (entries && id && !entity) edit(undefined);
+        if (!server && entries && id && !entity) edit(undefined);
     }, [entries, id, entity]);
+    const initialPath =
+        tab === 'volume' && id === undefined
+            ? (data?.personalBase ?? '')
+            : u?.personalOverride
+              ? u.personalBase
+              : '';
+    const privatePath = privateDraft ?? initialPath;
+    const locationChanged = privatePath !== initialPath;
+    const moving = !!u?.hasHome && locationChanged && (privatePath || data?.personalBase) !== u.personalBase;
     const initialLimit = tab === 'volume' ? (v?.quota ?? 0) : (u?.storageLimit ?? g?.storageLimit ?? null);
     const storageLimit = limit ? storageBytes(limit) : initialLimit;
     const originalMembers = useMemo(
@@ -794,12 +1145,36 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     const selected = draftMembers ?? originalMembers;
     const additions = [...selected].filter((x) => !originalMembers.has(x));
     const removals = [...originalMembers].filter((x) => !selected.has(x));
+    const proposedGroups = data?.groups.filter((x) => selected.has(x.id)) ?? [];
+    // A second group or a direct grant can keep access after a membership is removed.
+    const lost =
+        data && u && removals.length && !u.admin && !u.disabled && !adminDraft && !disabledDraft
+            ? data.volumes
+                  .filter((vol) => {
+                      if (!vol.enabled || !vol.available) return false;
+                      const grants = grantsFor(data, vol.id);
+                      return (
+                          usableRights(combined(grants, data.byUser.get(u.id) ?? [], u.id)) &&
+                          !usableRights(combined(grants, proposedGroups, u.id))
+                      );
+                  })
+                  .map((vol) => vol.name)
+            : [];
     const members = originalMembers.size;
-    const count = changes + Number(storageLimit !== initialLimit) + additions.length + removals.length;
+    const count =
+        rules.count +
+        changes +
+        Number(locationChanged) +
+        Number(storageLimit !== initialLimit) +
+        additions.length +
+        removals.length;
     const pending = [...edits].filter(([, draft]) => !draft.saved);
     const accessCount = pending.length;
     const unsaved = useUnsavedChanges(count > 0 || accessCount > 0);
     const page = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        page.current?.scrollTo(0, 0);
+    }, [tab]);
     const previousId = useRef(id);
     useLayoutEffect(() => {
         if (previousId.current !== id && document.activeElement === document.body) page.current?.focus();
@@ -812,13 +1187,30 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
         page.current?.scrollTo(0, 0);
         page.current?.querySelector('.editor-body')?.scrollTo(0, 0);
     }
+    function editRule(rule: FolderRule) {
+        const index = rules.draft?.Folders?.indexOf(rule) ?? -1;
+        if (index < 0) return;
+        switchPanel(false);
+        requestAnimationFrame(() => {
+            const details = page.current?.querySelector<HTMLDetailsElement>('.drive-rules');
+            const field = details?.querySelectorAll<HTMLInputElement>('.rule-folder input')[index];
+            if (!details || !field) return;
+            details.dataset.restoreFocus = '';
+            details.open = true;
+            field.focus({ preventScroll: true });
+            field.scrollIntoView({ block: 'center' });
+            delete details.dataset.restoreFocus;
+        });
+    }
     const removal = v ? 'Detach volume' : u ? 'Remove account' : 'Remove group';
     const reconnect = v?.enabled && !v.available;
     function trackChanges(form: HTMLFormElement) {
         setSaveError('');
         savedDetails('');
         dismiss();
-        const fields = Array.from(form.querySelectorAll<HTMLInputElement>('input[name]:enabled'));
+        const fields = Array.from(
+            form.querySelectorAll<HTMLInputElement>('input[name]:enabled:not([name=personalBase])'),
+        );
         setChanges(
             fields.filter((field) =>
                 field.type === 'checkbox'
@@ -838,15 +1230,71 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
             setAdminDraft(!!u?.oidc ? !!u.admin : !!form.querySelector('[name=admin]:checked'));
         setDisabledDraft(!!form.querySelector('[name=disabled]:checked'));
     }
+    function saveDefault(e: FormEvent) {
+        e.preventDefault();
+        if (!locationChanged || busy || !data) return;
+        const expectedHomes = data.users.filter((user) => user.hasHome && !user.personalOverride).length;
+        const commit = async () => {
+            saving(true);
+            setSaveError('');
+            try {
+                const result = await api<{ personalBase: string } | { job: string }>(
+                    '/admin/private-storage',
+                    {
+                        root: privatePath,
+                        expectedPersonalBase: data.personalBase,
+                        expectedHomes,
+                        confirm: expectedHomes > 0,
+                    },
+                );
+                if ('job' in result) {
+                    workspace.go('overview', 'jobs');
+                    return;
+                }
+                set((prev) => prev && { ...prev, personalBase: result.personalBase });
+                setPrivateDraft(undefined);
+                refresh();
+                savedDetails('Private storage location saved');
+            } catch (e) {
+                if (expectedHomes) throw e;
+                setSaveError(message(e));
+            } finally {
+                saving(false);
+            }
+        };
+        if (!expectedHomes) return void commit();
+        ask({
+            title: 'Move private files?',
+            action: 'Move and save',
+            icon: HardDrive,
+            children: <MovePrivateFiles count={expectedHomes} from={data.personalBase} to={privatePath} />,
+            confirm: commit,
+        });
+    }
+    function openEntity(next: string) {
+        if (!busy && (!locationChanged || confirmDiscard())) edit(next);
+    }
     async function post(kind: string, body: object) {
         saving(true);
         setSaveError('');
         try {
-            await api('/admin/' + kind, body);
+            if (v && rules.count && count === rules.count && !reconnect) {
+                await rules.save();
+                refresh();
+                savedDetails('Volume details saved');
+                return;
+            }
+            const result = await api<{ job?: string }>('/admin/' + kind, body);
+            if (result.job) {
+                edit(undefined);
+                workspace.go('overview', 'jobs');
+                return;
+            }
             await load();
             refresh();
             if (v && accessCount) {
                 discard();
+                if (rules.count) rules.retry();
                 savedDetails('Volume details saved. Access changes are still pending.');
             } else edit(undefined);
         } catch (e) {
@@ -971,7 +1419,13 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     }
     function submit(e: FormEvent<HTMLFormElement>) {
         e.preventDefault();
-        if (busy || savingAccess || (!count && !reconnect) || accessOpen || (replacing && !!accessCount))
+        if (
+            busy ||
+            savingAccess ||
+            (!count && !reconnect) ||
+            accessOpen ||
+            (replacing && !!(accessCount || rules.count))
+        )
             return;
         if (Number.isNaN(storageLimit)) return setSaveError('Enter a valid storage limit.');
         const f = new FormData(e.currentTarget);
@@ -979,7 +1433,10 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
         if (changed && (!acknowledged || f.get('root') !== root)) return;
         const save = () =>
             post(tab, {
-                confirm: !!changed,
+                confirm: !!changed || moving,
+                personalBase: locationChanged ? privatePath : undefined,
+                expectedDefault: locationChanged && !privatePath ? data?.personalBase : undefined,
+                expectedPersonalBase: locationChanged ? u?.personalBase : undefined,
                 id,
                 name: f.get('name') || entity?.name,
                 admin: u?.oidc ? !!u.admin : f.has('admin'),
@@ -991,9 +1448,12 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                         : undefined,
                 addMembers: tab === 'group' ? additions : undefined,
                 removeMembers: tab === 'group' ? removals : undefined,
+                uploadLimit: tab === 'user' ? Number(f.get('uploadLimit')) : undefined,
+                downloadLimit: tab === 'user' ? Number(f.get('downloadLimit')) : undefined,
                 quota: tab === 'volume' ? storageLimit : 0,
                 storageLimit: tab === 'volume' ? undefined : storageLimit,
                 root: f.get('root') || '',
+                rules: v && rules.count && !changed ? rules.draft : undefined,
             });
         if (changed) {
             ask({
@@ -1003,7 +1463,7 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                 children: (
                     <>
                         Replace <b>{v.name}</b> at <b>{v.root}</b> with <b>{root}</b>? This clears
-                        permissions, file IDs and upload history. Files stay on disk.
+                        permissions, drive rules, file IDs and upload history. Files stay on disk.
                     </>
                 ),
                 confirm: save,
@@ -1023,14 +1483,31 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
         }
         if (v?.enabled && f.has('disabled'))
             effects.push('Make this volume unavailable to everyone. Its files and permissions will be kept.');
-        if (effects.length) {
+        if (effects.length || moving) {
             ask({
-                title: tab === 'user' ? 'Confirm account changes' : 'Disable volume?',
-                action: 'Save changes',
-                icon: Shield,
+                title: moving
+                    ? 'Move private files?'
+                    : tab === 'user'
+                      ? 'Confirm account changes'
+                      : 'Disable volume?',
+                action: moving ? 'Move and save' : 'Save changes',
+                icon: moving ? HardDrive : Shield,
                 children: (
                     <>
-                        Save changes for <b>{targetName || String(f.get('name'))}</b>? {effects.join(' ')}
+                        {moving ? (
+                            <>
+                                <MovePrivateFiles
+                                    from={u!.personalBase}
+                                    to={privatePath || data!.personalBase}
+                                    name={targetName}
+                                />
+                            </>
+                        ) : (
+                            <>
+                                Save changes for <b>{targetName || String(f.get('name'))}</b>?{' '}
+                            </>
+                        )}
+                        {effects.join(' ')}
                     </>
                 ),
                 confirm: save,
@@ -1042,7 +1519,7 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
     return (
         <>
             <div className="admin-page" key={id} tabIndex={-1} ref={page}>
-                <div className={'admin-content' + (tab === 'setting' ? '' : ' directory-admin')}>
+                <div className={'admin-content' + (server ? '' : ' directory-admin')}>
                     <div className={id !== undefined ? 'editor-head' : undefined}>
                         <div className="admin-heading">
                             {id !== undefined ? (
@@ -1066,8 +1543,8 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                             <h1 title={entity?.name}>
                                 {id === undefined ? label : entity?.name || 'New ' + tab}
                             </h1>
-                            {tab !== 'setting' && id === undefined && data && (
-                                <Button className="ml-auto" onClick={() => edit('')}>
+                            {!server && id === undefined && data && (
+                                <Button className="ml-auto" disabled={busy} onClick={() => openEntity('')}>
                                     <Plus />
                                     Add {tab}
                                 </Button>
@@ -1088,34 +1565,61 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                 <button
                                     type="button"
                                     disabled={busy || savingAccess}
-                                    aria-label="Details"
+                                    aria-description={count > 0 ? count + ' unsaved' : undefined}
                                     aria-pressed={!accessOpen}
                                     onClick={() => switchPanel(false)}
                                 >
-                                    Details{count > 0 && <span aria-label="unsaved changes"> · {count}</span>}
+                                    Details{count > 0 && <span aria-hidden="true"> · {count}</span>}
                                 </button>
                                 <button
                                     type="button"
                                     disabled={busy || savingAccess}
-                                    aria-label="Access"
+                                    aria-description={accessCount > 0 ? accessCount + ' unsaved' : undefined}
                                     aria-pressed={accessOpen}
                                     onClick={() => switchPanel(true)}
                                 >
                                     Access
-                                    {accessCount > 0 && (
-                                        <span aria-label="unsaved changes"> · {accessCount}</span>
-                                    )}
+                                    {accessCount > 0 && <span aria-hidden="true"> · {accessCount}</span>}
                                 </button>
                             </div>
                         )}
                     </div>
                     {loadError && <LoadError retry={load}>{loadError}</LoadError>}
-                    {tab === 'setting' ? (
-                        <ServerSettings refresh={refresh} footer={footer} />
+                    {server ? (
+                        <ServerSettings
+                            section={tab}
+                            workspace={workspace}
+                            refresh={refresh}
+                            footer={footer}
+                        />
                     ) : !data || !entries ? (
                         !loadError && <p role="status">Loading {label.toLowerCase()}…</p>
                     ) : id === undefined ? (
-                        <Directory entries={entries} tab={tab} edit={edit} />
+                        <>
+                            {tab === 'volume' && (
+                                <>
+                                    <form
+                                        id="settings-form"
+                                        className="private-default"
+                                        {...unsaved}
+                                        onSubmit={saveDefault}
+                                    >
+                                        <fieldset disabled={busy}>
+                                            <PrivateLocation
+                                                mode="default"
+                                                value={privatePath}
+                                                change={changeLocation}
+                                                paths={data.volumes.map((v) => v.root)}
+                                                boundary={data.storageBase}
+                                            />
+                                        </fieldset>
+                                    </form>
+                                    <h2>Shared volumes</h2>
+                                </>
+                            )}
+                            <Directory entries={entries} tab={tab} edit={openEntity} />
+                            {tab === 'volume' && <SharedDriveLinks />}
+                        </>
                     ) : (
                         <div className="editor-body">
                             {v && accessOpen && (
@@ -1123,6 +1627,10 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                     <Permissions
                                         data={data}
                                         volume={v}
+                                        rules={rules}
+                                        editRule={
+                                            rules.draft && !replacing && !savingAccess ? editRule : undefined
+                                        }
                                         drafts={edits}
                                         update={setEdits}
                                         saving={savingAccess}
@@ -1174,6 +1682,16 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                     />
                                                     Administrator
                                                 </label>
+                                                <PrivateLocation
+                                                    mode="user"
+                                                    value={privatePath}
+                                                    change={changeLocation}
+                                                    paths={[
+                                                        data.personalBase,
+                                                        ...data.volumes.map((v) => v.root),
+                                                    ]}
+                                                    fallback={data.personalBase}
+                                                />
                                             </>
                                         )}
                                         {(tab === 'user' || tab === 'group') && (
@@ -1215,11 +1733,17 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                             ' Changing this path resets permissions, file IDs and upload history.'}
                                                     </small>
                                                 </label>
-                                                <StorageLimit
-                                                    label="Volume quota"
-                                                    value={limit ?? storageDraft(initialLimit)}
-                                                    change={setLimit}
-                                                />
+                                                <div>
+                                                    <StorageLimit
+                                                        label="Volume quota"
+                                                        value={limit ?? storageDraft(initialLimit)}
+                                                        change={setLimit}
+                                                    />
+                                                    <small className="mt-2">
+                                                        The volume quota applies to all files on this drive,
+                                                        alongside each user’s storage limit.
+                                                    </small>
+                                                </div>
                                             </>
                                         )}
                                         {(u || v) && (
@@ -1260,6 +1784,12 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                         volume.
                                                     </p>
                                                 )}
+                                                {!!rules.count && (
+                                                    <p role="alert">
+                                                        Cancel this directory change to save or discard the
+                                                        drive rules first.
+                                                    </p>
+                                                )}
                                                 {saveError && <p role="alert">{saveError}</p>}
                                                 <div className="flex gap-2 justify-end">
                                                     <Button
@@ -1281,12 +1811,44 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                     <Button
                                                         type="submit"
                                                         tone="danger"
-                                                        disabled={!acknowledged || !!accessCount}
+                                                        disabled={
+                                                            !acknowledged || !!accessCount || !!rules.count
+                                                        }
                                                     >
                                                         Replace volume
                                                     </Button>
                                                 </div>
                                             </section>
+                                        )}
+                                        {tab === 'user' && (
+                                            <>
+                                                <h2>Bandwidth</h2>
+                                                <div className="field-pair">
+                                                    {(['uploadLimit', 'downloadLimit'] as const).map(
+                                                        (key) => (
+                                                            <label key={key}>
+                                                                {key === 'uploadLimit'
+                                                                    ? 'Upload'
+                                                                    : 'Download'}{' '}
+                                                                cap (KiB/s)
+                                                                <input
+                                                                    type="number"
+                                                                    name={key}
+                                                                    inputMode="numeric"
+                                                                    min={32}
+                                                                    max={1048576}
+                                                                    placeholder="Unlimited"
+                                                                    defaultValue={u?.[key] || ''}
+                                                                />
+                                                            </label>
+                                                        ),
+                                                    )}
+                                                </div>
+                                                <small>
+                                                    Shared across devices, mounts and public links. Leave
+                                                    blank for unlimited speed.
+                                                </small>
+                                            </>
                                         )}
                                         {tab === 'user' && data.groups.length > 0 && (
                                             <Memberships
@@ -1319,11 +1881,31 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                     <div className="entity-impact">
                                         {tab === 'user' && (
                                             <section className="impact">
-                                                <h2>Effective access</h2>
+                                                <h2 id="drive-impact" tabIndex={-1}>
+                                                    Drive-level access
+                                                </h2>
+                                                {!(adminDraft ?? !!u?.admin) && (
+                                                    <small>
+                                                        {u
+                                                            ? 'Choose a drive to edit this user’s access.'
+                                                            : 'Create the user, then open Volumes, choose a drive and select Access.'}
+                                                    </small>
+                                                )}
                                                 <Impact
                                                     data={data}
                                                     user={u}
-                                                    groups={data.groups.filter((x) => selected.has(x.id))}
+                                                    open={
+                                                        u
+                                                            ? (key) => {
+                                                                  if (confirmDiscard())
+                                                                      go('volume', {
+                                                                          entity: key,
+                                                                          principal: u.id,
+                                                                      });
+                                                              }
+                                                            : undefined
+                                                    }
+                                                    groups={proposedGroups}
                                                     limit={storageLimit}
                                                     admin={adminDraft ?? !!u?.admin}
                                                     disabled={disabledDraft ?? !!u?.disabled}
@@ -1339,7 +1921,8 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                 removals={removals}
                                                 limit={storageLimit}
                                                 open={(key) => {
-                                                    if (confirmDiscard()) go('volume', key);
+                                                    if (g && confirmDiscard())
+                                                        go('volume', { entity: key, principal: g.id });
                                                 }}
                                             />
                                         )}
@@ -1369,14 +1952,23 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                                         and groups.
                                                     </p>
                                                 )}
-                                                <p className="muted">
-                                                    The volume quota applies to all files on this drive,
-                                                    alongside each user’s storage limit.
-                                                </p>
                                             </section>
                                         )}
                                     </div>
+                                    {v && !!v.enabled && v.available && !replacing && (
+                                        <DriveRules
+                                            defaults={defaults}
+                                            drive={v}
+                                            rules={rules}
+                                            users={data.users}
+                                            groups={data.groups}
+                                            busy={busy}
+                                        />
+                                    )}
                                 </form>
+                                {v && !!v.enabled && v.available && !replacing && (
+                                    <RecentUploads key={v.id} id={v.id} />
+                                )}
                                 {u && (
                                     <section className="review">
                                         <h2>Sessions</h2>
@@ -1409,7 +2001,7 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
                                         <h2>{removal}</h2>
                                         <p className="muted">
                                             {v
-                                                ? 'Detach this directory and remove its permissions, file IDs and upload history. Files stay on disk.'
+                                                ? 'Detach this directory and remove its permissions, drive rules, file IDs and upload history. Files stay on disk.'
                                                 : u
                                                   ? 'Remove this account, its memberships and access grants. Their private files stay on disk.' +
                                                     (u.oidc
@@ -1442,12 +2034,35 @@ export function Admin({ tab, refresh, go }: Props & { tab: Section; go: Workspac
             </div>
             {dialog}
             <div className="admin-save" ref={setFooter} />
-            {tab !== 'setting' && id !== '' && (
+            {!server && id !== '' && (
                 <SaveBar
                     key={accessOpen ? 'access' : 'details'}
                     target={footer}
                     count={accessOpen ? accessCount : replacing ? 0 : count}
-                    scope={tab === 'volume' ? (accessOpen ? 'Volume access' : 'Volume details') : undefined}
+                    action={v ? (accessOpen ? 'Save access' : 'Save details') : undefined}
+                    scope={
+                        lost.length && u ? (
+                            <button
+                                type="button"
+                                className="review-impact"
+                                title="Review drive-level access"
+                                onClick={() => {
+                                    const section = page.current?.querySelector<HTMLElement>('#drive-impact');
+                                    section?.focus({ preventScroll: true });
+                                    section?.scrollIntoView({ block: 'center' });
+                                }}
+                            >
+                                {displayName(u)} will lose access to {lost.slice(0, 2).join(', ')}
+                                {lost.length > 2 && ' and ' + (lost.length - 2) + ' more'}
+                            </button>
+                        ) : v && count && accessCount ? (
+                            accessOpen ? (
+                                'Details also unsaved'
+                            ) : (
+                                'Access also unsaved'
+                            )
+                        ) : undefined
+                    }
                     notice={accessOpen ? (accessCount ? '' : accessNotice) : detailsNotice}
                     busy={accessOpen ? savingAccess : busy}
                     discard={

@@ -123,17 +123,51 @@ function Login({
     );
 }
 function App() {
+    // Native fields and script-driven focus can match :focus-visible after a click.
+    // Capture before focus moves, including in dialogs and menus outside the workspace.
+    useEffect(() => {
+        const root = document.documentElement;
+        function pointer() {
+            root.toggleAttribute('data-pointer', true);
+        }
+        function keyboard(e: KeyboardEvent) {
+            if (e.isComposing || ['Shift', 'Control', 'Alt', 'Meta', 'Unidentified'].includes(e.key)) return;
+            // Typing in a field reached by pointer shouldn't bring back its ring.
+            if (
+                (e.target instanceof HTMLTextAreaElement ||
+                    (e.target instanceof HTMLInputElement && e.target.selectionStart !== null)) &&
+                !e.ctrlKey &&
+                !e.metaKey &&
+                (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete')
+            )
+                return;
+            root.removeAttribute('data-pointer');
+        }
+        document.addEventListener('pointerdown', pointer, true);
+        document.addEventListener('keydown', keyboard, true);
+        return () => {
+            document.removeEventListener('pointerdown', pointer, true);
+            document.removeEventListener('keydown', keyboard, true);
+        };
+    }, []);
     const [initialName, setupComplete] = useState<string>();
     const [p, set] = useState<Profile>(),
         [error, fail] = useState('');
-    const generation = useRef(0);
+    const pending = useRef<AbortController | null>(null);
     const user = useRef('');
     const previous = useRef('');
     const load = useCallback(() => {
-        const request = ++generation.current;
-        return api<Profile>('/me')
+        pending.current?.abort();
+        const controller = new AbortController();
+        pending.current = controller;
+        const { signal } = controller;
+        const timeout = window.setTimeout(() => {
+            controller.abort();
+            fail('The server took too long to respond.');
+        }, 30000);
+        return api<Profile>('/me', undefined, 'GET', signal)
             .then((p) => {
-                if (request !== generation.current) return;
+                if (signal.aborted) return;
                 // A local administrator signing in alongside OIDC needs the authenticated
                 // page's image policy before opening the Users list.
                 const adminLogin = previous.current && !user.current && p.user.Admin && p.oidc;
@@ -166,37 +200,40 @@ function App() {
                 applyMetadata(a, !p.user.ID);
                 set(p);
             })
-            .catch((e) => fail(message(e)));
+            .catch((e) => {
+                if (!signal.aborted) fail(message(e));
+            })
+            .finally(() => {
+                clearTimeout(timeout);
+                if (pending.current === controller) pending.current = null;
+            });
     }, []);
     useEffect(() => {
         load();
         function sync() {
-            if (!document.hidden) load();
+            if (!document.hidden && !pending.current) load();
         }
         const timer = setInterval(sync, 15000);
         document.addEventListener('visibilitychange', sync);
         return () => {
+            pending.current?.abort();
             clearInterval(timer);
             document.removeEventListener('visibilitychange', sync);
         };
     }, [load]);
+    // An empty root keeps the same startup surface through route resolution.
+    if (!p && !error) return null;
     if (!p)
         return (
-            <main className="login">
-                <div className="glass login-card">
-                    {error ? (
-                        <LoadError
-                            retry={() => {
-                                fail('');
-                                load();
-                            }}
-                        >
-                            {error}
-                        </LoadError>
-                    ) : (
-                        <p role="status">Loading…</p>
-                    )}
-                </div>
+            <main className="p-6">
+                <LoadError
+                    retry={() => {
+                        fail('');
+                        load();
+                    }}
+                >
+                    {error}
+                </LoadError>
             </main>
         );
     if (p.setup)
@@ -246,7 +283,7 @@ function Workspace({ profile, reload }: { profile: Profile; reload: () => void }
             </LinkNotice>
         );
     if (start.startsWith('/download/')) return <DownloadLink id={start.slice(10)} />;
-    if (start.startsWith('/item/') && !target && !unavailable) return <LinkNotice>Opening item…</LinkNotice>;
+    if (start.startsWith('/item/') && !target && !unavailable) return null;
     const volume = start.startsWith('/drive/') ? start.slice(7) : target?.volume;
     if (unavailable || (volume && !volumes?.some((v) => v.ID === volume)))
         return <LinkNotice back>That item is unavailable or you don’t have access.</LinkNotice>;

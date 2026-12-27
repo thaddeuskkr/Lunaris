@@ -20,6 +20,7 @@ func (s *Server) linkedItem(u user, id string, rights int) (volume, string, fs.F
 	check(s.db.QueryRow("SELECT vid,path FROM files WHERE id=?", id).Scan(&vid, &p))
 	v := s.access(u, vid, rights)
 	st := v.inspect(p, false)
+	v.Rights = v.rightsAt(p)
 	return v, p, st
 }
 
@@ -41,21 +42,17 @@ func folderScope(v volume, p string, st fs.FileInfo) volume {
 		fail(404, "Folder changed")
 	}
 	v.Root = root
+	v.prefix = path.Join(v.prefix, p)
 	return v
 }
 
 func linkedDownload(w http.ResponseWriter, r *http.Request, v volume, p string, st fs.FileInfo) {
 	if !st.IsDir() {
-		f, err := v.Root.Open(p)
-		check(err)
-		defer f.Close()
-		opened, err := f.Stat()
-		check(err)
-		require(linkIdentity(opened) == linkIdentity(st), 404, "File changed")
-		serve(w, r, p, opened, f, false)
+		serveSharedFile(w, r, v, p, st, p, false)
 		return
 	}
-	require(v.Rights&List != 0, 403, "List permission required")
+	require(v.permits(p, List|Read), 403, "List permission required")
+	v.required |= List | Read
 	// Pin the shared directory, even if it moves during a long ZIP download.
 	v = folderScope(v, p, st)
 	defer v.Root.Close()
@@ -81,55 +78,108 @@ func saveShareLabel(t *sql.Tx, id, label string) {
 	}
 }
 
+func shareExpiry(from, ttl int64) int64 {
+	require(ttl >= 0 && ttl <= 365*86400, 400, "Choose an expiry within one year or no expiry")
+	if ttl == 0 {
+		return 0
+	}
+	return from + ttl
+}
+
 func (s *Server) linkRoutes() {
 	s.storageRoute("GET /api/v1/items/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		v, p, st := s.linkedItem(u, id, List)
 		require(st.IsDir() || v.Rights&Read != 0, 403, "Read permission required")
-		respond(w, object{"volume": v.ID, "item": item{ID: id, Path: p, Name: path.Base(p), Dir: st.IsDir(), Size: st.Size(), Modified: st.ModTime().UnixMilli()}})
+		items := []item{liveItem(p, st)}
+		items[0].ID, items[0].Rights = id, v.Rights
+		s.loadMarkings(r.Context(), v, u.ID, items, false)
+		if items[0].Photo != nil && items[0].Photo.Pair != nil {
+			s.tx(func(t *sql.Tx) { photoIDs(t, v.ID, &items[0]) })
+		}
+		respond(w, object{"volume": v.ID, "item": items[0]})
 	})
 	s.storageRoute("GET /api/v1/downloads/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		v, p, st := s.linkedItem(u, r.PathValue("id"), Read)
 		linkedDownload(w, r, v, p, st)
+		if r.Method == "GET" {
+			s.auditFile(v, u.ID, "download", p, "")
+		}
 	})
 	s.storageRoute("POST /api/v1/shares", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct {
 			ID, Password, Label string
+			IDs                 []string
 			TTL                 int64
 			Permissions         *int
+			Watermark           *watermark
+			FolderWatermark     string
 		}
 		decode(r, &in)
 		label := shareLabel(in.Label)
-		require(in.TTL >= 0 && in.TTL <= 365*86400, 400, "Choose an expiry within one year or no expiry")
-		v, p, st := s.linkedItem(u, in.ID, List|Read|Share)
+		if in.IDs != nil {
+			require(in.ID == "" && len(in.IDs) >= 2 && len(in.IDs) <= 5000, 400, "Select 2–5000 files")
+			in.ID = in.IDs[0]
+		}
 		rights := guestGet
 		if in.Permissions != nil {
 			rights = *in.Permissions
 		}
-		checkPermissions(v, p, st.IsDir(), rights)
-		identity := linkIdentity(st)
+		if in.IDs != nil {
+			checkSetPermissions(rights)
+		}
 		hash := ""
 		if in.Password != "" {
 			defer s.passwordGate(r, "create share")()
 			hash = password(in.Password)
 		}
 		id, secret := token(), token()
-		created, expires := now(), int64(0)
-		if in.TTL > 0 {
-			expires = created + in.TTL
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		v, p, st := s.linkedItem(u, in.ID, List|Read|Share)
+		identity := linkIdentity(st)
+		var members []shareMember
+		if in.IDs != nil {
+			members = s.newSelection(v, in.IDs)
+			identity = setIdentity(len(members))
+		} else {
+			checkPermissions(v, p, st.IsDir(), rights)
 		}
+		if in.Watermark == nil {
+			folder := ""
+			if st.IsDir() && in.IDs == nil {
+				folder = in.ID
+			}
+			mark, _ := s.watermarkDefaults(u.ID, folder)
+			in.Watermark = &mark
+		}
+		created := now()
+		expires := shareExpiry(created, in.TTL)
 		s.tx(func(t *sql.Tx) {
 			run(t, "INSERT INTO shares(id,secret,uid,fid,identity,password,created,expires) VALUES(?,?,?,?,?,?,?,?)",
 				id, digest(secret), u.ID, in.ID, identity, hash, created, expires)
 			run(t, "INSERT INTO share_permissions VALUES(?,?)", id, rights)
+			for seq, member := range members {
+				run(t, "INSERT INTO share_items(share,seq,fid,identity,alias) VALUES(?,?,?,?,?)",
+					id, seq, member.id, member.identity, member.alias)
+			}
 			saveShareLabel(t, id, label)
+			saveWatermark(t, id, u.ID, in.ID, in.Watermark, in.FolderWatermark, st.IsDir() && in.IDs == nil)
 		})
-		respond(w, object{"id": id, "label": label, "url": s.Config.URL + "/s/" + secret, "expires": expires, "permissions": rights})
+		s.auditFile(v, u.ID, "Create link", p, "")
+		result := object{"id": id, "label": label, "url": s.Config.URL + "/s/" + secret, "expires": expires, "permissions": rights}
+		if len(members) > 0 {
+			result["aliases"] = selectionAliases(members)
+		}
+		respond(w, result)
 	})
 	s.storageRoute("PUT /api/v1/shares/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct {
-			Permissions int
-			Label       *string
+			Permissions     int
+			Watermark       *watermark
+			FolderWatermark string
+			Label           *string
+			TTL             *int64
 		}
 		decode(r, &in)
 		s.mu.Lock()
@@ -138,14 +188,32 @@ func (s *Server) linkRoutes() {
 		id := r.PathValue("id")
 		check(s.db.QueryRow("SELECT fid,identity FROM shares WHERE id=? AND uid=? AND (expires=0 OR expires>?)", id, u.ID, now()).Scan(&fid, &identity))
 		v, p, st := s.linkedItem(u, fid, List|Read|Share)
-		require(linkIdentity(st) == identity, 404, "Link unavailable")
-		checkPermissions(v, p, st.IsDir(), in.Permissions)
+		if strings.HasPrefix(identity, "set:") {
+			checkSetPermissions(in.Permissions)
+			members := s.selection(id, v.ID)
+			require(setIdentity(len(members)) == identity, 404, "Link unavailable")
+			for _, f := range members {
+				f.inspect(v)
+			}
+		} else {
+			require(linkIdentity(st) == identity, 404, "Link unavailable")
+			checkPermissions(v, p, st.IsDir(), in.Permissions)
+		}
 		s.tx(func(t *sql.Tx) {
+			saveWatermark(t, id, u.ID, fid, in.Watermark, in.FolderWatermark, st.IsDir() && !strings.HasPrefix(identity, "set:"))
+			if in.TTL != nil {
+				at := now()
+				res := run(t, "UPDATE shares SET expires=? WHERE id=? AND (expires=0 OR expires>?)", shareExpiry(at, *in.TTL), id, at)
+				n, err := res.RowsAffected()
+				check(err)
+				require(n == 1, 404, "Link unavailable")
+			}
 			run(t, "UPDATE share_permissions SET rights=? WHERE share=?", in.Permissions, id)
 			if in.Label != nil {
 				saveShareLabel(t, id, shareLabel(*in.Label))
 			}
 		})
+		s.auditFile(v, u.ID, "Change link", p, "")
 		respond(w, true)
 	})
 	s.storageRoute("POST /api/v1/shares/status", s.shareStatus)
@@ -158,18 +226,33 @@ func (s *Server) linkRoutes() {
 				drives[v.ID] = v
 			}
 		}
-		links := s.rows(`SELECT l.id,l.fid,l.created,l.expires,l.password<>'' AS protected,f.vid,f.path,l.identity,l.identity LIKE 'dir:%' AS folder, g.rights AS permissions,COALESCE(b.label,'') AS label
- FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON g.share=l.id
- LEFT JOIN share_labels b ON b.share=l.id
+		links := s.rows(`SELECT l.id,l.fid,l.created,l.expires,COALESCE(m.value,'') watermark,COALESCE(a.views,0) views,COALESCE(a.downloads,0) downloads,COALESCE(a.uploads,0) uploads,COALESCE(a.last,0) lastActivity,l.password<>'' AS protected,f.vid,f.path,l.identity,l.identity LIKE 'dir:%' AS folder, g.rights AS permissions,COALESCE(b.label,'') AS label
+ FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON g.share=l.id LEFT JOIN share_activity a ON a.share=l.id
+ LEFT JOIN share_labels b ON b.share=l.id LEFT JOIN share_watermarks m ON m.share=l.id
  WHERE l.uid=? AND (l.expires=0 OR l.expires>?) ORDER BY l.created DESC,l.id`, u.ID, now())
 		for _, link := range links {
+			link["watermark"] = decodeWatermark(link["watermark"].(string))
 			link["effective"] = 0
 			if v, ok := drives[link["vid"].(string)]; ok {
 				p := link["path"].(string)
-				available := shareAvailable(v, p, link["identity"].(string))
+				identity := link["identity"].(string)
+				var available int
+				if strings.HasPrefix(identity, "set:") {
+					members := s.selection(link["id"].(string), v.ID)
+					if setIdentity(len(members)) == identity && selectionAllowed(v, members, List) {
+						selectionDetails(link, v.Name, members)
+						link["aliases"] = selectionAliases(members)
+						available = guestRead | guestGet
+						for _, member := range members {
+							available &= shareAvailable(v, member.p, member.identity, true)
+						}
+					}
+				} else if v.permits(p, List) {
+					available = shareAvailable(v, p, identity, false)
+					link["location"] = v.Name + " / " + p
+				}
 				link["available"] = available
 				link["effective"] = int(link["permissions"].(int64)) & available
-				link["location"] = v.Name + " / " + p
 			}
 			delete(link, "identity")
 			delete(link, "vid")
@@ -184,15 +267,17 @@ func (s *Server) linkRoutes() {
 		n, err := res.RowsAffected()
 		check(err)
 		require(n == 1, 404, "Link not found")
+		s.audit(u.ID, "Revoke link", "")
 		respond(w, true)
 	})
+	s.adminShareRoutes()
 	s.guestRoutes()
-	s.mux.HandleFunc("POST /api/v1/public/{token}", s.unlockLink)
+	s.entryRoute("POST /api/v1/public/{token}", s.unlockLink)
 }
 
 // Listing must still permit revocation if a target has gone away or is blocked.
 // The caller verified List access. Never expose metadata from a replacement.
-func shareAvailable(v volume, p, identity string) int {
+func shareAvailable(v volume, p, identity string, member bool) int {
 	defer func() {
 		switch e := recover().(type) {
 		case nil, fault, *os.PathError:
@@ -201,12 +286,14 @@ func shareAvailable(v volume, p, identity string) int {
 			panic(e)
 		}
 	}()
+	v.required = List | Read | Share
 	st := v.inspect(p, true)
 	if st == nil || linkIdentity(st) != identity {
 		return 0
 	}
+	v.Rights = v.rightsAt(p)
 	rights := guestPermissions(v, st.IsDir())
-	if !st.IsDir() && !guestPreviewable(p) {
+	if !member && !st.IsDir() && !guestPreviewable(p) {
 		rights &^= guestRead
 	}
 	return rights
@@ -238,15 +325,28 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	direct := make(map[string]linkAccess)
 	folders := make(map[string]linkAccess)
-	for _, link := range s.rows(`SELECT f.path,l.identity,g.rights FROM shares l
+	allowedSets := map[string]bool{}
+	for _, link := range s.rows(`SELECT f.path,l.identity,g.rights,'' AS collection FROM shares l
  JOIN files f ON f.id=l.fid JOIN share_permissions g ON g.share=l.id
- WHERE l.uid=? AND f.vid=? AND (l.expires=0 OR l.expires>?)`, u.ID, v.ID, now()) {
+ WHERE l.uid=?1 AND f.vid=?2 AND (l.expires=0 OR l.expires>?3) AND l.identity NOT LIKE 'set:%'
+ UNION ALL SELECT f.path,m.identity,g.rights,l.id FROM shares l
+ JOIN share_items m ON m.share=l.id JOIN files f ON f.id=m.fid JOIN share_permissions g ON g.share=l.id
+ WHERE l.uid=?1 AND f.vid=?2 AND (l.expires=0 OR l.expires>?3)`, u.ID, v.ID, now()) {
 		p := link["path"].(string)
 		if !wanted[p] {
 			continue
 		}
+		collection := link["collection"].(string)
+		if collection != "" {
+			if _, checked := allowedSets[collection]; !checked {
+				allowedSets[collection] = selectionAllowed(v, s.selection(collection, v.ID), List|Read|Share)
+			}
+			if !allowedSets[collection] {
+				continue
+			}
+		}
 		identity := link["identity"].(string)
-		rights := int(link["rights"].(int64)) & shareAvailable(v, p, identity)
+		rights := int(link["rights"].(int64)) & shareAvailable(v, p, identity, collection != "")
 		if rights == 0 {
 			continue
 		}
@@ -267,11 +367,14 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	result := make(map[string]linkAccess)
 	for _, p := range in.Paths {
+		local := v
+		local.Rights = v.rightsAt(p)
+		allowed := guestPermissions(local, true)
 		entry := direct[p]
 		for dir := parent(p); dir != ""; dir = parent(dir) {
-			if folder, ok := folders[dir]; ok {
+			if folder, ok := folders[dir]; ok && folder.Permissions&allowed != 0 {
 				entry.Inherited += folder.Inherited
-				entry.Permissions |= folder.Permissions
+				entry.Permissions |= folder.Permissions & allowed
 				if entry.Ancestor == "" {
 					entry.Ancestor = dir
 				}
@@ -285,6 +388,7 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 }
 
 type publicShare struct {
+	watermark               string
 	id, fid, identity, hash string
 	expires                 int64
 	owner                   user
@@ -294,10 +398,10 @@ type publicShare struct {
 func (s *Server) lookupShare(r *http.Request) publicShare {
 	var link publicShare
 	require(s.settings.Load().Revision > 0, 404, "Link unavailable")
-	check(s.db.QueryRow(`SELECT l.id,l.fid,l.identity,l.password,l.expires,u.id,u.admin,g.rights
- FROM shares l JOIN users u ON u.id=l.uid JOIN share_permissions g ON g.share=l.id WHERE l.secret=? AND (l.expires=0 OR l.expires>?)
+	check(s.db.QueryRow(`SELECT l.id,l.fid,l.identity,l.password,l.expires,u.id,u.admin,g.rights,coalesce(m.value,'')
+ FROM shares l JOIN users u ON u.id=l.uid JOIN share_permissions g ON g.share=l.id LEFT JOIN share_watermarks m ON m.share=l.id WHERE l.secret=? AND (l.expires=0 OR l.expires>?)
  AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(r.PathValue("token")), now(), s.settings.Load().OIDC.Only).
-		Scan(&link.id, &link.fid, &link.identity, &link.hash, &link.expires, &link.owner.ID, &link.owner.Admin, &link.permissions))
+		Scan(&link.id, &link.fid, &link.identity, &link.hash, &link.expires, &link.owner.ID, &link.owner.Admin, &link.permissions, &link.watermark))
 	return link
 }
 

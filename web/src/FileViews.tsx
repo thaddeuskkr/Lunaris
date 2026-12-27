@@ -1,20 +1,78 @@
+import { WindowedRows, focusRow } from './Listing';
+import { FileLabel, type NameHint } from './FileLabel';
+export { FileLabel, nameHints } from './FileLabel';
 import {
     type KeyboardEvent,
     type ComponentProps,
+    type RefObject,
     type ReactNode,
     memo,
-    ViewTransition,
     useEffect,
     useLayoutEffect,
+    useMemo,
     useRef,
     useState,
 } from 'react';
-import { Check, ChevronLeft, ChevronRight, Download, Info, Maximize, Minus, Plus, X } from 'lucide-react';
-import { api, base, bytes, kind, message, params, request, type Item } from './api';
+import { Compare, Histogram } from './Compare';
+import {
+    Images,
+    ChartNoAxesColumn,
+    Check,
+    ChevronLeft,
+    ChevronRight,
+    Download,
+    Info,
+    Maximize,
+    Minus,
+    Plus,
+    RotateCw,
+    X,
+} from 'lucide-react';
+import { api, parentPath, base, bytes, kind, markings, message, params, request, type Item } from './api';
 import { Button, Icon } from './controls';
 import { FileIcon } from './ui';
-import { LinkStatus, type LinkAccess } from './Links';
+import { AccessSummary, LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
+import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, type Play } from './Media';
+import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
+import { ArchivePreview, archiveType } from './ArchivePreview';
+import { TextPreview } from './TextPreview';
+
+// A floating toolbar must leave enough scroll range to uncover the last item.
+export function measureSelection(bar: HTMLDivElement | null) {
+    const area = bar?.parentElement;
+    if (!bar || !area) return;
+    const measure = () => {
+        // The viewer hides the listing. Keep its scroll range until focus returns.
+        if (bar.offsetHeight) area.style.setProperty('--selection-height', bar.offsetHeight + 'px');
+    };
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(bar);
+    return () => {
+        observer.disconnect();
+        area.style.removeProperty('--selection-height');
+    };
+}
+
+// The listing is size-contained. In a phone split, let its first grid row
+// set the minimum even when marks, text wrapping or density change its height.
+export function useStackedGridRow(listing: RefObject<HTMLDivElement | null>, active: boolean, items: Item[]) {
+    useLayoutEffect(() => {
+        if (!active) return;
+        const panel = listing.current;
+        const tile = panel?.querySelector<HTMLElement>('.entry');
+        if (!panel || !tile) return;
+        const measure = () => panel.style.setProperty('--grid-row-height', tile.offsetHeight + 'px');
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(tile);
+        return () => {
+            observer.disconnect();
+            panel.style.removeProperty('--grid-row-height');
+        };
+    }, [listing, active, items]);
+}
 
 export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -22,8 +80,10 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement;
     const entry = target.closest('.entry');
     if (e.key === ' ' && target.matches('.filename')) {
+        const checkbox = entry?.querySelector<HTMLInputElement>('input[type=checkbox]');
+        if (!checkbox) return;
         e.preventDefault();
-        entry?.querySelector<HTMLInputElement>('input')?.click();
+        checkbox.click();
         return;
     }
     const grid = listing.classList.contains('grid-view');
@@ -32,7 +92,10 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     if (!keys.includes(e.key)) return;
     const rows = Array.from(listing.querySelectorAll<HTMLElement>('.entry'));
     if (!rows.length) return;
-    const index = rows.findIndex((row) => row === entry);
+    const count = Number(listing.dataset.loaded) || rows.length;
+    const index = entry?.hasAttribute('data-file-index')
+        ? Number(entry.getAttribute('data-file-index'))
+        : rows.findIndex((row) => row === entry);
     const columns =
         grid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')
             ? getComputedStyle(listing).gridTemplateColumns.split(' ').length
@@ -40,50 +103,55 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     const rowStart = index - (index % columns);
     const moves: Record<string, number> = {
         Home: 0,
-        End: rows.length - 1,
-        ArrowDown: rowStart + columns < rows.length ? index + columns : index,
+        End: count - 1,
+        ArrowDown: rowStart + columns < count ? index + columns : index,
         ArrowUp: rowStart > 0 ? index - columns : index,
         ArrowLeft: index - 1,
         ArrowRight: index + 1,
     };
     const next = index < 0 && e.key !== 'End' ? 0 : moves[e.key];
-    const row = rows[Math.max(0, Math.min(next, rows.length - 1))];
-    const control = target.matches('input') ? 'input' : target.matches('.more') ? '.more' : '.filename';
+    const at = Math.max(0, Math.min(next, count - 1));
+    const control = target.matches('input')
+        ? 'input'
+        : target.matches('.more')
+          ? '.more'
+          : target.matches('.saved-star')
+            ? '.saved-star'
+            : '.filename';
     e.preventDefault();
-    row.querySelector<HTMLElement>(control)?.focus();
+    if (listing.dataset.loaded) focusRow(listing, at, control);
+    else rows[at]?.querySelector<HTMLElement>(control)?.focus();
 }
 
-const modifiedDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
-// Keep the version with the extension. The two parts wrap only when they won't fit together.
-export function FileLabel({ item: { Name, Dir }, compact = false }: { item: Item; compact?: boolean }) {
-    const dot = Dir ? -1 : Name.lastIndexOf('.');
-    const stem = dot > 0 ? Name.slice(0, dot) : Name;
-    let split = stem.length;
-    if (stem.length > 12) {
-        // Prefer a whole trailing phrase, shorter in tiles and beside the Size column.
-        const end = stem.slice(compact ? -17 : -25);
-        const tail = end.match(/[\s_.-]([\p{L}\p{N}].{4,})$/u)?.[1] ?? Array.from(stem).slice(-10).join('');
-        split -= tail.length;
-    }
-    return (
-        <span className="file-label">
-            <span>{Name.slice(0, split)}</span>
-            {split < Name.length && (
-                <span>
-                    <bdi>{Name.slice(split)}</bdi>
-                </span>
-            )}
-        </span>
-    );
+export function fileDate(item: Item | undefined, captureSort = false) {
+    if (captureSort) return item?.Captured ? shortDate.format(new Date(item.Captured)) : '—';
+    return item ? shortDate.format(item.Modified) : 'Just now';
 }
 
-function ResultParent({ path }: { path: string }) {
-    const parent = path.substring(0, path.lastIndexOf('/'));
+export function fileType({ Dir, Name }: Item, describe = false) {
+    if (Dir) return 'Folder';
+    const dot = Name.lastIndexOf('.');
+    if (dot <= 0 || dot === Name.length - 1) return 'File';
+    return Name.slice(dot + 1).toUpperCase() + (describe ? ' file' : '');
+}
+
+function hasSelectedParent(path: string, folders: Set<string>) {
+    for (let parent = parentPath(path); parent; parent = parentPath(parent))
+        if (folders.has(parent)) return true;
+    return false;
+}
+
+function ResultParent({ path, group }: { path: string; group?: number }) {
+    const parent = parentPath(path);
     const split = parent.lastIndexOf('/');
     const ancestors = parent.substring(0, split);
+    const folder = parent.slice(split + 1) || 'Drive root';
+    const tail = Array.from(folder).slice(-9).join('');
     return (
-        <small className="result-parent">
+        <small className="result-parent" title={parent || folder}>
+            {group && <b>Set {group} ·&nbsp;</b>}
             {ancestors && (
                 <>
                     <span dir={ancestors.includes('/') ? 'rtl' : 'ltr'}>
@@ -92,10 +160,27 @@ function ResultParent({ path }: { path: string }) {
                     /
                 </>
             )}
-            <bdi>{parent.slice(split + 1) || 'Drive root'}</bdi>
+            <span className="result-folder">
+                {tail !== folder && (
+                    <span>
+                        <bdi>{folder.slice(0, -tail.length)}</bdi>
+                    </span>
+                )}
+                <span>
+                    <bdi>{tail}</bdi>
+                </span>
+            </span>
         </small>
     );
 }
+
+// Keep the mounted rows for scroll and focus restoration, but don't recreate
+// hundreds of hidden controls and handlers on each step through the viewer.
+// Always render with fresh handlers when the listing becomes visible again.
+export const FileRows = memo(
+    WindowedRows,
+    (prev, next) => prev.hidden && next.hidden && prev.items === next.items,
+);
 
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({
@@ -103,6 +188,10 @@ export const FileCells = memo(function FileCells({
     grid,
     read,
     search,
+    captureSort,
+    duplicateGroup,
+    hint,
+    drive,
     access,
 }: {
     access?: LinkAccess;
@@ -110,52 +199,83 @@ export const FileCells = memo(function FileCells({
     grid: boolean;
     read: boolean;
     search: boolean;
+    captureSort?: boolean;
+    duplicateGroup?: number;
+    hint?: NameHint;
+    drive?: string;
 }) {
-    const { Name, Path, Dir, Size, Modified } = item;
+    const { Name, Path, Dir, Size, Captured } = item;
+    const marks = markings(item);
+    const description = markSummary(marks);
+    const date = fileDate(item, captureSort);
     return (
         <>
             <button
                 className="filename"
-                aria-label={search ? Path : Name}
+                aria-label={drive ? drive + ' / ' + Path : search ? Path : Name}
                 aria-description={
                     !Dir && !read
                         ? 'Open details. Preview is unavailable with this level of access.'
-                        : undefined
+                        : description || undefined
                 }
-                title={Path}
+                title={description ? Path + ' · ' + description : Path}
             >
                 <FileIcon item={item} grid={grid} read={read} />
                 <span>
-                    <FileLabel item={item} compact={grid || !search} />
-                    {search && <ResultParent path={Path} />}
+                    <span className="marked-name">
+                        <FileLabel item={item} hint={hint} compact={grid || !search} />
+                        {marks && <MarkIcons marks={marks} />}
+                    </span>
+                    {!grid && !Dir && !search && <small className="row-size">{bytes(Size)}</small>}
+                    {search && (
+                        <ResultParent path={drive ? drive + '/' + Path : Path} group={duplicateGroup} />
+                    )}
                 </span>
                 <LinkStatus access={access} />
             </button>
-            <span>{modifiedDate.format(Modified)}</span>
-            <span>{Dir ? (grid ? '' : '—') : bytes(Size)}</span>
+            <span title={captureSort ? Captured : undefined}>{date}</span>
             <span>
-                {Dir ? 'Folder' : Name.includes('.') ? Name.split('.').at(-1)?.toUpperCase() : 'File'}
+                {grid && captureSort && !Dir
+                    ? Captured
+                        ? date
+                        : 'No capture date'
+                    : Dir
+                      ? grid
+                          ? ''
+                          : '—'
+                      : bytes(Size)}
             </span>
+            <span>{fileType(item)}</span>
         </>
     );
 });
 
-export type Edit = { op: 'mkdir' | 'create' } | { op: 'rename'; item: Item };
+export type Edit =
+    | { op: 'group'; paths: string[] }
+    | { op: 'mkdir' | 'create' }
+    | { op: 'rename'; item: Item }
+    | { op: 'playlist'; tracks: Item[] };
 
 export function NameEditor({
+    secondary = false,
     edit,
+    captureSort,
     destination,
     cancel,
     submit,
 }: {
+    secondary?: boolean;
     edit: Edit;
+    captureSort: boolean;
     destination?: string;
     cancel: () => void;
     submit: (name: string) => Promise<void>;
 }) {
+    const fieldId = secondary ? 'second-name' : 'name';
     const item = edit.op === 'rename' ? edit.item : undefined;
-    const dir = item?.Dir ?? edit.op === 'mkdir';
-    const initial = item?.Name ?? (dir ? 'Untitled folder' : 'Untitled file');
+    const dir = item?.Dir ?? (edit.op === 'mkdir' || edit.op === 'group');
+    const playlist = edit.op === 'playlist';
+    const initial = item?.Name ?? (dir ? 'Untitled folder' : playlist ? 'Playlist.m3u8' : 'Untitled file');
     const input = useRef<HTMLInputElement>(null);
     const [error, fail] = useState('');
     const [busy, saving] = useState(false);
@@ -163,7 +283,7 @@ export function NameEditor({
         const field = input.current!;
         field.focus();
         const dot = initial.lastIndexOf('.');
-        const end = item && !dir && dot > 0 ? dot : initial.length;
+        const end = (item || playlist) && !dir && dot > 0 ? dot : initial.length;
         // On iOS an offscreen selection can swallow taps on the adjacent actions.
         const overflows =
             item && matchMedia('(pointer: coarse)').matches && field.scrollWidth > field.clientWidth;
@@ -174,7 +294,7 @@ export function NameEditor({
     return (
         <form
             className="row entry name-editor chosen"
-            aria-label={item ? 'Rename' : dir ? 'New folder' : 'New file'}
+            aria-label={item ? 'Rename' : dir ? 'New folder' : playlist ? 'New playlist' : 'New file'}
             onContextMenu={(e) => e.stopPropagation()}
             onSubmit={async (e) => {
                 e.preventDefault();
@@ -208,7 +328,7 @@ export function NameEditor({
             }}
         >
             {destination && (
-                <small id="name-destination">
+                <small className="name-destination" id={fieldId + '-destination'}>
                     Create in <bdi>{destination}</bdi>
                 </small>
             )}
@@ -218,7 +338,7 @@ export function NameEditor({
                 />
                 <div className="min-w-0 flex-1">
                     <input
-                        aria-label={dir ? 'Folder name' : 'File name'}
+                        aria-label={dir ? 'Folder name' : playlist ? 'Playlist name' : 'File name'}
                         ref={input}
                         defaultValue={initial}
                         spellCheck={false}
@@ -227,17 +347,19 @@ export function NameEditor({
                         autoComplete="off"
                         readOnly={busy}
                         aria-invalid={!!error}
-                        aria-describedby={error ? 'name-error' : destination ? 'name-destination' : undefined}
+                        aria-describedby={
+                            error ? fieldId + '-error' : destination ? fieldId + '-destination' : undefined
+                        }
                         onChange={() => fail('')}
                     />
                     {error && (
-                        <small id="name-error" role="alert">
+                        <small id={fieldId + '-error'} role="alert">
                             {error}
                         </small>
                     )}
                 </div>
             </div>
-            <span>{item ? new Date(item.Modified).toLocaleDateString() : 'Just now'}</span>
+            <span>{fileDate(item, captureSort)}</span>
             <span>{dir ? '—' : bytes(item?.Size ?? 0)}</span>
             <div className="edit-controls">
                 <Icon type="submit" label={item ? 'Rename' : 'Create'} icon={Check} disabled={busy} />
@@ -247,17 +369,16 @@ export function NameEditor({
     );
 }
 
-function typeName(item: Item) {
-    if (item.Dir) return 'Folder';
-    const i = item.Name.lastIndexOf('.');
-    return i > 0 && i < item.Name.length - 1 ? item.Name.slice(i + 1).toUpperCase() + ' file' : 'File';
-}
-
 export function Inspector({
+    editMarkings,
+    download,
     docked = false,
+    back,
     access,
     manage,
+    copyFeed,
     read,
+    write,
     showInFolder,
     items,
     volume,
@@ -265,10 +386,15 @@ export function Inspector({
     path,
     close,
 }: {
+    editMarkings: EditMarkings;
+    download: (file: Item) => void;
     docked?: boolean;
+    back?: ReactNode;
     access?: LinkAccess;
     manage: ComponentProps<'a'>;
+    copyFeed: (folder: string) => void;
     read: boolean;
+    write: boolean;
     showInFolder?: (target: string) => void;
     items: Item[];
     volume: string;
@@ -277,54 +403,81 @@ export function Inspector({
     close: () => void;
 }) {
     const single = items.length === 1 ? items[0] : undefined;
+    read = read && ((single?.Rights ?? 3) & 3) === 3;
+    write = write && !!((single?.Rights ?? 4) & 4);
     const [size, set] = useState('');
+    const [revision, recalculate] = useState(0);
+    const fresh = useRef(false);
     useEffect(() => {
         if (!items.length) return;
         const controller = new AbortController();
         const { signal } = controller;
         async function measure() {
             // Search results can contain both a folder and its descendants.
-            const folders = new Set(items.filter((x) => x.Dir).map((x) => x.Path));
-            let total = 0;
+            const folders = new Set<string>();
+            for (const item of items) if (item.Dir) folders.add(item.Path);
+            let total = 0,
+                count = 0,
+                dirs = 0;
+            const refresh = fresh.current;
+            fresh.current = false;
             set('Calculating…');
             for (const item of items) {
-                let parent = item.Path;
-                while (parent.includes('/')) {
-                    parent = parent.slice(0, parent.lastIndexOf('/'));
-                    if (folders.has(parent)) break;
+                if (folders.size && hasSelectedParent(item.Path, folders)) continue;
+                if (item.Dir) {
+                    const measured = await api<{ files: number; folders: number; bytes: number }>(
+                        '/size' +
+                            params({
+                                volume,
+                                path: item.Path,
+                                details: '1',
+                                ...(refresh ? { refresh: '1' } : {}),
+                            }),
+                        undefined,
+                        'GET',
+                        signal,
+                    );
+                    total += measured.bytes;
+                    count += measured.files;
+                    dirs += measured.folders;
+                } else {
+                    total += item.Size;
+                    count++;
                 }
-                if (parent !== item.Path && folders.has(parent)) continue;
-                total += item.Dir
-                    ? await api<number>(
-                          '/size' + params({ volume, path: item.Path }),
-                          undefined,
-                          'GET',
-                          signal,
-                      )
-                    : item.Size;
                 if (signal.aborted) return;
             }
-            set(bytes(total));
+            set(
+                bytes(total) +
+                    (folders.size
+                        ? ' · ' +
+                          count.toLocaleString() +
+                          (count === 1 ? ' file' : ' files') +
+                          (dirs ? ' · ' + dirs.toLocaleString() + (dirs === 1 ? ' folder' : ' folders') : '')
+                        : ''),
+            );
         }
         measure().catch((e) => {
             if (!signal.aborted) set(message(e));
         });
         return () => controller.abort();
-    }, [items, volume]);
-    const locations = new Set(items.map((x) => x.Path.split('/').slice(0, -1).join('/')));
-    const location =
-        locations.size > 1
+    }, [items, volume, revision]);
+    const location = useMemo(() => {
+        const folder = items.length ? parentPath(items[0].Path) : path;
+        return items.some((item) => parentPath(item.Path) !== folder)
             ? 'Multiple folders'
-            : [name, ...(locations.values().next().value ?? path).split('/')].filter(Boolean).join(' / ');
-    const dirs = items.filter((x) => x.Dir).length;
+            : [name, ...folder.split('/')].filter(Boolean).join(' / ');
+    }, [items, path, name]);
+    const files = useMemo(() => items.filter((x) => !x.Dir), [items]);
+    const dirs = items.length - files.length;
     return (
         <ResizablePanel panel="details" resizable={docked}>
-            <div className="between">
+            <div className={back ? 'flex items-center gap-2' : 'between'}>
+                {back}
                 <h2>Details</h2>
-                <Icon label="Close details" icon={X} onClick={close} />
+                {!back && <Icon label="Close details" icon={X} onClick={close} />}
             </div>
             <div className="detail-heading">
-                {single ? <FileIcon key={single.ID} item={single} /> : <Info />}
+                {single ? <FileIcon key={single.ID} item={single} read={read} /> : <Info />}
                 <h3>
                     {single?.Name ??
                         (items.length ? items.length + ' selected' : path.split('/').at(-1) || name)}
@@ -337,7 +490,7 @@ export function Inspector({
                     {single ? (
                         <>
                             <dt>Type</dt>
-                            <dd>{typeName(single)}</dd>
+                            <dd>{fileType(single, true)}</dd>
                         </>
                     ) : (
                         <>
@@ -348,7 +501,20 @@ export function Inspector({
                         </>
                     )}
                     <dt>{single ? 'Size' : 'Total size'}</dt>
-                    <dd aria-live="polite">{size}</dd>
+                    <dd aria-live="polite">
+                        {size}
+                        {dirs > 0 && (
+                            <Icon
+                                icon={RotateCw}
+                                label="Recalculate size"
+                                disabled={size === 'Calculating…'}
+                                onClick={() => {
+                                    fresh.current = true;
+                                    recalculate((v) => v + 1);
+                                }}
+                            />
+                        )}
+                    </dd>
                     {single && (
                         <>
                             <dt>Modified</dt>
@@ -357,6 +523,27 @@ export function Inspector({
                     )}
                 </dl>
             )}
+            {read &&
+                files.length > 0 &&
+                files.every(markings) &&
+                (files.length <= 500 ? (
+                    <>
+                        {dirs > 0 && (
+                            <small className="muted">
+                                Markings apply to selected files only. Folders are skipped.
+                            </small>
+                        )}
+                        <MarkingEditor items={files} edit={editMarkings} download={download} />
+                    </>
+                ) : (
+                    <p className="muted">Select up to 500 files to edit markings.</p>
+                ))}
+            {read &&
+                single &&
+                !single.Dir &&
+                ['image', 'video', 'audio'].includes(kind(single.Name, true)) && (
+                    <MediaDetails file={single} key={single.ID} />
+                )}
             <h3 className="location">Location</h3>
             <p>{location}</p>
             {showInFolder && single && (
@@ -369,58 +556,136 @@ export function Inspector({
                     You can browse names and details. Reading files requires Read access.
                 </p>
             )}
-            {items.length < 2 && <LinkStatus access={access} manage={manage} folder={single?.Dir ?? true} />}
+            {!write && (!items.length || single?.Dir) && (
+                <p className="muted mt-3">You need Write access to create files or upload to this folder.</p>
+            )}
+            {items.length < 2 && (
+                <AccessSummary
+                    key={JSON.stringify([volume, single?.Path ?? path])}
+                    volume={volume}
+                    path={single?.Path ?? path}
+                    access={access}
+                    manage={manage}
+                    folder={single?.Dir ?? true}
+                    copyFeed={copyFeed}
+                />
+            )}
         </ResizablePanel>
     );
 }
 
 type ViewerProps = {
+    opened: (p: string) => void;
+    back: ReactNode;
+    drawer: ReactNode;
+    changed: () => void;
+    play: Play;
     file: Item;
     volume: string;
     index: number;
     count: number;
     disabledNext: boolean;
+    retryNext: boolean;
     step: (direction: number) => void;
-    save: () => void;
+    save: (file: Item) => void;
+    editMarkings: EditMarkings;
 };
-export function Viewer({ file, volume, index, count, disabledNext, step, save }: ViewerProps) {
+export function Viewer({
+    file: original,
+    opened,
+    back,
+    drawer,
+    volume,
+    index,
+    count,
+    disabledNext,
+    retryNext,
+    step,
+    save,
+    editMarkings,
+    play,
+    changed,
+}: ViewerProps) {
+    const [alternate, switchFile] = useState('');
+    const [histogram, display] = useState(false),
+        [comparing, compare] = useState(false);
+    useEffect(() => {
+        if (alternate && alternate !== original.ID) switchFile('');
+    }, [original.ID, alternate]);
+    const pair = original.Photo?.Pair;
+    const file = alternate === original.ID && pair ? pair : original;
+    const other = file === original ? pair : original;
     const [image, adjust] = useState({ id: file.ID, zoom: 1 });
+    const [currentSize, measure] = useState<{ id: string; size: number }>();
     const zoom = image.id === file.ID ? image.zoom : 1;
     const scale = (zoom: number) => adjust({ id: file.ID, zoom });
     return (
         <section className="viewer" tabIndex={-1} aria-label="File viewer">
-            <div className="between viewer-heading">
-                <div className="min-w-0">
+            <div className="between flex-wrap viewer-heading">
+                {back}
+                <div className="min-w-0 flex-1 basis-20">
                     <small className="truncate">
                         {[volume, ...file.Path.split('/').slice(0, -1)].join(' / ')}
                     </small>
-                    <h1 aria-live="polite" title={file.Name}>
-                        {file.Name}
+                    <h1 aria-live="polite" aria-label={file.Name} title={file.Name}>
+                        <FileLabel item={file} compact />
                     </h1>
                 </div>
-                <Button tone="secondary" aria-label="Download" onClick={save}>
-                    <Download />
-                    <span>Download</span>
-                </Button>
+                <div className="ml-auto flex items-center gap-2">
+                    {other && (
+                        <Button
+                            tone="quiet"
+                            className="view-pair"
+                            aria-label={'View ' + pairType(other)}
+                            title={other.Name}
+                            onClick={() => switchFile(file === original ? original.ID : '')}
+                        >
+                            <span>View</span> {pairType(other)}
+                        </Button>
+                    )}
+                    <Button
+                        tone="secondary"
+                        aria-label="Download"
+                        title={'Download ' + file.Name}
+                        onClick={() => save(file)}
+                    >
+                        <Download />
+                        <span>Download</span>
+                    </Button>
+                    {drawer}
+                </div>
             </div>
-            <ViewTransition
-                key={file.ID}
-                default="none"
-                enter={{ next: 'from-right', previous: 'from-left', default: 'none' }}
-                exit={{ next: 'to-left', previous: 'to-right', default: 'none' }}
-            >
-                <Preview
+            {archiveType.test(file.Name) ? (
+                <ArchivePreview
+                    key={file.ID}
                     file={file}
+                    opened={opened}
+                    changed={changed}
+                    download={() => save(file)}
+                />
+            ) : (
+                <Preview
+                    key={file.ID}
+                    file={file}
+                    play={play}
+                    changed={changed}
+                    measure={measure}
                     zoom={zoom}
                     fallback={
-                        <Button onClick={save}>
+                        <Button onClick={() => save(file)}>
                             <Download /> Download file
                         </Button>
                     }
                 />
-            </ViewTransition>
+            )}
+            {/* The preview and histogram are siblings for the same file. */}
+            {histogram && kind(file.Name, true) === 'image' && (
+                <Histogram key={'histogram:' + file.ID} file={file} />
+            )}
+            {comparing && other && <Compare files={[file, other]} close={() => compare(false)} />}
+            {original.Photo && <MarkingEditor viewer items={[original]} edit={editMarkings} />}
             <footer>
-                <span>{bytes(file.Size)}</span>
+                <span>{bytes(currentSize?.id === file.ID ? currentSize.size : file.Size)}</span>
                 <div className="flex items-center gap-1">
                     <Icon
                         label="Previous file"
@@ -430,14 +695,25 @@ export function Viewer({ file, volume, index, count, disabledNext, step, save }:
                     />
                     {index + 1} of {count}
                     <Icon
-                        label="Next file"
-                        icon={ChevronRight}
+                        label={retryNext ? 'Retry loading files' : 'Next file'}
+                        icon={retryNext ? RotateCw : ChevronRight}
                         disabled={disabledNext}
                         onClick={() => step(1)}
                     />
                 </div>
-                {kind(file.Name) === 'image' && (
+                {original.Marks && <ViewerMarkings key={original.ID} file={original} edit={editMarkings} />}
+                {kind(file.Name, true) === 'image' && (
                     <div className="zoom-controls flex items-center">
+                        {other && (
+                            <Icon label="Compare JPEG and RAW" icon={Images} onClick={() => compare(true)} />
+                        )}
+                        <Icon
+                            label="Histogram"
+                            icon={ChartNoAxesColumn}
+                            active={histogram}
+                            aria-pressed={histogram}
+                            onClick={() => display(!histogram)}
+                        />
                         <Icon
                             label="Zoom out"
                             icon={Minus}
@@ -462,21 +738,31 @@ export function Preview({
     file,
     zoom,
     source,
+    play,
+    changed,
+    measure,
     fallback,
 }: {
     fallback?: ReactNode;
     file: Item;
     zoom: number;
     source?: string;
+    play?: Play;
+    changed?: () => void;
+    measure?: (value: { id: string; size: number }) => void;
 }) {
-    const k = kind(file.Name),
-        url = source ?? '/files/' + file.ID + '?preview',
+    const k = kind(file.Name, true) === 'image' ? 'image' : kind(file.Name, !source),
+        url =
+            source ??
+            '/files/' +
+                file.ID +
+                (k === 'image' && kind(file.Name) !== 'image' ? '/thumbnail?large=1' : '?preview'),
         src = base + url;
     const [text, set] = useState('Loading…'),
         [error, fail] = useState('');
     const mediaError = () => fail('Unable to preview this file.');
     useEffect(() => {
-        if (k !== 'text' || !file.Size) return;
+        if (k !== 'text' || !file.Size || changed) return;
         const c = new AbortController();
         request(url, undefined, 'GET', c.signal, { Range: 'bytes=0-262143' })
             .then((r) => r.text())
@@ -485,17 +771,28 @@ export function Preview({
                 if (!c.signal.aborted) fail(message(e));
             });
         return () => c.abort();
-    }, [url, file.Size]);
+    }, [url, file.Size, changed]);
     return (
         <div className="preview">
             {error ? (
-                <p role="alert">{error}</p>
+                <div className="media-info">
+                    <p role="alert">{error}</p>
+                    {!source && k === 'image' && fallback}
+                </div>
             ) : k === 'image' ? (
                 <div className="zoom-area" style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>
                     <img src={src} alt={file.Name} onError={mediaError} />
                 </div>
+            ) : k === 'video' && play && !source ? (
+                <VideoPreview file={file} play={play} />
+            ) : k === 'audio' && play && !source ? (
+                <AudioPreview file={file} play={play} />
+            ) : k === 'playlist' && play && !source ? (
+                <PlaylistPreview file={file} play={play} />
             ) : k === 'video' ? (
                 <video controls src={src} onError={mediaError} />
+            ) : k === 'text' && changed && !source ? (
+                <TextPreview key={file.ID} file={file} changed={changed} measure={measure} />
             ) : k === 'text' && !file.Size ? (
                 <p className="muted">This file is empty.</p>
             ) : k === 'text' ? (
@@ -508,7 +805,7 @@ export function Preview({
                     <FileIcon item={file} />
                     <h2>{file.Name}</h2>
                     <p className="muted">
-                        {typeName(file)} · {bytes(file.Size)}
+                        {fileType(file, true)} · {bytes(file.Size)}
                     </p>
                     {k === 'audio' ? (
                         <audio controls src={src} onError={mediaError} />

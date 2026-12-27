@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 
 	"sync"
 	"testing"
@@ -42,7 +43,7 @@ func TestOIDCFlow(t *testing.T) {
 		if r.FormValue("code") != "demo" || oauth2.S256ChallengeFromVerifier(r.FormValue("code_verifier")) != auth.Get("code_challenge") {
 			t.Error("PKCE failed")
 		}
-		signed := segment(object{"alg": "RS256", "kid": "local"}) + "." + segment(object{"iss": issuer, "sub": "abc", "aud": "lunaris", "iat": now(), "exp": now() + 60, "nonce": auth.Get("nonce"), "groups": []string{"operators"}, "preferred_username": "operator"})
+		signed := segment(object{"alg": "RS256", "kid": "local"}) + "." + segment(object{"iss": issuer, "sub": "abc", "aud": "lunaris", "iat": now(), "exp": now() + 60, "nonce": auth.Get("nonce"), "groups": []string{"operators"}, "preferred_username": "operator", "picture": "https://images.example/operator.jpg"})
 		sum := sha256.Sum256([]byte(signed))
 		sig, e := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
 		check(e)
@@ -52,7 +53,7 @@ func TestOIDCFlow(t *testing.T) {
 	t.Setenv("LUNARIS_DATA_DIR", dir+"/db")
 	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example")
 	t.Setenv("LUNARIS_STORAGE_BASE", "")
-	s, e := New(fstest.MapFS{})
+	s, e := New(fstest.MapFS{"index.html": {Data: []byte("<title>Lunaris</title>")}})
 	check(e)
 	defer s.Close()
 	f := fixture{T: t, s: s}
@@ -96,13 +97,30 @@ func TestOIDCFlow(t *testing.T) {
 	if !u.Admin || u.Name != "operator" {
 		t.Fatalf("wrong account %+v", u)
 	}
+	// The authenticated document can load the viewer's image. The same
+	// route without a session must not retain the user's origin.
+	for _, signedIn := range []bool{true, false} {
+		req := httptest.NewRequest("GET", "/", nil)
+		if signedIn {
+			req.AddCookie(&http.Cookie{Name: "lunaris", Value: f.cookie})
+		}
+		page := httptest.NewRecorder()
+		s.ServeHTTP(page, req)
+		policy := page.Header().Get("Content-Security-Policy")
+		if page.Code != 200 || strings.Contains(policy, "https://images.example") != signedIn || strings.Contains(policy, issuer) != signedIn {
+			t.Fatalf("unexpected profile picture policy for signed-in=%t: %s", signedIn, policy)
+		}
+	}
 	home := f.home()
+	private := canonical(t.TempDir())
+	f.homeJob("admin/user", object{"id": u.ID, "name": u.Name, "admin": true, "personalBase": private,
+		"expectedPersonalBase": s.personalBase(), "confirm": true}, "done")
 	gid := s.rows("SELECT id FROM groups WHERE name='operators'")[0]["id"]
 	f.post("admin/group", object{"id": gid, "name": "operators", "storageLimit": 123})
 	f.usage(0, 123)
 	s.syncIdentity("abc", oidcProfile{Name: "renamed"}, []string{"operators"})
-	if f.home() != home {
-		t.Fatal("OIDC identity lost its personal volume")
+	if f.home() != home || len(s.rows("SELECT 1 FROM home_locations WHERE uid=? AND base=? AND custom=1", u.ID, private)) != 1 {
+		t.Fatal("OIDC identity lost its private drive or storage override")
 	}
 	f.usage(0, 123)
 	// A display-only rename should work even while discovery is offline.

@@ -8,11 +8,22 @@ Lunaris is a self-hosted file manager for existing directories. A single Go exec
 
 On desktop, hover anywhere along the right edge of the sidebar or the left edge of **Details** to reveal the resize guide. Drag anywhere along that edge to resize the panel, or double-click to restore its default width. The browser remembers each width separately. With the guide focused, use the left and right arrow keys to resize, Home or End for the minimum or maximum width, and Enter to reset. Press Escape to cancel a drag.
 
-Use the button beside the app name to collapse the sidebar to icons. The browser remembers whether the sidebar is collapsed. Opening a folder expands its path in the sidebar. Use **Back to files** below the app name to return from another page. On smaller screens, the return button sits beside the sidebar toggle in the header.
+Use the button beside the app name to collapse the sidebar to icons. The browser remembers whether the sidebar is collapsed. Opening a folder expands its path in the sidebar. From **Settings** or **Administration**, open the sidebar and choose **Back to files** below the app name. In **Transfers** and **File history**, use the arrow beside the page title. In a preview, the arrow beside the filename returns to the folder or **Favourites** where you opened it.
+
+## Feature guides
+
+- [Search, duplicate matching, favourites, drive rules, Trash and versions](docs/DRIVES.md)
+- [Batch rename and cross-drive clipboard](docs/ORGANIZING.md) · [Public links, file sets and QR codes](docs/SHARING.md)
+- [File colours and tags, photo review, RAW pairs and capture dates](docs/MEDIA.md#review-photos)
+- [Thumbnails, metadata, music, playlists and conversion](docs/MEDIA.md) · [Text editor, Markdown, logs and folder descriptions](docs/TEXT.md)
+- [Archive formats and RSS](docs/EXPORT.md) · [Event hooks](docs/HOOKS.md)
+- [Command-line transfers and one-way sync](docs/CLI.md) · [Optional WebDAV and SFTP access](docs/PROTOCOLS.md)
+
+Build the standalone client with `make cli`. Create an app password under **Settings → My account**. The client uses the same HTTP API as the browser. WebDAV and SFTP can be enabled independently.
 
 ## First start
 
-With a prebuilt executable, run `./lunaris` in the directory where you want to keep your data. To build from source on macOS or Linux, use Go 1.26+ and Node.js 24+.
+With a prebuilt executable, run `./lunaris` in the directory where you want to keep your data. To build from source on macOS or Linux, use Go 1.27+ and Node.js 24+.
 
 ```sh
 make build
@@ -22,7 +33,7 @@ make build
 Open [127.0.0.1:8080](http://127.0.0.1:8080) and enter the **one-time setup token** printed at startup. Keep the log private. The token changes each time an unconfigured instance starts. It stops working when setup succeeds.
 
 1. Choose local accounts, OpenID Connect (OIDC), or both. Local authentication requires an administrator username and a password of 12–72 bytes.
-2. Add one or more shared volumes. The first defaults to **Shared storage**. Enter paths on the server. The default `./storage` is created if needed when running without a storage boundary. Other directories must exist. Paths resolve from the server working directory. The first volume must be writable for personal storage.
+2. Add one or more shared volumes. The first defaults to **Shared storage**. Enter paths on the server. The default `./storage` is created if needed when running without a storage boundary. Other directories must exist. Paths resolve from the server working directory. Set **Default private storage location** to a writable directory, or leave it blank to use the first shared volume.
 3. Review the selection or enter your identity provider details, then finish setup and sign in.
 
 [Local sign-in](docs/login.png) · [OpenID Connect](docs/login-oidc.png) · [Mobile sign-in](docs/login-mobile.png) · [Desktop setup](docs/setup.png) · [Mobile setup](docs/setup-mobile.png) · [Appearance settings](docs/settings.png) · [Branding](docs/branding.png) · [Branded sign-in](docs/branded-login.png)
@@ -37,6 +48,13 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_PUBLIC_URL`   | HTTP origin derived from the listener | Exact browser origin for request checks, cookies and OIDC callbacks. Wildcard listeners default to 127.0.0.1 with the listening port. Set this explicitly for a proxy, HTTPS or remote access. |
 | `LUNARIS_DATA_DIR`     | `./data`                              | Private directory containing lunaris.db and its SQLite sidecars.                                                                                                                               |
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
+| `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
+| `LUNARIS_PORTABLE_IDENTITIES` | Off | Set to `1` for storage that changes device or inode numbers between clean restarts. Read [Backup and restore](#backup-and-restore) first. |
+| `LUNARIS_WEBDAV` | Off | Set to `1` to serve [WebDAV](docs/PROTOCOLS.md) under `/dav/`. |
+| `LUNARIS_DAV_PROXY` | Unset | One additional trusted proxy IP for forwarded HTTPS with WebDAV and RSS. |
+| `LUNARIS_SFTP_LISTEN` | Unset | Explicit SFTP listener address and port. Preserve the private host key in the data directory. |
+| `LUNARIS_MEDIA_TOOLS` | Off | Set to `1` to allow [external media tools](docs/MEDIA.md) found on the executable path. |
+| `LUNARIS_EVENT_HOOK` | Unset | Absolute path to a trusted [shared-drive event handler](docs/HOOKS.md). |
 
 For example, behind a local TLS reverse proxy, run the following.
 
@@ -66,17 +84,52 @@ docker compose logs lunaris
 
 Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. Set `LUNARIS_PUBLIC_URL` in the Compose environment for a different external origin.
 
+### Container releases
+
+The [container workflow](.github/workflows/container.yml) runs the Go and Chromium suites and starts a read-only container as UID 1000. Pull requests and pushes to `main` only verify the build. Pushing a semantic version tag such as `v1.2.3` also publishes `ghcr.io/<owner>/<repository>:1.2.3` for Linux amd64 and arm64 after verification. Stable releases update `latest`. Prereleases such as `v1.2.3-rc.1` get their own tag. GitHub Actions needs permission to write to that GHCR package using the repository's `GITHUB_TOKEN`.
+
+To deploy a published version, replace `build: .` in Compose with `image: ghcr.io/<owner>/<repository>:1.2.3` using your lowercase repository name and actual version. Keep the data and storage mounts and UID/GID settings. Sign in to GHCR first if the package is private. Run `docker compose pull lunaris` and `docker compose up -d lunaris`.
+
+### Health and storage checks
+
+`GET /healthz` returns 200 while the HTTP server is responding. `GET /readyz` returns 200 when SQLite responds and the enabled shared drives and all active private storage locations are available. It returns 503 while storage is being reconfigured or unavailable. An empty installation is ready for setup. Both endpoints have empty bodies. Use readiness to route traffic and liveness for process restarts.
+
+The image runs `/lunaris healthcheck` against the internal readiness endpoint. Run `./lunaris healthcheck` with the server's listener environment for the same check outside Docker. The probe does not open the database or test a file write. Each running server holds an exclusive operating system lock on `lunaris.lock` in its data directory. Leave that file in place. The lock releases when the process exits, including after a crash. Keep SQLite on a local filesystem and use a single server per installation.
+
+Lunaris writes a hidden `.lunaris-volume` marker to each shared or private storage root and stores its identity in SQLite. Keep it with the drive, including a drive that holds Private files after detaching its shared volume. If the marker disappears or changes, restore the original mount and marker, then choose **Reconnect** or restart. A new directory at the same path cannot substitute for a previously connected drive.
+
+Before upgrading an unmarked installation, check that **every drive is mounted**. Lunaris can automatically enroll nonempty legacy directories and cannot distinguish an unrelated nonempty directory on that first boot. Inspect an empty legacy drive before explicitly reconnecting it. The server needs write access to create the marker. For an additional read-only drive, provision a unique marker containing exactly 48 random hexadecimal characters without a trailing newline before connecting it.
+
+### Backup and restore
+
+You can exclude `thumbnails/` under the data directory from backups. It contains private, regenerable previews and may include images from files that have since been removed. Keep it private if you copy it.
+
+1. Pause transfers, stop external writers and shut down Lunaris. Keep the original drives mounted at their configured paths. On a new version, let any interrupted operations finish recovery before stopping.
+2. With the same service account, paths and environment, run `./lunaris prepare-backup`. With Compose, run `docker compose stop lunaris` followed by `docker compose run --rm --no-deps lunaris prepare-backup`. Wait for success. The command records verification data in SQLite. It does **not** copy files.
+3. While still stopped, back up the complete data directory, configuration and every volume together. Include dotfiles, private homes, retained history, staging files and drive markers. Preserve permissions, hard links and timestamps. After taking the copy, restart the source normally.
+4. To restore, stop Lunaris and restore the complete set at the same absolute paths. Start normally. The first boot verifies the prepared content before updating identities for public links, retained files and scheduled expirations. A mismatch stops startup and leaves the manifest available for another attempt. Restore the matching files and retry. Check readiness, download a shared file and test restoring an item from Trash.
+
+Preparation and the next startup read the full contents of the affected files and trees. Unsupported entries such as symlinks in those trees can prevent preparation. Missing or already changed targets are skipped during preparation. This procedure cannot repair links that had already lost their original identities. Keep a complete pre-upgrade backup for rollback.
+
+For virtualized mounts that renumber files between runs, set `LUNARIS_PORTABLE_IDENTITIES=1` **before** the first such restart. This prepares the same manifest during graceful shutdown. Allow enough shutdown time for hashing, check the log for failures and skip the manual preparation step when the manifest is already prepared. Forced termination cannot prepare a manifest. Leave external writers paused until verification completes.
+
 ## Accounts and access
 
-To manage the server, select your name or photo at the bottom of the sidebar and choose **Administration**. Only administrators see this option. Signed-in administrators can bookmark `/admin/users`, `/admin/groups`, `/admin/volumes` and `/admin/settings`. **Back to files** returns to the open folder when you stay in the same tab. Transfers continue while you manage the server. Browser Back and Forward also follow folder navigation and opening a user, group or volume from its list.
+To manage the server, select your name or photo at the bottom of the sidebar and choose **Administration**. Only administrators see this option. On phones, the same links appear above the page and in the sidebar.
 
-When you edit a user, group, volume or server setting, a floating bar shows the number of unsaved changes. **Save** applies the edits in the current form. **Discard** restores its saved values. Personal **Transfer settings** use the same bar. All four tabs in **Administration → Settings** share one form. Dots mark edited tabs and the save bar names them. Save before leaving the form. Theme mode and published images take effect immediately. **Discard** leaves them in place. If another tab saves server settings first, Lunaris combines independent edits and asks you to resolve conflicting fields before saving again.
+Open **Overview** for live transfer rates, connections, process CPU, heap use, disk health and job failures. **Storage** analyzes one accessible drive at a time. Drill into folders to compare file types, duplicate content, trash and versions. Results reflect the latest index. **Jobs** shows private storage moves, file operations, thumbnail generation, indexing and verification. It can stop a file job or request a new scan. Administrators see aggregate private index status without access to other users’ private files.
+
+In **Users**, open an account to set upload and download caps independently. Use an integer from 32 to 1,048,576 KiB/s, or clear the field for unlimited speed. Each direction shares one budget across devices, public links created by the account, and mounts. Changes take effect during running transfers. Personal limits can reduce the transfer rate further.
+
+You can bookmark `/admin/overview`, `/admin/users`, `/admin/groups`, `/admin/volumes`, `/admin/appearance`, `/admin/branding`, `/admin/sign-in` and `/admin/server`. Existing `/admin/settings` bookmarks open **Appearance**. **Back to files** returns to the open folder when you stay in the same tab. Transfers continue while you manage the server. Browser Back and Forward also follow folder navigation and opening a user, group or volume from its list.
+
+When you edit a user, group, volume or server setting, a floating bar shows the number of unsaved changes. **Save** applies the edits in the current form. **Discard** restores its saved values. Personal **Transfer settings** use the same bar. **Appearance**, **Branding**, **Sign-in** and **Server** share a draft. You can move between these pages before saving. Server groups its settings under **General**, **Thumbnails**, **RAW previews** and **Browsing**. Switching tabs keeps your draft. Dots mark edited pages and tabs, and the save bar names the edited pages. Save before leaving this group. Theme mode and published images take effect immediately. **Discard** leaves them in place. If another tab saves server settings first, Lunaris combines independent edits and asks you to resolve conflicting fields before saving again.
 
 **Locations** lists the shared drives you can access, followed by **Private files**. Lunaris opens the first shared drive you can browse and remembers your selection in this browser. If you have no shared access, only **Private files** appears. A shared volume configured as **My files** or **Private files** appears as **Shared storage** in the file browser, with a number if needed. Its saved name under **Administration → Volumes** stays unchanged.
 
 **Private files** appears below the shared drives with a lock icon. Only you can browse it through Lunaris. Each local or OIDC account receives its own directory on first sign-in. Existing signed-in accounts receive one when they next open Lunaris. Removing an account leaves its files on disk. Recreating the same name gives the new account a separate directory.
 
-Open a shared volume to grant each user or group any combination of List, Read, Write, Delete and Share. New non-admin users need a grant to access shared volumes. Review the effective rights and contributing groups under each user. Under **Access**, stage permission changes and save them together. Check the result for each user or group. Successful rows stay saved if another row fails. The **Details** tab has its own draft and Save action. Search the lists to find accounts, groups, volumes or grants. Open a local group to review additions and removals together. Provider group membership follows the provider. Grants combine by union. Administrators have all rights to enabled shared volumes. Use separate volumes for different trust boundaries. Everyone with Read on a volume can read its files. Disable a volume to retain its grants and identifiers.
+Open a shared volume to grant each user or group any combination of List, Read, Write, Move, Delete and Share. New non-admin users need a grant to access shared volumes. Under **Users → Drive-level access**, review direct grants, contributing groups and folder restrictions. Choose a drive there to open **Access** for that user. Expand folder restrictions to see the combined result for each affected path and edit the source rules. Under **Access**, stage permission changes and save them together. Check the result for each user or group. Successful rows stay saved if another row fails. The **Details** tab has its own draft and Save action. Search the lists to find accounts, groups, volumes or grants. Open a local group to review additions and removals together. Provider group membership follows the provider. Grants combine by union. Move requires Write, and Share requires List and Read. The drive-level preview checks those requirements across all grants. Administrators have all rights to enabled shared volumes. Use separate volumes for different trust boundaries. Folder restrictions can narrow granted access. Existing Delete grants receive Move during the upgrade. Disable a volume to retain its grants and identifiers.
 
 Select your name or photo at the bottom of the sidebar and choose **Settings**. This opens **My account** at `/settings/account`, where you can review your sessions, revoke other sessions or change a local password. For OpenID Connect accounts, **My account** shows the sign-in provider and the username it supplies, when available. **Sharing**, **Transfer settings** and **Keyboard shortcuts** are also available in personal settings. For colour mode, open **Appearance** directly under your name. Use **Back to files** to return to your current folder. You can also sign out directly from the sidebar menu. Signing out, revoking sessions and changing a password each open a confirmation dialog. Sign-out warns you about unsaved changes and transfers running in the tab.
 
@@ -88,9 +141,9 @@ Administrators can revoke all sessions for a user or disable an account. Review 
 
 Open a file or folder’s **…** menu or right-click it.
 
-- **Copy link** opens a folder or previews a file in Lunaris. You can also bookmark the address bar. Drive links use `/drive/{id}` and files and folders use `/item/{id}`. Item links follow moves and renames made in Lunaris.
-- **Copy download link** uses `/download/{id}` to download a file or a folder as a ZIP. Both kinds of links require sign-in and existing access. Sending either link leaves permissions unchanged.
-- **Share** creates a public page at `/s/{token}`. Anyone with the link can use the permissions you select without a Lunaris account. You can require a password and choose an expiry of one hour, one day, seven days (default), 30 days or never. Give similar links distinct private labels. Copy the URL before closing the dialog. Lunaris shows it only once. If copying fails, save the address manually or revoke the link. Send the password separately.
+- **Copy private link** opens a folder or previews a file in Lunaris. You can also bookmark the address bar. Drive links use `/drive/{id}` and files and folders use `/item/{id}`. Item links follow moves and renames made in Lunaris.
+- **Copy private download link** uses `/download/{id}` to download a file or a folder as a ZIP. Both kinds of links require sign-in and existing access. Sending either link leaves permissions unchanged.
+- **Share publicly** creates a public page at `/s/{token}`. Anyone with the link can use the permissions you select without a Lunaris account. You can require a password and choose an expiry of one hour, one day, seven days (default), 30 days or never. Give similar links distinct private labels. Copy the URL before closing the dialog. Lunaris shows it only once. If copying fails, save the address manually or revoke the link. Send the password separately.
 
 Public sharing requires List, Read and Share on the volume. Administrators and owners of **Private files** have these rights. On shared drives, grant **Share** explicitly to selected users or groups under **Administration → Volumes**. Existing grants do not include this new permission.
 
@@ -101,11 +154,11 @@ New links for folders start with **Browse and preview** and **Download**. For in
 | **Browse and preview** or **Preview** | Browse folders and preview supported images, video, audio and text. Guests can save content that reaches their browser even if Download is off. |
 | **Download** | Download a specific file by path or a folder as a ZIP. Download alone gives no browsing or preview controls. The ZIP includes the folder’s contents. |
 | **Upload new files** | Upload new files into a shared folder. A name conflict keeps both files. This permission alone hides submissions through this link. People with other access to the folder can still see them. |
-| **Delete files** or **Delete this file** | Permanently delete individual files, including files that were already there. Guests cannot delete folders. |
+| **Delete files** or **Delete this file** | Delete individual files, including files that were already there. Guests cannot delete folders. |
 
-Uploading and deleting require the corresponding volume permissions on the sharer’s account. Guests who can browse may upload into subfolders. Without browsing, uploads go directly into the shared folder. Guest uploads count against the sharer’s account limit and the volume quota. Each file uploads in one request. Guests can review each result and retry failed files in the original destination. A lost confirmation may mean the server already saved the file. Configure the reverse proxy to accept the largest guest file you want to receive.
+Uploading and deleting require the corresponding volume permissions on the sharer’s account. Guests who can browse may upload into subfolders. Without browsing, uploads go directly into the shared folder. Guest uploads count against the sharer’s account limit and the volume quota. Files larger than one chunk can resume in the same browser by selecting the same file and destination again. The browser stores a separate resume key. Unfinished guest uploads and receipts expire after 24 hours of inactivity. Small single-request uploads start over on retry.
 
-The link symbol in Files and **Details** reflects your own active links, including applicable links to enclosing folders. Other creators’ links remain private to them.
+The link symbol in Files and **Details** reflects your own active links, including applicable links to enclosing folders. Administrators can review and revoke shared-drive links across creators. Personal drive links remain private to their owners.
 
 **A shared folder includes files added later.** A single-file public link checks the file’s identity, size and modification time. Create a new link after replacing the file. Deleting an item in Lunaris removes its public links.
 
@@ -115,19 +168,39 @@ Set `LUNARIS_PUBLIC_URL` to the HTTPS origin recipients can reach. Keep public l
 
 ### Storage limits
 
-Set the **Default storage limit** under **Administration → Settings → Server**. It starts at **Unlimited**. Open **Groups** or **Users** to override it. Limits apply to individual accounts, including administrators.
+Set the **Default storage limit** under **Administration → Server → General**. It starts at **Unlimited**. Open **Groups** or **Users** to override it. Limits apply to individual accounts, including administrators.
 
 1. A user override takes priority, including an explicit **Unlimited**.
 2. Otherwise, the smallest configured group limit applies. An unlimited group overrides the default if no group has a finite limit. This includes groups synced from OIDC.
 3. With no overrides, the server default applies. Choose the inherited option to remove an override.
 
-**Storage** in the sidebar shows used bytes and full upload reservations separately. The meter includes both. The bar and collapsed ring use the app accent below 80%, turn amber at 80%, orange at 90% and red at or above 100%. If your account is unlimited, the meter uses the capacity of the filesystem holding **Private files**. Pending uploads reserve their full size and appear separately from used space. The meter refreshes after changes and every minute while the file browser is visible. Usage includes everything in **Private files** and files you upload or copy to shared drives. A replacement counts toward its new uploader. Moving a file within Lunaris preserves ownership. A shared volume can have its own additional quota. Choose **Unlimited** or enter a custom amount and unit in the volume editor.
+**Storage** in the sidebar shows your account usage and any pending upload reservations. What the bar and collapsed ring measure depends on your account limit.
+
+- **Unlimited** shows how much space is free on the disk holding **Private files**, even when you browse a shared drive. The filled portion represents space unavailable on that disk, including space used by other accounts and applications. Your account usage appears separately.
+- **With a limit**, the meter shows your account usage plus the full size of pending uploads as a share of your limit.
+
+The meter refreshes after changes and every minute while the file browser is visible. It uses the app accent below 80%, turns amber at 80%, orange at 90% and red at 100%.
+
+Account usage includes everything in **Private files** and files you upload or copy to shared drives. A replacement counts toward its new uploader. Moving a file within Lunaris preserves ownership. A shared volume can have its own additional quota. Choose **Unlimited** or enter a custom amount and unit in the volume editor.
 
 Lowering a limit leaves existing files available for download and deletion. Uploads and copies that exceed the remaining space are rejected. Pending uploads reserve their full size, so a transfer can be refused before the bar is full. Cancel unused transfers to release the reservation.
 
 ### Personal storage location and upgrades
 
-Lunaris creates `.lunaris-homes/<volume-id>` under the first enabled volume in creation order and records the parent directory in SQLite. Keep it mounted and writable, even if the shared volume is later disabled, replaced or detached. The path is shown under **Settings → Server**. Include this hidden directory when backing up or relocating storage. Shared volume operations exclude it.
+Choose a writable parent directory during setup or in **Administration → Volumes → Default private storage location**. Use an existing shared volume root or a separate directory. For example, with Compose you could use `/app/storage/team` for a shared volume and `/app/storage/private` for private files. Keep these paths separate from the data directory and within the configured storage boundary. A private location cannot be nested under a shared volume.
+
+Lunaris creates `.lunaris-homes/<volume-id>` under that parent. Shared volume operations exclude this directory. Keep each parent mounted and writable while a private drive uses it, even if you detach its shared volume. Back up the hidden directories and drive markers. Existing installations keep their current location on upgrade. If you need to rerun setup with private drives already present, finish setup first and change the default under **Volumes**.
+
+- **Change the default** to move every existing private drive that follows it, including disabled accounts. Review the number of drives and both paths, then choose **Move and save**. Custom locations and files left behind by removed accounts stay in place.
+- **Override one account** in **Administration → Users**. Enter its **Private storage location** when creating or editing the user. Even an explicit path equal to the current default stays fixed on future default changes. Choose **Use default** to follow the server again. Accounts without a drive get one on first sign-in.
+
+Before a move, back up the drives, pause external writers, finish or cancel pending uploads and allow enough free space for a full copy. Affected private drives are temporarily unavailable while Lunaris copies and verifies their files, including Trash and versions.
+
+**Move and save** opens **Overview → Jobs**. Once the move appears there, you can close the browser. The server continues working. Return to Jobs to see the stage, bytes copied and number of drives verified. The progress bar counts the copy and both verification reads, so copying all bytes accounts for about a third of the work. Administrators can cancel before the final save. A cancelled or failed move keeps the original locations and discards any account edits submitted with it.
+
+Lunaris preserves drive IDs, file modification times and hard links within each drive. It creates owner-only files and directories under the server account. Custom filesystem permissions and extended attributes do not transfer. Symlinks and special files block the move.
+
+Lunaris commits the new locations together and removes the original folders after success. Restarting the server interrupts an unfinished move. Check **Overview → Jobs**, then review the locations in **Volumes** or **Users** and submit a new move if needed. Startup removes unfinished copies identified by the move journal. A shutdown after commit or a failed cleanup can leave an extra original folder on disk.
 
 On upgrade, mount all shared volumes before starting Lunaris. A one-time check attributes earlier uploads only when the current file matches its recorded inode, size and modification time. Shared files without a verified upload history start unassigned. Once assigned, ownership follows Lunaris file IDs. External moves can break that association and external replacements can inherit it. While a shared mount is unavailable, Lunaris uses the recorded file sizes.
 
@@ -137,11 +210,13 @@ Open **Administration → Volumes** to add, edit, disable or detach a directory.
 
 To change the directory, review the current and proposed paths, acknowledge the reset, choose **Replace volume** and confirm the paths in the dialog. To disconnect it permanently, confirm **Detach volume** beneath its permissions. The underlying files remain on disk. The old grants, file IDs and upload history are removed. A replacement receives a new volume ID and starts with administrator access only. Finish or cancel pending uploads and resolve scheduled expirations before changing the directory. Retry after active file requests finish if the server reports that storage is busy.
 
-Open **Administration → Settings → Server** to adjust session lifetime for new sign-ins (1–8760 hours, default 168) or hard-link deduplication for future uploads. Use **Administration → Settings → Appearance** for the shared style. The active browser refreshes after a save. Other open tabs check every 15 seconds while visible and when returning to the tab.
+Open **Administration → Server → General** to adjust session lifetime for new sign-ins (1–8760 hours, default 168) or hard-link deduplication for future uploads. Use **Administration → Appearance** for the shared style. The active browser refreshes after a save. Other open tabs check every 15 seconds while visible and when returning to the tab.
+
+Under **Administration → Server → [Thumbnails](docs/MEDIA.md#thumbnail-cache)**, check disk usage and the counts of thumbnails and RAW previews. Change the limit (default 512 MB) and choose **Save** to apply it immediately. Set it to **0** to pause background generation and disk caching while keeping existing files. Choose **Clear cache** and confirm to free that space across all accounts. This leaves original files and unsaved settings untouched.
 
 ### Pocket ID and other OpenID Connect providers
 
-1. Set `LUNARIS_PUBLIC_URL` to the external origin before starting Lunaris. Register a confidential authorization code client using the callback shown in the wizard or **Administration → Settings → Sign-in**.
+1. Set `LUNARIS_PUBLIC_URL` to the external origin before starting Lunaris. Register a confidential authorization code client using the callback shown in the wizard or **Administration → Sign-in**.
 2. Configure your provider to supply an array of group names in the ID token or UserInfo. See [Pocket ID’s scopes and claims guide](https://pocket-id.org/docs/guides/scopes-and-claims).
 3. Enter the issuer URL, client ID, client secret and group names. The default scopes are `openid profile email groups` and the default group claim is `groups`. Use HTTPS for the issuer. HTTP is accepted only for a loopback provider. A blank secret keeps the existing one for the same issuer and client.
 4. Choose **Test sign-in** in setup or Sign-in settings. In a new tab, complete sign-in and check the allowed and administrator group results. This tests the draft without creating a Lunaris user, starting a session or changing memberships. Verify administrator membership before switching to OIDC-only mode. Discovery cannot validate a client secret or prove that the provider releases the right claims. OIDC-only requires at least one administrator group. To re-enable local login, first ensure an enabled local administrator exists. Synced groups appear after sign-in. Grant them volume rights under Volumes.
@@ -152,37 +227,70 @@ On each OIDC sign-in, Lunaris refreshes your profile from the verified ID token 
 
 ## Using the browser
 
-Click a name to open it. Select with checkboxes, Shift-click a range, or use the row menu. Drag between folders to move items and hold Alt to copy. Copy, cut and paste operate within the current volume. Search descends from the open folder. New files, folders, uploads and pasted items go into that folder while you search. Use **Download** for the original file. For folders and multiple items, **Download ZIP** bundles the selection into one archive. Choose **More → Download as ZIP** to archive a single file too. In list view, the header checkbox selects loaded rows. Sorting retains selected items, even if they move beyond the current page. The selection bar reports the count outside the loaded rows. Changing the folder, drive or search clears the selection. Choose **Show in folder** in a result’s menu and use Back to return to the search.
+Folders and search results load the next page as you scroll. Each pane in split view loads independently. Public folder links also load this way. **Load more** remains available for manual paging. If a page fails, choose **Try again** to continue from the same place.
+
+**Go to folder** beside the folder name opens a path field with suggestions. Press Ctrl+Shift+L or ⌘⇧L, type part of the path, use arrows to choose a folder and Tab to complete it. Back restores the pages, position and focused item for a folder or search in the current tab. **View and sort** also offers thumbnail size in grid view and columns in list view. View choices stay in this browser per account, drive and folder.
+
+**Split view** opens a second location beside the first, or below it on a phone. Use **Open in second pane** on a folder, or change the second drive and path independently. Right-click a file or use its **…** button in either pane. **F2** renames the selection in that pane. **New** and **Upload** use the focused pane. Check the folder name on **Upload** or the full path in its menu before picking files. Drag between panes or use Copy, Cut and Paste. Review any changes to sharing and resolve filename conflicts before continuing. **Undo** in the bottom notice can reverse a move, rename or retained deletion. See [organizing files](docs/ORGANIZING.md).
+
+**Recent** shows up to 100 opened or saved items across drives. **Collections** groups references to original files and folders. **Favourites** is the built-in collection. Use **Add to collection** on selected items, or **Save smart folder** on a search to store a live query. A rolling modification window such as the last seven days moves forward whenever the query opens.
+
+
+Large folders render a moving window of rows in either pane. Scroll for additional pages. Visible folders check for additions, removals and edits about every 3.5 seconds while idle. In **Search options → All drives**, search by file or folder name across accessible drives and open a result in its folder. **Details** counts nested files and folders. Use **Recalculate size** to bypass its 30-second cache.
+
+Drag through empty space to select a rectangle. Hold Shift, Control or Command to add to the selection. **New folder with selection** moves the selected items into a new folder on that drive. Paste copied files and screenshots with Ctrl+V or ⌘V when the folder has focus. **New → Paste from clipboard** requests image access on supported browsers. In **Trash and versions**, select up to 500 records and choose **Restore selected**. Failed items stay selected.
+
+Click a name to open it. Select with checkboxes, Shift-click a range, or use the row menu. Drag between folders to move items and hold Alt to copy. Copy, cut and paste work across drives and tabs signed in to the same account. Search descends from the open folder. New files, folders, uploads and pasted items go into that folder while you search. Use **Download** for the original file. For folders and multiple items, **Download ZIP** bundles the selection into one archive. Choose **More → Download archive → Download as ZIP** to archive a single file too. In list view, the header checkbox selects loaded rows. Use **Select all** in the selection bar to include later pages. Individual operations still have batch limits. Sorting retains selected items, even if they move beyond the current page. The selection bar reports the count outside the loaded rows. Changing the folder, drive or search clears the selection. Choose **Show in folder** in a result’s menu and use Back to return to the search.
+
+Open an archive to browse entries, choose files or folders and extract into a new sibling folder. See [supported formats and safety limits](docs/EXPORT.md#browse-and-extract).
+
+Select up to 500 files of any type and open **Details** to add colour labels and tags. In any folder, **Select all** lets you select every item across all pages or select files by colour or tag. When the view includes photos, you can also select them by flag.
+
+The built-in [RAW preview decoder](docs/MEDIA.md#raw-previews) can develop supported camera files without an embedded JPEG. The server prepares previews in the background and keeps them in the thumbnail cache. Under **Administration → Server → RAW previews**, adjust the maximum file size (128 MiB), timeout (30 seconds) and number of concurrent previews (1 by default). Each simultaneous render can use up to 640 MiB for its decoder heap plus input and output buffers. Run `./lunaris notices` to read bundled software notices.
+
+Select two to four images and choose **Compare photos** for linked zoom and pan. **Histogram** in the viewer shows RGB and brightness. Open an image to pick or reject it. **View and sort** includes **Capture date** and **Hide paired RAWs**. Open the JPEG and choose **View RAW** to access a hidden original. Administrators can enable sharing separately for flags and colours and for custom tags in **Drive rules**. Both start private. See [Photo review](docs/MEDIA.md#review-photos).
+
+Administrators can set the initial sort order, paired RAW visibility and folder filters in **Administration → Server → Browsing**. Each drive can override these settings. See [Browsing defaults](docs/DRIVES.md#browsing-defaults) for personal choices and how to reset them.
 
 On phones, **New** and **Upload** sit below the files. Select items for contextual commands or open **More**. A drive with only Write allows uploads and creation without revealing existing contents. On a drive with only List, a file opens in **Details**.
 
-- With focus in the file list or grid, use the arrow keys to move, Home and End to jump to the first or last loaded item, Space to select a focused name, and Enter to open it. Press / to search and Escape to clear the search.
-- Choose **New** to create an item in the current folder. Press F2 to rename a selected item. Enter saves the name and Escape cancels. Delete opens a confirmation dialog. Choose **Cancel** or press Escape to keep your selection. Deletion is permanent.
-- In the viewer, use the left and right arrows to move between files. Escape or Back returns to the listing. Text previews show the first 256 KB.
+- With focus in the file list or grid, use the arrow keys to move, Home and End to jump to the first or last loaded item, Space to select a focused name, and Enter to open it. Press / to search, Down Arrow to focus the first file result and Escape to clear the search.
+- Choose **New** to create an item in the current folder. Press F2 to rename a selected item. Enter saves the name and Escape cancels. Delete opens a confirmation dialog. Choose **Cancel** or press Escape to keep your selection. Deletion is permanent unless you enable [retention](docs/DRIVES.md) for that drive.
+- In the viewer, use the left and right arrows to move between files. Escape or Back returns to the listing. Text previews start with the first 256 KiB. Open the [editor](docs/TEXT.md) for supported files up to 1 MiB.
 - Use the information button to open **Details**. On desktop, the panel stays open as you browse and shows the combined size of selected files and folders. On smaller screens, use **Back to files** to leave Details.
 - The footer links to **Settings → Keyboard shortcuts** at `/settings/shortcuts`.
 
 If a batch stops, expand its results to see which files completed, which one failed and which remain untouched. For a copy or move, resolve the conflict and choose **Retry remaining** or skip the failed item. Review the refreshed selection before retrying a deletion.
 
-Uploads and managed downloads run in the background. Open **Transfers** at the top right of the file browser to see active transfers and upload history at `/transfers`. On narrow screens, look for the up and down arrows beside search. The same button shows progress while transfers are active. Keep the tab open while transferring. Confirming upload cancellation discards pending chunks. Choose **Keep transfer** to leave the transfer untouched. **Show in folder** uses the completed upload’s actual destination. **Delete uploaded file** separately confirms permanent deletion.
+Choose **Run in background** when pasting, deleting or extracting to continue on the server after the tab closes. **Transfers → Server jobs** shows progress, errors, cancellation and retries. **Download archive → Prepare resumable ZIP** makes a temporary download in the server data directory. See [prepared archives](docs/EXPORT.md#prepared-archives) for disk and retention requirements.
+
+Uploads and managed downloads run in the background. Open **Transfers** at the top right of the file browser to see active transfers and upload history at `/transfers`. On narrow screens, look for the up and down arrows beside search. The same button shows progress while transfers are active. Keep the tab open while transferring. Confirming upload cancellation discards pending chunks. Choose **Keep transfer** to leave the transfer untouched. **Show in folder** uses the completed upload’s actual destination. **Delete file** in upload history asks for confirmation and respects retention.
 
 Use **Search transfers** to filter by file name, path or drive. Managed downloads also match the local name you chose when saving. Press / or Ctrl+K (⌘K on Mac) to focus search and Escape to clear it. Search covers this tab’s active transfers and completed downloads, plus resumable uploads and recent upload history (up to 500 upload records per writable volume). Filtering keeps transfers running.
 
 With multiple active transfers, **Pause all** pauses running and queued files, **Resume all** continues paused files and **Retry all** retries failed files that still have a source. **Cancel all** asks before discarding unfinished transfers in this tab. Under **Unfinished uploads**, open the actions menu and choose **Cancel waiting uploads**. This separately discards saved chunks for uploads waiting for their original files, which may be in use on another device. When you search, bulk actions show how many matching transfers they affect. Completed files are kept.
 
-Choose **Settings → Transfer settings** under your name or **Transfer settings** in the queue. Set name conflicts and expiry for your account. Expand **Advanced transfer settings** to change or reset file and chunk concurrency. New accounts transfer two files at a time with three chunks per file, keep both files on conflict and never expire uploads. If the browser has different settings from an earlier version, use **Load previous browser settings** to review them before saving. Changes to conflict handling and expiry apply to newly queued uploads.
+Choose **Settings → Transfer settings** under your name. Set name conflicts and expiry for your account. Expand **Advanced transfer settings** to change or reset file and chunk concurrency. New accounts transfer two files at a time with three chunks per file, skip identical files, keep both when different and never expire uploads. You can also choose to replace only newer or different files and opt into completion notifications and sound on this browser. If the browser has different settings from an earlier version, use **Load previous browser settings** to review them before saving. Changes to conflict handling and expiry apply to newly queued uploads.
 
 Upload folders with the Upload menu or drop a directory. Dragging a folder preserves empty subdirectories where the browser supplies directory entries. The browser directory picker exposes files and their relative paths only.
 
-- Interrupted uploads retry automatically. After closing the browser, restarting the device or losing access to a local file, sign in again and choose **Resume** under **Transfers → Unfinished uploads**. Reselect the original file, or upload the same folder to the original destination. File checking is separate from upload progress. If the file does not match, choose the original again. Server-verified chunks are skipped. Pending jobs survive server restarts. Files still waiting in the browser queue or hashing before the handshake must be reselected.
-- Downloads use HTTP ranges. Browsers exposing a writable save picker can pause and resume individual file transfers in the running tab. Otherwise use the browser download manager. Pausing a ZIP discards its progress. **Restart ZIP** downloads it from the beginning. Find **Download partial file** in the actions menu for an unfinished upload. A partial download contains only the verified contiguous prefix and may be shorter than the finished file.
-- **Delete uploaded file** removes the unchanged file within 24 hours of completion. Lunaris asks for confirmation when you enable **Replace** or set a new or shorter expiry. **Replace** permanently replaces the old contents. Deleting the new file cannot recover them. Expiration is measured from completion and checked about once per minute. Deletion from history and expiry compare inode, size and modification time before removal. Preserve backups, especially if external programs modify files in place.
-- Account and shared volume limits use bytes. Zero means unlimited. The server counts logical file sizes, including each hard link, and reserves full space for pending uploads. Replacement conservatively reserves the new file in addition to the old one. Cancel abandoned jobs to release space. Usage checks scan personal storage and check attributed shared files. Shared volume quotas also scan the volume.
-- Duplicate reuse requires the same user, same readable and writable volume, matching content manifest and a verified source. By default the server makes an independent copy. With storage deduplication enabled identical timestamps also permit hard links. External in-place writes then change all linked names. Leave this off for externally edited directories.
+- Interrupted uploads retry automatically. After closing the browser, restarting the device or losing access to a local file, sign in again and choose **Resume** under **Transfers → Unfinished uploads**. Reselect the original file. **Resume** uses the saved chunk size, including when a different API client started the job. For uploads started in the browser, you can also upload the same folder to the original destination. File checking is separate from upload progress. If the file does not match, choose the original again. Server-verified chunks are skipped. Pending jobs survive server restarts. Files still waiting in the browser queue or hashing before the handshake must be reselected.
+- Downloads use HTTP ranges. Browsers exposing a writable save picker can pause and resume individual file transfers in the running tab. Otherwise use the browser download manager. Pausing a directly streamed ZIP discards its progress. **Restart ZIP** downloads it from the beginning. Find **Download partial file** in the actions menu for an unfinished upload. A partial download contains only the verified contiguous prefix and may be shorter than the finished file.
+- **Delete file** in upload history removes the unchanged file within 24 hours of completion. Lunaris asks for confirmation when you enable **Replace** or set a new or shorter expiry. Replacement discards the previous contents unless the drive retains versions. Deleting the new file does not restore the old one. Expiration is measured from completion and checked about once per minute. Deletion from history and expiry compare inode, size and modification time before removal. Preserve backups, especially if external programs modify files in place.
+- Account and shared volume limits use bytes. Zero means unlimited. The server counts logical file sizes, including each hard link, and reserves full space for pending uploads. Replacement conservatively reserves the new file in addition to the old one. Cancel abandoned jobs to release space. The usage display reads current storage. For quota and file-count checks, Lunaris updates totals on uploads and invalidates them after changes such as replacements and deletions. External writes can take up to `LUNARIS_QUOTA_RECHECK` to affect admission. Use `0` for drives with external writers that require immediate enforcement. Pending reservations are always checked in SQLite.
+- Duplicate reuse considers your own uploads and readable indexed files without another owner on the same volume. A matching manifest is verified before local reuse. The default is an independent copy, using a filesystem clone when supported. With storage deduplication enabled identical timestamps also permit hard links. External in-place writes then change all linked names. Leave this off for externally edited directories.
+
+Account **Bandwidth limits** apply separately to uploads and downloads across concurrent signed-in web transfers. Leave a field empty for unlimited speed. **Transfers → Transfer statistics** shows the last 30 days of request totals, verified uploads and reuse. **Ask before uploading** in name conflicts enables interactive decisions. Existing accounts keep their current policy.
+
+## Access and audit
+
+Open **Details → Access** for effective permissions, grant sources, restrictions and your active public links. **Settings → Sharing** reports opens, downloads, uploads and last activity on each link. Counts refer to requests and completed uploads. They do not identify visitors.
+
+**Administration → Audit log** lets administrators search sign-ins, account and server changes, file operations and link changes. Lunaris saves the account and operation for Private activity and omits the drive, filename and path. Shared drive paths may be visible. Protect the SQLite database and its backups accordingly. Maintenance prunes records older than 90 days and keeps at most 100,000 entries. This local log is for operational review and can be modified by someone with database access.
 
 ## Branding
 
-Open **Administration → Settings → Branding** to preview the app name, browser tab title, sign-in heading and subtitle. Choose **Save** to publish text changes. Blank fields use the defaults. The application name also supplies the default tab title, sign-in heading, home-screen title and ZIP download name.
+Open **Administration → Branding** to preview the app name, browser tab title, sign-in heading and subtitle. Choose **Save** to publish text changes. Blank fields use the defaults. The application name also supplies the default tab title, sign-in heading, home-screen title and ZIP download name.
 
 The browser tab title can be fixed text or a template. For example, `{folder} · {app}` shows **Design · Lunaris** while browsing Projects/Design. The buttons insert a placeholder at the cursor. Folder names in titles can be visible in browser history and shared screens.
 
@@ -195,17 +303,19 @@ The browser tab title can be fixed text or a template. For example, `{folder} ·
 
 Paths are relative to the selected volume. Outside the file browser, a title containing location placeholders falls back to the app name. Administration adds the current section.
 
-**Show upload progress in the tab title** is on by default. The uploading tab adds a prefix such as `↑ 42% · Design · Lunaris`. The percentage counts bytes confirmed by the server across that tab’s upload queue. Hashing, verification, pauses and failures have separate labels. The prefix disappears when the queue completes or you dismiss the remaining uploads. Turn this off in Branding to keep the regular title throughout.
+**Show upload progress in the tab title** is on by default. The uploading tab adds a prefix such as `↑ 42% · Design · Lunaris`. The percentage counts bytes confirmed by the server across that tab’s upload queue. Hashing, verification, pauses and failures have separate labels. The prefix disappears when the queue completes or you dismiss the remaining uploads. Turn this off in Branding to hide upload status.
+
+**Show song title and artist in the tab title** is on by default. During playback the tab shows a title such as `Blue Hour — River Trio · Design · Lunaris`. Upload progress stays first when both are active. Pausing or closing the player restores the current page title. The player uses the filename when it has no song title and omits missing artists. [FFprobe](docs/MEDIA.md#optional-media-tools) reads embedded audio tags.
 
 Upload an application icon for the sidebar, sign-in page and home screen. The browser favicon follows that icon unless you upload a separate one. The reset buttons restore these defaults. Review the preview and choose **Publish image** to apply a new image. Replacing or resetting an existing icon or wallpaper requires confirmation. Icon changes are immediate and public. The browser fits images up to 8 MiB onto a transparent square and sends a PNG to the server. Supported inputs include PNG, JPEG, SVG, WebP and ICO.
 
-In **Administration → Settings → Sign-in**, enter a **Provider name** such as `Pocket ID` to display “Sign in with Pocket ID”. Blank names use “OpenID Connect”. The name field is also available during initial OIDC setup. For the **Provider icon**, select **Pocket ID** to use the bundled logo, or upload your own image. Reset restores the key icon. The icon is public and changes immediately. Editing either the name or icon keeps active sessions and pending sign-ins intact.
+In **Administration → Sign-in**, enter a **Provider name** such as `Pocket ID` to display “Sign in with Pocket ID”. Blank names use “OpenID Connect”. The name field is also available during initial OIDC setup. For the **Provider icon**, select **Pocket ID** to use the bundled logo, or upload your own image. Reset restores the key icon. The icon is public and changes immediately. Editing either the name or icon keeps active sessions and pending sign-ins intact.
 
 ## Appearance
 
 Select your name or photo in the sidebar and open **Appearance**. Choose **Light**, **System** or **Dark**. The choice takes effect immediately and follows your account across devices. The signed-out theme is local to each browser.
 
-Only administrators can change colours, fonts, background, wallpaper, blur and opacity under **Administration → Settings → Appearance**. Changes apply to everyone without a restart. On upgrade, Lunaris removes saved personal style overrides at startup and keeps each account’s colour mode and transfer settings.
+Only administrators can change colours, fonts, background, wallpaper, blur and opacity under **Administration → Appearance**. Changes apply to everyone without a restart. On upgrade, Lunaris removes saved personal style overrides at startup and keeps each account’s colour mode and transfer settings.
 
 ### Workspace colours
 
@@ -225,13 +335,14 @@ Use **Preview** beside the wallpaper and font controls to check either theme bef
 
 ## Deployment and limits
 
-- Terminate TLS at a trusted reverse proxy, set the public HTTPS origin in `LUNARIS_PUBLIC_URL` and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the request Origin and Range headers, allow 32 MiB chunks and long requests, and disable proxy buffering for streaming. Apply login rate limits at the edge. The built-in limiter sees the immediate peer IP.
-- Run one instance with a private local SQLite directory. Keep configuration, credentials, database, logs and backups outside every root. Back up the configuration, data directory and volumes together while stopped. Include hidden staging files to preserve pending uploads. Protect the backups as carefully as the live data.
+- Terminate TLS at a trusted reverse proxy, set the public HTTPS origin in `LUNARIS_PUBLIC_URL` and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the original Origin, Sec-Fetch-Site and Range headers. Forward API calls directly to Lunaris without redirecting them. Do not append extra Authorization or X-Lunaris headers. Allow 32 MiB chunks and long requests, and disable proxy buffering for streaming. Apply login rate limits at the edge. The built-in limiter sees the immediate peer IP.
+- On SIGINT or SIGTERM, Lunaris stops accepting HTTP connections and gives active requests up to eight seconds to finish before exit. Pause long transfers before planned restarts.
+- Run one instance with a private local SQLite directory. Keep configuration, credentials, database, logs and backups outside every root. Follow [Backup and restore](#backup-and-restore) before moving data to another filesystem. Protect the backups as carefully as the live data.
 - Use disjoint, trusted directories on ordinary filesystems with hard links and atomic rename. Avoid nested mounts, device files, external hard links to private files, or untrusted programs that can change the directory topology. The API rejects symlinks, special files, traversal and reserved `.lunaris*` components. Go's [rooted filesystem operations](https://go.dev/blog/osroot) provide an additional boundary. They do not isolate bind mounts or aliases that already exist on the host.
-- The application does not offer a trash bin. Directory deletion removes all contents, including hidden entries. Batch operations execute sequentially and stop on error. Earlier items can already have changed. Filesystem changes and SQLite metadata cannot commit as one transaction. Upload publication has a recovery journal. Ordinary file operations do not have a crash rollback journal.
-- IDs persist across restarts and moves through Lunaris. An external rename can get a new ID and an external replacement at the same path can inherit its prior ID. Directory pages use bounded selection memory but rescan the current directory or search tree. Live changes may affect paging. ZIP generation streams data and holds entry metadata for the central directory.
+- Optional drive retention keeps deleted items and replaced versions on the source drive. Include the hidden history directory in backups. Directory deletion removes all contents, including hidden entries. Batch operations execute sequentially and stop on error. Earlier items can already have changed. Filesystem changes and SQLite metadata cannot commit as one transaction. Lunaris journals upload publication and confirmed replacements. At startup and during maintenance it reconciles unfinished replacements and removes interrupted copy staging recorded in SQLite. Untracked staging from older versions is left untouched. Recovery does not undo a whole batch.
+- IDs persist across restarts and moves through Lunaris. An external rename can get a new ID and an external replacement at the same path can inherit its prior ID. Directory pages use bounded selection memory and rescan the directory. Advanced search results can lag filesystem changes until the next index pass. Live changes may affect paging. ZIP generation streams data and holds entry metadata for the central directory.
 - File size limit is 8 TiB with at most 262,144 chunks. Browser, storage and proxy limits also apply. Active upload state persists until completion or cancellation. History shows up to 500 entries per volume with active jobs first.
-- Web previews depend on browser codecs. Text previews read at most 256 KiB. Active content is served as plain text or as an attachment.
+- Web previews depend on browser codecs. External media tools are optional and are absent from the stock scratch image. Active content is served as plain text or as an attachment.
 
 ## Development and verification
 
@@ -239,7 +350,8 @@ The React frontend uses Tailwind for layout and [shared CSS](web/src/style.css) 
 
 ```sh
 make test
-go test -race ./...
+make cli
+go test -race -timeout 30m ./...
 cd web
 npx playwright install chromium
 npm test
@@ -250,7 +362,7 @@ Build the frontend before plain `go build` or testing the root package. Run `go 
 
 The Playwright suite starts a disposable server, completes setup, tests live appearance and directory changes, interrupts an upload by killing it, relaunches Chromium with the saved session, corrupts one request and checks retransmission, file integrity and timestamps. It exercises the browser download manager and uses browser storage to simulate the save picker for managed resume. Set `CHROME` to an existing Chromium executable or `SHOTS` to an existing directory for screenshots.
 
-See [API and transfer design](docs/API.md) and [third-party notices](THIRD_PARTY.md).
+See [API and transfer design](docs/API.md), [feature verification](docs/VERIFICATION.md) and [third-party notices](THIRD_PARTY.md).
 
 ### Reference checks
 

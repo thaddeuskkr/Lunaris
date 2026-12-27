@@ -2,6 +2,7 @@ export const apple = /Mac|iPhone|iPad|iPod/.test(navigator.platform);
 const mod = apple ? '⌘ ' : 'Ctrl + ';
 export const shortcuts: Record<string, string> = {
     Open: 'Enter',
+    Play: 'Enter',
     Rename: 'F2',
     Delete: apple ? '⌘ ⌫' : 'Delete',
     'New folder': mod + (apple ? '⇧ N' : 'Shift + N'),
@@ -15,6 +16,7 @@ const groups = {
         'Move between items': 'Arrow keys',
         'First or last item': 'Home / End',
         Open: shortcuts.Open,
+        'Go to folder': mod + (apple ? '⇧ L' : 'Shift + L'),
         'Go up a folder': apple ? '⌫' : 'Backspace',
     },
     Selection: {
@@ -31,8 +33,17 @@ const groups = {
         'Cancel editing or deletion': 'Esc',
     },
     Clipboard: { Copy: shortcuts.Copy, Cut: shortcuts.Cut, Paste: shortcuts['Paste here'] },
-    Search: { 'Clear search': 'Esc', 'Search files or transfers': shortcuts.Search + ' or /' },
-    Preview: { 'Previous or next file': '← / →', 'Back to files': 'Esc' },
+    Search: {
+        'Clear search': 'Esc',
+        'Focus first file result': '↓',
+        'Search files or transfers': shortcuts.Search + ' or /',
+    },
+    'File markings': {
+        'Pick / reject / unflag photos': 'P / X / U',
+        'Red / yellow / green / blue / purple': '6 / 7 / 8 / 9 / 0',
+        'Clear colour': '5',
+    },
+    Preview: { 'Previous or next file': '← / →', 'Close preview': 'Esc' },
 };
 
 export function Shortcuts() {

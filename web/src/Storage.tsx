@@ -1,8 +1,8 @@
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useState } from 'react';
 import { HardDrive } from 'lucide-react';
-import { ProgressRing, Select } from './controls';
-import { api, bytes, type Volume } from './api';
+import { Button, ProgressRing, Select } from './controls';
+import { pollResource, bytes, type Volume } from './api';
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
@@ -76,38 +76,88 @@ export function StorageLimit({ value, inherit, label, change }: LimitProps) {
     );
 }
 
-type Usage = { reserved: number; used: number; total: number; limit: number };
+export function PrivateLocation({
+    value,
+    change,
+    paths,
+    fallback,
+    mode,
+    boundary,
+}: {
+    value: string;
+    change: (path: string) => void;
+    paths: string[];
+    fallback?: string;
+    mode: 'setup' | 'default' | 'user';
+    boundary?: string;
+}) {
+    const account = mode === 'user';
+    return (
+        <div className="private-location">
+            <label>
+                {account ? 'Private storage location' : 'Default private storage location'}
+                <input
+                    name="personalBase"
+                    value={value}
+                    onChange={(e) => change(e.target.value)}
+                    placeholder={account ? 'Use default' : fallback || '/srv/private'}
+                    required={mode === 'default'}
+                    spellCheck={false}
+                    autoComplete="off"
+                    list="private-paths"
+                    aria-describedby="private-hint"
+                />
+            </label>
+            <datalist id="private-paths">
+                {[...new Set(paths.filter(Boolean))].map((path) => (
+                    <option key={path} value={path} />
+                ))}
+            </datalist>
+            {account && value && (
+                <Button tone="quiet" onClick={() => change('')}>
+                    Use default
+                </Button>
+            )}
+            <small id="private-hint">
+                {account ? (
+                    <>
+                        {value
+                            ? 'This account keeps its own location when the default changes.'
+                            : 'This account follows the default location.'}
+                        {fallback && (
+                            <span className="block">
+                                Default · <b>{fallback}</b>
+                            </span>
+                        )}
+                    </>
+                ) : mode === 'setup' ? (
+                    <>
+                        Leave blank to {fallback ? 'use the first volume' : 'keep the existing location'}.
+                        Lunaris creates a folder per account under <code>.lunaris-homes</code>.
+                    </>
+                ) : (
+                    <>
+                        Changing this directory moves all private drives that use the default. Set exceptions
+                        under Users.
+                    </>
+                )}
+                {boundary && !account && (
+                    <span className="block">
+                        Storage boundary · <b>{boundary}</b>
+                    </span>
+                )}
+            </small>
+        </div>
+    );
+}
+
+type Usage = { reserved: number; used: number; total: number; limit: number; available?: number };
 
 export function useStorageUsage(version: number, limit: number, active: boolean) {
     const [usage, set] = useState<Usage | null>();
     useEffect(() => {
         if (!active) return;
-        const controller = new AbortController();
-        const { signal } = controller;
-        let timer: number;
-        let pending = false;
-        async function load() {
-            if (pending) return;
-            clearTimeout(timer);
-            pending = true;
-            if (!document.hidden) {
-                try {
-                    const next = await api<Usage>('/usage', undefined, 'GET', signal);
-                    if (!signal.aborted) set(next);
-                } catch {
-                    if (!signal.aborted) set(null);
-                }
-            }
-            pending = false;
-            if (!signal.aborted) timer = window.setTimeout(load, 60000);
-        }
-        load();
-        document.addEventListener('visibilitychange', load);
-        return () => {
-            document.removeEventListener('visibilitychange', load);
-            controller.abort();
-            clearTimeout(timer);
-        };
+        return pollResource<Usage>('/usage', 60000, set, () => set(null));
     }, [version, limit, active]);
     return usage;
 }
@@ -122,17 +172,29 @@ export function StorageUsage({
     hint?: SidebarHint;
 }) {
     const title = 'Storage';
-    const used = usage ? Math.min(usage.used + usage.reserved, usage.total) : 0;
-    const percent = usage && usage.total > 0 ? (used / usage.total) * 100 : 0;
+    const total = usage?.total ?? 0;
+    let used: number | undefined;
+    let disk = '';
+    if (usage?.limit === 0) {
+        if (usage.available !== undefined && total > 0) {
+            // Disk availability already reflects written chunks and other users' files.
+            used = total - usage.available;
+            disk = bytes(usage.available, 2) + ' free of ' + bytes(total, 2);
+        } else {
+            disk = 'Disk space unavailable';
+        }
+    } else if (usage) {
+        used = Math.min(usage.used + usage.reserved, total);
+    }
+    const percent = used === undefined ? 0 : (used / total) * 100;
     const level =
         percent >= 100 ? 'full' : percent >= 90 ? 'critical' : percent >= 80 ? 'warning' : undefined;
-    const label = usage
+    const account = usage
         ? bytes(usage.used, 2) +
           (usage.limit ? ' of ' + bytes(usage.limit, 2) + ' used' : ' used · No account limit')
         : usage === null
           ? 'Usage unavailable'
           : 'Checking storage…';
-    const capacity = usage && !usage.limit ? 'Disk capacity · ' + bytes(usage.total, 2) : '';
     const quota = volume?.Quota ? volume.Name + ' limit · ' + bytes(volume.Quota, 2) : '';
     const reserved =
         usage && usage.reserved > 0 ? bytes(usage.reserved, 2) + ' reserved for full uploads' : '';
@@ -142,35 +204,40 @@ export function StorageUsage({
                 ? 'Storage limit exceeded'
                 : 'Storage full'
             : '';
+    const details = [disk && 'Private files disk', disk, account, reserved].filter(Boolean).join('\n');
     return (
         <div
             className="storage"
             data-level={level}
             {...(hint && {
-                ...hint(title, [label, capacity, reserved, quota, warning].filter(Boolean).join('\n')),
+                ...hint(title, [details, quota, warning].filter(Boolean).join('\n')),
                 tabIndex: 0,
                 role: 'group',
                 'aria-label': title,
                 'aria-describedby': 'storage-info',
             })}
         >
-            <div className="flex gap-2 items-center">
+            <div className="flex items-center">
                 <HardDrive />
-                {usage && usage.total > 0 && <ProgressRing percent={percent} />}
+                {used !== undefined && <ProgressRing percent={percent} />}
                 <span>{title}</span>
             </div>
             <div className="storage-info" id="storage-info">
                 <div>
-                    {usage && (
+                    {used !== undefined && (
                         <progress
                             aria-label="Storage used"
-                            aria-valuetext={[label, capacity, reserved].filter(Boolean).join('\n')}
+                            aria-valuetext={details}
                             value={used}
-                            max={usage.total}
+                            max={total}
                         />
                     )}
-                    <small>{label}</small>
-                    {capacity && <small>{capacity}</small>}
+                    {disk && (
+                        <small className="disk-space" title="Private files disk">
+                            {disk}
+                        </small>
+                    )}
+                    <small>{account}</small>
                     {quota && <small>{quota}</small>}
                     {reserved && <small>{reserved}</small>}
                     {warning && <small className="font-semibold">{warning}</small>}

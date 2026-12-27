@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { exercise } from './testserver.mjs';
+
+await exercise('watermark', async ({ p, url, storage, api, shot, makePage }) => {
+    const mobile = { width: 375, height: 700 };
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const photo = await p.evaluate(() => {
+        const c = document.createElement('canvas');
+        c.width = 1100;
+        c.height = 750;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#1a2033';
+        ctx.fillRect(0, 0, c.width, c.height);
+        return c.toDataURL('image/jpeg').split(',')[1];
+    });
+    await writeFile(
+        join(storage, 'Wedding.cr3'),
+        Buffer.concat([Buffer.from('ftypcrx '), Buffer.from(photo, 'base64')]),
+    );
+    await p.goto(url + '/settings/sharing');
+    await p.getByText('Default photo watermark').click();
+    await p.getByLabel('Name or credit').fill('© River Photo');
+    await p.getByLabel('Camera', { exact: true }).check();
+    await p.getByLabel('Date taken').check();
+    await p.getByRole('combobox', { name: 'Position' }).selectOption('center');
+    await p.locator('.mark-example').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(p, 'settings');
+    await button('Save').click();
+    await p.getByText('Watermark saved').waitFor();
+    assert.equal((await api('preferences/watermark')).watermark.credit, '© River Photo');
+    await p.goto(url);
+    await button('Wedding.cr3').click();
+    await p.locator('.preview img').evaluate((el) => el.decode());
+    await p.keyboard.press('Escape');
+    await p.setViewportSize(mobile);
+    await p.emulateMedia({ colorScheme: 'dark' });
+    await button('Actions for Wedding.cr3').click();
+    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    const dialog = p.getByRole('dialog');
+    await dialog.getByRole('checkbox', { name: 'Download', exact: true }).uncheck();
+    await dialog.locator('.mark-settings summary').click();
+    const field = dialog.getByLabel('Name or credit');
+    await field.waitFor();
+    assert.equal(await field.inputValue(), '© River Photo');
+    await field.fill('© River Photo · Proof');
+    await dialog.locator('.mark-fields').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await shot(p, 'link');
+    assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    await button('Create public link').click();
+    const href = await dialog.getByLabel('Link address').inputValue();
+    const guest = await makePage({ viewport: mobile });
+    await guest.goto(href);
+    const img = guest.locator('.preview img');
+    await img.evaluate((el) => el.decode());
+    assert.equal(await img.evaluate((el) => el.naturalWidth), 1100);
+    assert.equal(await guest.getByRole('link', { name: 'Download' }).count(), 0);
+    await shot(guest, 'guest');
+    await guest.setViewportSize({ width: 1280, height: 820 });
+    await shot(guest, 'guest-desktop');
+    await button('Done').click();
+    await button('I saved the link').click();
+    await p.goto(url + '/settings/sharing');
+    await p.getByRole('button', { name: /^Edit permissions/ }).click();
+    await dialog.locator('.mark-settings summary').click();
+    assert.equal(await field.inputValue(), '© River Photo · Proof');
+    await field.fill('Revised proof');
+    await button('Save permissions').click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal((await api('shares'))[0].watermark.credit, 'Revised proof');
+});

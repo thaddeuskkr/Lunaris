@@ -13,6 +13,8 @@ services:
       LUNARIS_PUBLIC_URL: "${LUNARIS_PUBLIC_URL:-http://127.0.0.1:8080}"
       LUNARIS_DATA_DIR: /app/data
       LUNARIS_STORAGE_BASE: /app/storage
+      LUNARIS_PORTABLE_IDENTITIES: "${LUNARIS_PORTABLE_IDENTITIES:-0}"
+      LUNARIS_QUOTA_RECHECK: "${LUNARIS_QUOTA_RECHECK:-30s}"
     volumes:
       - ./data:/app/data
       - ./storage:/app/storage

@@ -1,12 +1,14 @@
 import { usePresence } from './Reveal';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, NoticeIcon } from './controls';
 
 type Props = {
     target: HTMLDivElement | null;
     count: number;
-    scope?: string;
+    scope?: ReactNode;
+    action?: string;
+    form?: string;
     discard: () => void;
     busy: boolean;
     error?: string;
@@ -23,15 +25,85 @@ export function useSaveNotice() {
     return [saved, notice] as const;
 }
 
-export function SaveBar({ target, count, scope, discard, busy, error, notice }: Props) {
+export function SaveBar({
+    target,
+    count,
+    scope,
+    action = 'Save',
+    discard,
+    busy,
+    error,
+    notice,
+    form = 'settings-form',
+}: Props) {
     const dirty = count > 0;
     const bar = usePresence(count);
     const alert = usePresence(error, dirty);
     const success = usePresence(notice, dirty);
+    const edited = useRef<{ field: HTMLElement; index: number } | undefined>(undefined);
+    const restore = useRef(false);
+    const revealHint = useRef(false);
+    // Tab may cross several other controls on its way to the bar. Keep the
+    // actual edited field, even when Discard remounts the form.
+    useLayoutEffect(() => {
+        function remember(e: Event) {
+            const field = e.target;
+            if (!(field instanceof HTMLElement)) return;
+            const owner = field.closest('form');
+            if (owner?.id !== form) return;
+            restore.current = false;
+            revealHint.current = true;
+            if (field === edited.current?.field) return;
+            edited.current = { field, index: Array.from(owner.elements).indexOf(field) };
+        }
+        document.addEventListener('input', remember, true);
+        document.addEventListener('change', remember, true);
+        return () => {
+            document.removeEventListener('input', remember, true);
+            document.removeEventListener('change', remember, true);
+        };
+    }, [form]);
+    useLayoutEffect(() => {
+        if (dirty || busy) return;
+        const last = edited.current;
+        edited.current = undefined;
+        if (!restore.current) return;
+        restore.current = false;
+        const active = document.activeElement;
+        if (!last || (active !== document.body && !target?.contains(active))) return;
+        const owner = document.getElementById(form);
+        if (!(owner instanceof HTMLFormElement)) return;
+        const field = owner.contains(last.field) ? last.field : owner.elements.item(last.index);
+        if (
+            !(field instanceof HTMLElement) ||
+            field.tagName !== last.field.tagName ||
+            field.getAttribute('type') !== last.field.getAttribute('type') ||
+            field.getAttribute('name') !== last.field.getAttribute('name')
+        )
+            return;
+        // A remounted section starts closed. Restore it without replaying
+        // the reveal transition, which would leave its controls unfocusable.
+        const details = field.closest<HTMLDetailsElement>('details:not([open])');
+        if (details) {
+            details.dataset.restoreFocus = '';
+            details.open = true;
+        }
+        field.focus();
+        if (details) delete details.dataset.restoreFocus;
+    }, [busy, dirty, form, target]);
     useLayoutEffect(() => {
         const field = document.activeElement;
-        if (dirty && field?.closest('#settings-form')) field.scrollIntoView({ block: 'nearest' });
-    }, [dirty]);
+        if (dirty && field?.closest('#' + form) && !target?.contains(field))
+            field.scrollIntoView({ block: 'nearest' });
+    }, [dirty, form, target]);
+    useLayoutEffect(() => {
+        if (!revealHint.current) return;
+        revealHint.current = false;
+        const field = document.activeElement;
+        if (!dirty || field?.getAttribute('aria-invalid') !== 'true' || !field.closest('#' + form)) return;
+        const hint = field.getAttribute('aria-describedby');
+        if (hint) document.getElementById(hint)?.scrollIntoView({ block: 'nearest' });
+    });
     if (!target) return null;
     return createPortal(
         <>
@@ -48,7 +120,13 @@ export function SaveBar({ target, count, scope, discard, busy, error, notice }: 
                 </div>
             )}
             {bar.value > 0 && (
-                <div {...bar.props} className="save-bar">
+                <div
+                    {...bar.props}
+                    className="save-bar"
+                    onClickCapture={(e) => {
+                        restore.current = e.currentTarget.contains(document.activeElement);
+                    }}
+                >
                     <span role="status">
                         <b className="font-medium">
                             {bar.value} unsaved {bar.value === 1 ? 'change' : 'changes'}
@@ -58,8 +136,8 @@ export function SaveBar({ target, count, scope, discard, busy, error, notice }: 
                     <Button tone="quiet" disabled={busy} onClick={discard}>
                         Discard
                     </Button>
-                    <Button form="settings-form" type="submit" disabled={busy}>
-                        {busy ? 'Saving…' : 'Save'}
+                    <Button form={form} type="submit" disabled={busy}>
+                        {busy ? 'Saving…' : action}
                     </Button>
                 </div>
             )}

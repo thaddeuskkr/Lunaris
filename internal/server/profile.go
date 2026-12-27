@@ -76,8 +76,8 @@ func (s *Server) pictureOrigins(u user) []string {
 	return origins
 }
 
-func (s *Server) allowProfilePicture(w http.ResponseWriter, r *http.Request) {
-	if origins := s.pictureOrigins(s.current(r)); len(origins) > 0 {
+func (s *Server) allowProfilePicture(w http.ResponseWriter, u user) {
+	if origins := s.pictureOrigins(u); len(origins) > 0 {
 		h := w.Header()
 		h.Set("Content-Security-Policy", strings.Replace(h.Get("Content-Security-Policy"), "img-src 'self'", "img-src 'self' "+strings.Join(origins, " "), 1))
 	}

@@ -25,16 +25,19 @@ func (s *Server) storageLimit(uid string) int64 {
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, u user) {
 	used := s.used(r.Context(), u)
 	limit := s.storageLimit(u.ID)
-	total := uint64(limit)
+	result := object{"used": used, "total": limit, "limit": limit, "reserved": s.accountReservations(u.ID, "")}
 	if limit == 0 {
 		dir, e := u.home.Root.Open(".")
 		check(e)
 		defer dir.Close()
 		var st syscall.Statfs_t
 		check(syscall.Fstatfs(int(dir.Fd()), &st))
-		total = st.Blocks * uint64(st.Bsize)
+		// Account totals are logical bytes and may span multiple disks. Use
+		// the filesystem's available blocks, excluding space reserved by the OS.
+		result["total"] = st.Blocks * uint64(st.Bsize)
+		result["available"] = min(st.Blocks, uint64(max(0, int64(st.Bavail)))) * uint64(st.Bsize)
 	}
-	respond(w, object{"used": used, "total": total, "limit": limit, "reserved": s.accountReservations(u.ID, "")})
+	respond(w, result)
 }
 
 func (s *Server) accountReservations(uid, except string) int64 {
@@ -49,15 +52,25 @@ func checkSpace(used, reserved, extra, limit int64, message string) {
 
 // Call under mu so two transfers cannot reserve the same space.
 func (s *Server) quota(ctx context.Context, u user, v volume, extra int64, except string) {
-	var reserved int64
-	if !v.Personal && v.Quota > 0 {
-		check(s.db.QueryRow("SELECT coalesce(sum(size),0) FROM uploads WHERE vid=? AND id<>? AND state IN ('active','publishing','guest')", v.ID, except).Scan(&reserved))
-		checkSpace(v.size(ctx, ""), reserved, extra, v.Quota, "Volume quota exceeded")
+	// Check both limits against a single walk even in strict mode.
+	maxFiles := v.rules.MaxFiles
+	capped := !v.Personal && v.Quota > 0
+	if capped || maxFiles > 0 {
+		var files, reserved int64
+		check(s.db.QueryRow(`SELECT count(*),coalesce(sum(size),0) FROM uploads
+ WHERE vid=? AND id<>? AND state IN ('active','publishing','guest')`, v.ID, except).Scan(&files, &reserved))
+		usage := s.driveUsage(ctx, v)
+		if maxFiles > 0 {
+			require(files < maxFiles && usage.files < maxFiles-files, 413, "Drive file limit reached")
+		}
+		if capped {
+			checkSpace(usage.bytes+s.retainedBytes(v.ID), reserved, extra, v.Quota, "Volume quota exceeded")
+		}
 	}
 	limit := s.storageLimit(u.ID)
 	if limit > 0 {
-		reserved = s.accountReservations(u.ID, except)
-		checkSpace(s.used(ctx, u), reserved, extra, limit, "Storage limit exceeded")
+		reserved := s.accountReservations(u.ID, except)
+		checkSpace(s.accountUsage(ctx, u), reserved, extra, limit, "Storage limit exceeded")
 	}
 	if limit == 0 {
 		delete(s.approved, u.ID)
@@ -82,5 +95,6 @@ func (s *Server) checkReservation(ctx context.Context, u user, v volume, j job) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	v.rules.MaxFiles = 0 // This transfer already has its file slot.
 	s.quota(ctx, u, v, j.Size, j.ID)
 }

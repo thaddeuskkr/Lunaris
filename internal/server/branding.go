@@ -47,13 +47,20 @@ func publicTitle(template, name string) string {
 	return strings.ReplaceAll(template, "{app}", name)
 }
 
-// Render tab and home-screen metadata before the JavaScript bundle loads.
-func serveApp(w http.ResponseWriter, ui fs.FS, a Appearance) {
+// Match the browser canvas and the first styled frame to the signed-in theme
+// before the bundle loads. The profile takes over once React is ready.
+func serveApp(w http.ResponseWriter, ui fs.FS, a Appearance, theme string) {
 	page, err := fs.ReadFile(ui, "index.html")
 	check(err)
+	scheme := theme
+	if theme != "light" && theme != "dark" {
+		theme, scheme = "system", "light dark"
+	}
 	name := cmp.Or(a.AppName, "Lunaris")
 	icon := cmp.Or(a.Icon, "/moon.svg")
 	replace := strings.NewReplacer(
+		`data-theme="system"`, `data-theme="`+theme+`"`,
+		`name="color-scheme" content="light dark"`, `name="color-scheme" content="`+scheme+`"`,
 		"<title>Lunaris</title>", "<title>"+html.EscapeString(publicTitle(a.TabTitle, name))+"</title>",
 		`content="Lunaris"`, `content="`+html.EscapeString(name)+`"`,
 		`rel="icon" href="/moon.svg"`, `rel="icon" href="`+html.EscapeString(cmp.Or(a.Favicon, icon))+`"`,

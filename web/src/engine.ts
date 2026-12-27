@@ -17,14 +17,23 @@ export type History = {
     target: string;
     size: number;
     mtime: number;
+    chunk: number;
     received: number;
     state: string;
     ttl: number;
     finished: number;
     created: number;
 };
-type Status = { id: string; state: string; missing: number[]; target: string };
+type Status = {
+    id: string;
+    state: string;
+    missing: number[];
+    target: string;
+    skipped?: boolean;
+    identical?: boolean;
+};
 type Handle = { name: string; createWritable: () => Promise<FileSystemWritableFileStream> };
+export type ArchiveFormat = 'zip' | 'tar' | 'tar.gz' | 'tar.xz';
 export type Task = {
     key: number;
     path: string;
@@ -35,10 +44,15 @@ export type Task = {
     save?: Handle;
     source?: string;
     archive?: string[];
+    format?: ArchiveFormat;
     localName?: string;
     state: string;
     progress: number;
+    chunk?: number;
     uploaded?: number;
+    sent?: number;
+    skipped?: 'identical' | 'newer';
+    resumed?: boolean;
     needsSource?: boolean;
     speed: number;
     error?: string;
@@ -46,6 +60,7 @@ export type Task = {
     settled?: Promise<void>;
     output?: FileSystemWritableFileStream;
     etag?: string;
+    review?: string;
     policy: string;
     ttl: number;
 };
@@ -60,13 +75,62 @@ export function canRetry(t: Task) {
 }
 
 const MiB = 1024 * 1024;
-async function hash(buffer: ArrayBuffer) {
+export function uploadChunk(size: number) {
+    return Math.min(32, Math.max(2, Math.ceil(size / (4096 * MiB)))) * MiB;
+}
+export function hexBytes(bytes: Uint8Array): string {
+    if ('toHex' in bytes && typeof bytes.toHex === 'function') return bytes.toHex();
+    return Array.from(bytes, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+export async function hash(buffer: ArrayBuffer) {
     const bytes = crypto.subtle
         ? new Uint8Array(await crypto.subtle.digest('SHA-256', buffer))
         : (await import('@noble/hashes/sha2.js')).sha256(new Uint8Array(buffer));
-    return Array.from(bytes, (x) => x.toString(16).padStart(2, '0')).join('');
+    return hexBytes(bytes);
 }
-async function retry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+
+export const digest = (s: string) => hash(new TextEncoder().encode(s).buffer);
+
+// Uploads and file searches use the same ordered chunk hashes.
+// Progress includes every missing offset, even when sending one copy of a
+// repeated chunk on the first signed-in attempt.
+export function uploadParts(file: File, chunk: number) {
+    const part = (n: number) => file.slice(n * chunk, (n + 1) * chunk);
+    const length = (n: number) =>
+        Number.isSafeInteger(n) && n >= 0
+            ? Math.max(0, Math.min(chunk, file.size - n * chunk))
+            : part(n).size;
+    return {
+        part,
+        async hashes(signal: AbortSignal, progress: (size: number, end: number) => void) {
+            const hashes: string[] = [];
+            for (let n = 0; n * chunk < file.size; n++) {
+                signal.throwIfAborted();
+                const blob = part(n);
+                hashes.push(await hash(await blob.arrayBuffer()));
+                progress(blob.size, n * chunk + blob.size);
+            }
+            return hashes;
+        },
+        received: (missing: number[]) => file.size - missing.reduce((sum, n) => sum + length(n), 0),
+        unique(missing: number[], hashes: string[]) {
+            const seen = new Set<string>();
+            return missing.filter((n) => {
+                const size = length(n);
+                const key = size === chunk ? hashes[n] : hashes[n] + '/' + size;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+        },
+    };
+}
+
+class LocalSaveError extends Error {}
+
+export async function retry<T>(fn: () => Promise<T>, signal: AbortSignal, mode?: 'guest'): Promise<T> {
+    const guest = mode === 'guest';
     for (let i = 0; ; i++) {
         signal.throwIfAborted();
         try {
@@ -74,33 +138,53 @@ async function retry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
         } catch (e) {
             if (
                 signal.aborted ||
-                i >= 6 ||
-                (e instanceof ApiError && e.status < 500 && ![408, 422, 429].includes(e.status))
+                e instanceof LocalSaveError ||
+                i >= (guest ? 4 : 6) ||
+                (e instanceof ApiError &&
+                    e.status < 500 &&
+                    e.status !== 408 &&
+                    e.status !== 422 &&
+                    (guest || e.status !== 429))
             )
                 throw e;
             await new Promise<void>((resolve) => {
-                const timer = setTimeout(resolve, Math.min(8000, 400 * 2 ** i));
-                signal.addEventListener(
-                    'abort',
-                    () => {
-                        clearTimeout(timer);
-                        resolve();
-                    },
-                    { once: true },
-                );
+                function finish() {
+                    clearTimeout(timer);
+                    signal.removeEventListener('abort', finish);
+                    resolve();
+                }
+                const timer = setTimeout(finish, Math.min(8000, (guest ? 350 : 400) * 2 ** i));
+                signal.addEventListener('abort', finish);
             });
         }
     }
 }
-export class Engine {
+export type Upload = {
+    file: File;
+    path: string;
+    saved?: Pick<History, 'id' | 'received' | 'chunk'>;
+    policy?: string;
+    ttl?: number;
+    review?: string;
+};
+
+class Engine {
     tasks: Task[] = [];
-    private settings: TransferPreferences = { parallel: 2, chunks: 3, policy: 'rename', ttl: 0 };
+    private settings: TransferPreferences = { parallel: 2, chunks: 3, policy: 'skip', ttl: 0 };
+    idle = (_failed: boolean) => {};
     update = () => {};
     changed = () => {};
     completed = (_task: Task) => {};
     uploadFailed = (_name: string, _reason: string, _key: number) => {};
     private sequence = 0;
     private running = 0;
+    // Skip the already dispatched prefix. Filtering tasks or resuming a
+    // paused task can put queued work before this cursor.
+    private nextQueued = 0;
+    private retain(keep: (task: Task) => boolean) {
+        this.tasks = this.tasks.filter(keep);
+        this.nextQueued = 0;
+    }
     private tick = 0;
     private pendingUpdate?: number;
     private notify(force = false) {
@@ -142,27 +226,37 @@ export class Engine {
         this.settings = next;
         if (next.parallel > before) this.pump();
     }
-    add(file: File, volume: string, path: string, id?: string, uploaded = 0) {
-        this.tasks = this.tasks.filter((t) => t.state !== 'Completed' || !!t.source);
-        this.tasks.push({
-            key: ++this.sequence,
-            file,
-            volume,
-            path,
-            id,
-            uploaded,
-            size: file.size,
-            state: 'Queued',
-            progress: 0,
-            speed: 0,
-            policy: this.settings.policy,
-            ttl: this.settings.ttl,
-        });
+    add(volume: string, uploads: Upload[]) {
+        if (!uploads.length) return;
+        this.retain((t) => t.state !== 'Completed' || !!t.source);
+        for (const { file, path, saved, policy, ttl, review } of uploads) {
+            this.tasks.push({
+                key: ++this.sequence,
+                file,
+                volume,
+                path,
+                id: saved?.id,
+                uploaded: saved?.received ?? 0,
+                chunk: saved?.chunk,
+                size: file.size,
+                state: 'Queued',
+                progress: 0,
+                speed: 0,
+                review,
+                policy: policy ?? (this.settings.policy === 'ask' ? 'rename' : this.settings.policy),
+                ttl: ttl ?? this.settings.ttl,
+            });
+        }
         this.pump();
     }
-    async save(volume: string, items: Item[], archiveName = 'Archive.zip', format: 'auto' | 'zip' = 'auto') {
-        const archive = format === 'zip' || items.length > 1 || items[0].Dir;
-        const name = archive ? archiveName : items[0].Name;
+    async save(
+        volume: string,
+        items: Item[],
+        archiveName = 'Archive.zip',
+        format: 'auto' | ArchiveFormat = 'auto',
+    ) {
+        const archive = format !== 'auto' ? format : items.length > 1 || items[0].Dir ? 'zip' : undefined;
+        const name = archive ? archiveName.replace(/\.zip$/i, '') + '.' + archive : items[0].Name;
         const source = archive ? '/archive' : '/files/' + items[0].ID;
         const picker = (
             window as Window & { showSaveFilePicker?: (opts: { suggestedName: string }) => Promise<Handle> }
@@ -175,6 +269,7 @@ export class Engine {
             const { id } = await api<{ id: string }>('/archives', {
                 volume,
                 paths: items.map((x) => x.Path),
+                format: archive,
             });
             download(base + '/archives/' + id, name);
             return;
@@ -186,6 +281,7 @@ export class Engine {
             save,
             source,
             archive: archive ? items.map((x) => x.Path) : undefined,
+            format: archive,
             path: items[0].Path,
             localName: save.name || name,
             size: archive ? 0 : items[0].Size,
@@ -219,6 +315,7 @@ export class Engine {
     resume(tasks: Task[]) {
         for (const t of tasks) {
             if (t.state !== 'Paused' && !canRetry(t)) continue;
+            this.nextQueued = 0;
             t.state = 'Queued';
             t.error = undefined;
         }
@@ -226,7 +323,7 @@ export class Engine {
     }
     dismiss(t: Task) {
         if (t.state !== 'Completed' && !t.needsSource) return;
-        this.tasks = this.tasks.filter((x) => x !== t);
+        this.retain((x) => x !== t);
         this.notify(true);
     }
     async cancel(targets: (Task | History)[]) {
@@ -264,7 +361,7 @@ export class Engine {
         };
         await Promise.all(Array.from({ length: Math.min(4, ids.size) }, worker));
         const removed = new Set(tasks.filter((t) => !t.id || !errors.has(t.id)));
-        this.tasks = this.tasks.filter((t) => !removed.has(t));
+        this.retain((t) => !removed.has(t));
         this.changed();
         this.notify(true);
         if (errors.size) {
@@ -277,16 +374,24 @@ export class Engine {
         }
     }
     pump() {
-        while (this.running < this.settings.parallel) {
-            const t = this.tasks.find((t) => t.state === 'Queued' && !t.controller);
-            if (!t) break;
+        while (this.running < this.settings.parallel && this.nextQueued < this.tasks.length) {
+            const t = this.tasks[this.nextQueued++];
+            if (t.state !== 'Queued' || t.controller) continue;
             this.running++;
             t.settled = this.run(t).finally(() => {
                 this.running--;
                 t.controller = undefined;
                 t.settled = undefined;
+                // Resume may have raced with this attempt's abort.
+                if (t.state === 'Queued') this.nextQueued = 0;
                 this.pump();
-                this.changed();
+                if (!t.source) this.changed();
+                if (
+                    !this.running &&
+                    this.tasks.every((x) => x.state === 'Completed' || x.state === 'Failed')
+                ) {
+                    this.idle(this.tasks.some((x) => x.state === 'Failed'));
+                }
             });
         }
         this.notify(true);
@@ -313,58 +418,83 @@ export class Engine {
         try {
             if (t.save) {
                 t.state = 'Downloading';
-                t.output ??= await t.save.createWritable();
+                const output = (t.output ??= await t.save.createWritable());
+                // A failed writable cannot be resumed. A manual retry opens
+                // a new stream, while network retries keep the saved prefix.
+                const failedWrite = async (error: unknown): Promise<never> => {
+                    t.output = undefined;
+                    t.progress = 0;
+                    t.etag = undefined;
+                    await output.abort().catch(() => {});
+                    throw new LocalSaveError(message(error));
+                };
+                const reset = async () => {
+                    await output.truncate(0).catch(failedWrite);
+                    await output.seek(0).catch(failedWrite);
+                    t.progress = 0;
+                };
                 await retry(async () => {
-                    if (t.archive) {
-                        await t.output!.truncate(0);
-                        await t.output!.seek(0);
-                        t.progress = 0;
-                    }
+                    if (t.archive) await reset();
+                    // A prefix is resumable only against the same representation.
+                    const offset = t.progress && t.progress < t.size && t.etag ? t.progress : 0;
                     const res = await request(
                         t.source!,
-                        t.archive ? { volume: t.volume, paths: t.archive } : undefined,
+                        t.archive ? { volume: t.volume, paths: t.archive, format: t.format } : undefined,
                         undefined,
                         signal,
-                        t.progress ? { Range: 'bytes=' + t.progress + '-', 'If-Range': t.etag! } : {},
+                        offset ? { Range: 'bytes=' + offset + '-', 'If-Range': t.etag! } : {},
                     );
-                    if (t.progress && res.status !== 206) {
-                        await t.output!.truncate(0);
-                        await t.output!.seek(0);
-                        t.progress = 0;
+                    const tag = res.headers.get('ETag');
+                    const range = res.headers.get('Content-Range');
+                    const length = res.headers.get('Content-Length');
+                    const valid =
+                        res.status === 206
+                            ? offset > 0 &&
+                              t.etag === tag &&
+                              range === `bytes ${offset}-${t.size - 1}/${t.size}` &&
+                              (length === null || Number(length) === t.size - offset)
+                            : res.status === 200 && range === null;
+                    if (!valid || !res.body) {
+                        t.etag = undefined;
+                        await res.body?.cancel().catch(() => {});
+                        throw new Error('Invalid download response');
                     }
-                    t.etag = res.headers.get('ETag') || undefined;
-                    if (!t.archive) t.size = t.progress + Number(res.headers.get('Content-Length'));
-                    const reader = res.body!.getReader();
-                    for (;;) {
-                        const { value, done } = await reader.read();
-                        if (done) break;
-                        await t.output!.write(value);
-                        meter(value.length);
+                    const reader = res.body.getReader();
+                    try {
+                        if (t.progress && res.status === 200) await reset();
+                        t.etag = tag?.startsWith('"') && tag.endsWith('"') ? tag : undefined;
+                        if (!t.archive && length !== null) t.size = t.progress + Number(length);
+                        for (;;) {
+                            const { value, done } = await reader.read();
+                            if (done) break;
+                            signal.throwIfAborted();
+                            await output.write(value).catch(failedWrite);
+                            meter(value.length);
+                        }
+                    } finally {
+                        await reader.cancel().catch(() => {});
                     }
                     if (!t.archive && t.size !== t.progress) throw new Error('Incomplete download');
                 }, signal);
-                await t.output.close();
+                signal.throwIfAborted();
+                await output.close().catch(failedWrite);
                 t.output = undefined;
                 if (t.archive) t.size = t.progress;
             } else {
                 t.state = 'Hashing';
                 t.progress = 0;
                 const file = t.file!;
-                const chunk = Math.min(32, Math.max(2, Math.ceil(file.size / (4096 * MiB)))) * MiB;
-                const hashes: string[] = [];
-                const part = (n: number) => file.slice(n * chunk, (n + 1) * chunk);
-                for (let n = 0; n * chunk < file.size; n++) {
-                    signal.throwIfAborted();
-                    const blob = part(n);
-                    hashes.push(await hash(await blob.arrayBuffer()));
-                    meter(blob.size);
-                }
+                // The original client may have used different boundaries.
+                const chunk = t.chunk ?? uploadChunk(file.size);
+                const parts = uploadParts(file, chunk);
+                const hashes = await parts.hashes(signal, meter);
                 const manifest = {
                     volume: t.volume,
                     path: t.path,
                     size: file.size,
                     mtime: file.lastModified,
                     policy: t.policy,
+                    review: t.review,
                     ttl: t.ttl,
                     chunk,
                     hashes,
@@ -380,13 +510,19 @@ export class Engine {
                         ),
                     signal,
                 );
-                if (!t.id) this.changed();
+                if (!t.id && !status.skipped) this.changed();
+                if (status.skipped) t.skipped = status.identical ? 'identical' : 'newer';
+                if (
+                    status.state === 'active' &&
+                    (t.id || (status.missing.length > 0 && status.missing.length < hashes.length))
+                )
+                    t.resumed = true;
                 t.id = status.id;
                 signal.throwIfAborted();
                 for (let attempt = 0; status.state !== 'done'; attempt++) {
                     if (attempt >= 4) throw new Error('File verification failed');
-                    const missing = status.missing;
-                    t.uploaded = t.progress = file.size - missing.reduce((sum, i) => sum + part(i).size, 0);
+                    const missing = attempt ? status.missing : parts.unique(status.missing, hashes);
+                    t.uploaded = t.progress = parts.received(status.missing);
                     t.state = 'Uploading';
                     t.speed = 0;
                     sent = 0;
@@ -396,8 +532,9 @@ export class Engine {
                     const worker = async () => {
                         while (next < missing.length) {
                             const n = missing[next++],
-                                blob = part(n);
+                                blob = parts.part(n);
                             await retry(() => api('/uploads/' + t.id + '/' + n, blob, 'PUT', signal), signal);
+                            t.sent = (t.sent ?? 0) + blob.size;
                             meter(blob.size);
                         }
                     };
@@ -442,14 +579,16 @@ export class Engine {
     }
 }
 export const engine = new Engine();
-export async function dropEntries(entries: FileSystemEntry[], volume: string, dest: string) {
+export async function dropEntries(entries: FileSystemEntry[], dest: string) {
+    const files: { file: File; path: string }[] = [];
+    const dirs: string[] = [];
     async function walk(entry: FileSystemEntry, dir: string) {
         const path = join(dir, entry.name);
         if (entry.isFile) {
             const file = await new Promise<File>((resolve, reject) =>
                 (entry as FileSystemFileEntry).file(resolve, reject),
             );
-            engine.add(file, volume, path);
+            files.push({ file, path });
         } else {
             const reader = (entry as FileSystemDirectoryEntry).createReader();
             let empty = true;
@@ -461,8 +600,9 @@ export async function dropEntries(entries: FileSystemEntry[], volume: string, de
                 empty = false;
                 for (const child of batch) await walk(child, path);
             }
-            if (empty) await api('/files', { op: 'mkdir', volume, paths: [path] });
+            if (empty) dirs.push(path);
         }
     }
     for (const e of entries) await walk(e, dest);
+    return { files, dirs };
 }

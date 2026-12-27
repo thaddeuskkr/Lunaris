@@ -1,7 +1,29 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { LinkWatermark, type MarkDraft } from './Watermark';
+import {
+    useEffect,
+    useLayoutEffect,
+    useId,
+    useRef,
+    useState,
+    type ComponentProps,
+    type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, Link2, LockKeyhole, Share2 } from 'lucide-react';
-import { api, ApiError, base, download, kind, message, request, type Item, type Profile } from './api';
+import { Check, Copy, Download, Link2, LockKeyhole, Share2, QrCode, Rss } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+    api,
+    ApiError,
+    base,
+    download,
+    kind,
+    message,
+    params,
+    request,
+    type Item,
+    type Profile,
+    type Volume,
+} from './api';
 import { Button, ActionLink, LoadError, Select, PasswordInput } from './controls';
 import { Brand } from './Branding';
 import { GuestPage, guest, type GuestInfo } from './GuestPage';
@@ -50,6 +72,10 @@ function LinkDialog({
 function CopyField({ href, close, saved }: { href: string; close: () => void; saved?: () => void }) {
     const field = useRef<HTMLInputElement>(null);
     const [status, set] = useState('');
+    const created = !!saved;
+    useLayoutEffect(() => {
+        if (created) field.current?.focus();
+    }, [created]);
     async function copy() {
         try {
             await navigator.clipboard.writeText(href);
@@ -66,6 +92,7 @@ function CopyField({ href, close, saved }: { href: string; close: () => void; sa
             <input
                 ref={field}
                 aria-label="Link address"
+                aria-describedby={created ? 'link-title link-warning' : undefined}
                 value={href}
                 readOnly
                 onFocus={(e) => e.target.select()}
@@ -75,6 +102,17 @@ function CopyField({ href, close, saved }: { href: string; close: () => void; sa
                 }}
             />
             {status && <small role="status">{status}</small>}
+            {new TextEncoder().encode(href).length <= 2000 && (
+                <QRCodeSVG
+                    className="link-qr"
+                    role="img"
+                    title="Scan to open link"
+                    value={href}
+                    marginSize={4}
+                    level="M"
+                    size={196}
+                />
+            )}
             <div className="confirmation-actions">
                 <Button tone="secondary" onClick={close}>
                     Done
@@ -92,7 +130,11 @@ export function CopyDialog({ href, close }: { href: string; close: () => void })
                 <Link2 />
                 <h2 id="link-title">Copy link</h2>
             </div>
-            <p className="muted my-4">Only people with access can open this link.</p>
+            <p className="muted my-4">
+                {href.startsWith(location.origin + base + '/feed?')
+                    ? 'Subscribe with the username lunaris and a read-only app password for this drive.'
+                    : 'Only people with access can open this link.'}
+            </p>
             <CopyField href={href} close={close} />
         </LinkDialog>
     );
@@ -167,6 +209,126 @@ function summary(access: LinkAccess) {
     return parts.join(' · ');
 }
 
+type AccessInfo = {
+    rights: number;
+    private: boolean;
+    admin: boolean;
+    publicFolder: boolean;
+    grants: { name: string; team: number; rights: number }[];
+    restrictions: { folder: string; name: string; rights: number }[];
+};
+function rightsText(n: number) {
+    return n === 63
+        ? 'Full access'
+        : ['List', 'Read', 'Write', 'Delete', 'Share', 'Move'].filter((_, i) => n & (1 << i)).join(', ') ||
+              'No access';
+}
+export function AccessSummary({
+    volume,
+    path,
+    access,
+    manage,
+    folder,
+    copyFeed,
+}: {
+    copyFeed: (folder: string) => void;
+    volume: string;
+    path: string;
+    access?: LinkAccess;
+    manage: ComponentProps<'a'>;
+    folder: boolean;
+}) {
+    const [data, set] = useState<AccessInfo>(),
+        [error, fail] = useState('');
+    useEffect(() => {
+        const controller = new AbortController();
+        api<AccessInfo>('/access' + params({ volume, path }), undefined, 'GET', controller.signal)
+            .then((result) => {
+                if (!controller.signal.aborted) {
+                    set(result);
+                    fail('');
+                }
+            })
+            .catch((e) => {
+                if (!controller.signal.aborted) {
+                    fail(message(e));
+                    set(undefined);
+                }
+            });
+        return () => controller.abort();
+    }, [volume, path, access]);
+    return (
+        <section className="link-detail access-summary">
+            <h3>Access</h3>
+            {error ? (
+                <p role="alert">{error}</p>
+            ) : data ? (
+                <>
+                    <p>
+                        {data.private ? 'Private drive' : data.admin ? 'Administrator' : 'Your permissions'} ·{' '}
+                        {rightsText(data.rights)}
+                    </p>
+                    {(!!data.grants.length || !!data.restrictions.length) && (
+                        <details>
+                            <summary>
+                                {data.admin
+                                    ? 'Drive grants and restrictions'
+                                    : 'Where your access comes from'}
+                            </summary>
+                            {data.grants.map((g, i) => (
+                                <p key={i}>
+                                    {g.team ? 'Group · ' : ''}
+                                    {g.name}
+                                    <small>{rightsText(g.rights)}</small>
+                                </p>
+                            ))}
+                            {data.restrictions.map((r, i) => (
+                                <p key={i}>
+                                    {r.name} · {r.folder}
+                                    <small>Limited to {rightsText(r.rights).toLowerCase()}</small>
+                                </p>
+                            ))}
+                            {data.admin && (
+                                <small>
+                                    Drive grants combine across groups. Folder rules can restrict access.
+                                    Administrators have full access to shared drives.
+                                </small>
+                            )}
+                        </details>
+                    )}
+                    {data.publicFolder && !access?.inherited && !(folder && access?.direct) && (
+                        <p>Public folder links may also provide access.</p>
+                    )}
+                </>
+            ) : (
+                <p>Checking access…</p>
+            )}
+            {folder && data && (data.rights & 3) === 3 && (
+                <div className="mt-3">
+                    <Button tone="secondary" compact onClick={() => copyFeed(path)}>
+                        <Rss />
+                        Copy folder RSS link
+                    </Button>
+                    <small>
+                        Subscribe with the username lunaris and a read-only app password for this drive.
+                    </small>
+                </div>
+            )}
+            <LinkStatus access={access} manage={manage} folder={folder} />
+        </section>
+    );
+}
+function existingPermissions(access: LinkAccess, folder: boolean) {
+    if (folder || !(access.permissions & guest.write)) return labels(access.permissions, folder);
+    const file = labels(access.permissions & ~guest.write, false);
+    return (
+        (file ? file + '. Guests can also' : 'Guests can') +
+        ' upload new files to ' +
+        ((access.inherited === 1 && access.ancestor) || 'a shared parent folder') +
+        '.'
+    );
+}
+
 export function LinkStatus({
     access,
     manage,
@@ -199,7 +361,7 @@ export function LinkStatus({
                       : description || 'No active links from your account.'}
             </p>
             {access && !!access.permissions && (
-                <small>Across these links · {labels(access.permissions, folder)}</small>
+                <small>Across these links · {existingPermissions(access, folder)}</small>
             )}
             <a {...manage}>Manage public links</a>
         </section>
@@ -232,26 +394,36 @@ function labels(mask: number, folder: boolean) {
 }
 function Permissions({
     folder,
+    selection,
     available,
     value,
     set,
 }: {
     folder: boolean;
+    selection?: boolean;
     available: number;
     value: number;
     set: (mask: number) => void;
 }) {
+    const description = useId();
     const descriptions = [
-        folder ? 'Browse folders and preview files' : 'Preview the file in the browser',
+        selection
+            ? 'See the selected filenames and preview supported files'
+            : folder
+              ? 'Browse folders and preview files'
+              : 'Preview the file in the browser',
         folder ? 'Download files or ZIPs, even without browsing' : 'Download the file',
         'Upload new files without replacing existing ones',
-        folder ? 'Permanently delete individual files' : 'Permanently delete this file',
+        folder
+            ? 'Guests can delete original files from this drive, including files added by others.'
+            : 'Guests can delete the original file from this drive.',
     ];
     return (
         <fieldset className="guest-permissions">
             <legend>Guest permissions</legend>
             {permissionNames(folder).map((name, i) => {
                 const bit = 1 << i;
+                if (selection && i >= 2) return null;
                 if (bit === guest.write && !folder) return null;
                 if (!folder && bit === guest.read && !(available & bit))
                     return (
@@ -264,13 +436,14 @@ function Permissions({
                         <input
                             type="checkbox"
                             aria-label={name}
+                            aria-describedby={description + i}
                             disabled={!(available & bit)}
                             checked={!!(value & bit)}
                             onChange={() => set(value ^ bit)}
                         />
-                        <span>
+                        <span className={bit === guest.delete && value & bit ? 'destructive' : ''}>
                             {name}
-                            <small>{descriptions[i]}</small>
+                            <small id={description + i}>{descriptions[i]}</small>
                         </span>
                     </label>
                 );
@@ -290,31 +463,107 @@ function Permissions({
     );
 }
 
+const durations = [
+    ['3600', 'In 1 hour'],
+    ['86400', 'In 1 day'],
+    ['604800', 'In 7 days'],
+    ['2592000', 'In 30 days'],
+    ['0', 'Never'],
+];
+function LinkExpiry({
+    value,
+    change,
+    editing,
+}: {
+    value: string;
+    change: (ttl: string) => void;
+    editing?: boolean;
+}) {
+    return (
+        <label>
+            Link expires
+            <Select name="ttl" value={value} onChange={(e) => change(e.target.value)}>
+                {editing && <option value="">Keep current</option>}
+                {durations.map(([seconds, label]) => (
+                    <option key={seconds} value={seconds}>
+                        {label}
+                    </option>
+                ))}
+            </Select>
+        </label>
+    );
+}
+
+function SelectedFiles({ paths, aliases, title }: { paths: string[]; aliases?: string[]; title?: string }) {
+    const renamed = new Set<string>();
+    aliases?.forEach((alias, i) => {
+        const name = paths[i]?.split('/').pop();
+        if (name && alias !== name) renamed.add(name.toLowerCase());
+    });
+    return (
+        <details className="share-contents">
+            <summary>
+                {title || paths.length + ' selected files'}
+                {renamed.size > 0 && ' · View guest filenames'}
+            </summary>
+            <ul tabIndex={0} aria-label="Selected files">
+                {paths.map((path, i) => (
+                    <li key={path}>
+                        <bdi>{path}</bdi>
+                        {renamed.has(path.split('/').pop()!.toLowerCase()) && aliases?.[i] && (
+                            <strong className="block">
+                                Guests see <bdi>{aliases[i]}</bdi>
+                            </strong>
+                        )}
+                    </li>
+                ))}
+            </ul>
+        </details>
+    );
+}
+
 function focusReview(element: HTMLElement | null) {
     element?.focus();
 }
 
 export function ShareDialog({
-    item,
+    items,
     rights,
     close,
     access,
 }: {
-    item: Item;
+    items: Item[];
     rights: number;
     close: () => void;
     access?: LinkAccess;
 }) {
+    const item = items[0];
+    const selection = items.length > 1;
+    const folder = selection || item.Dir;
+    const image = kind(item.Name, true) === 'image';
+    const [mark, setMark] = useState<MarkDraft>();
     const preview =
-        item.Dir ||
+        folder ||
+        image ||
         (item.Name.includes('.') && ['image', 'video', 'audio', 'text'].includes(kind(item.Name)));
-    const available = (rights & (guest.write | guest.delete)) | guest.get | (preview ? guest.read : 0);
+    const available = selection
+        ? guest.get | guest.read
+        : (rights & (guest.write | guest.delete)) | guest.get | (preview ? guest.read : 0);
     const [label, rename] = useState('');
     const [permissions, change] = useState(preview ? guest.read | guest.get : 0);
-    const [created, set] = useState<Reference & { url: string; expires: number }>();
+    const watermark = (folder || image) && !!(permissions & guest.read) && !(permissions & guest.get);
+    const [created, set] = useState<Reference & { url: string; expires: number; aliases?: string[] }>();
     const [error, fail] = useState('');
     const [busy, save] = useState(false);
     const [protect, toggle] = useState(false);
+    const [ttl, setTTL] = useState('604800');
+    const duration = durations.find(([seconds]) => seconds === ttl)![1];
+    const password = useRef<HTMLLabelElement>(null);
+    useLayoutEffect(() => {
+        if (!protect) return;
+        password.current?.querySelector('input')?.focus({ preventScroll: true });
+        password.current?.scrollIntoView({ block: 'center' });
+    }, [protect]);
     const [saved, markSaved] = useState(false);
     const [review, checkClose] = useState(false);
     const dismiss = () => (created && !saved ? checkClose(true) : close());
@@ -329,18 +578,26 @@ export function ShareDialog({
             <div className="confirmation-title">
                 <Share2 />
                 <h2 id="link-title">
-                    {created ? 'Public link created' : 'Share ' + (item.Dir ? 'folder' : 'file')}
+                    {created
+                        ? 'Public link created'
+                        : selection
+                          ? 'Share files'
+                          : 'Share ' + (item.Dir ? 'folder' : 'file')}
                 </h2>
             </div>
-            <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
+            {selection ? (
+                <SelectedFiles paths={items.map((item) => item.Path)} aliases={created?.aliases} />
+            ) : (
+                <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
+            )}
             {created ? (
                 <>
                     <p className="wrap-anywhere">{reference(created)}</p>
                     <p className="muted mb-4">
-                        {labels(permissions, item.Dir)} · {expiry(created.expires)}
+                        {labels(permissions, folder)} · {expiry(created.expires)}
                         {protect ? ' · Password protected' : ''}
                     </p>
-                    <p className="mb-3">
+                    <p className="mb-3" id="link-warning" role="status">
                         This address is shown only once. Manage access under Settings → Sharing.
                     </p>
                     <CopyField
@@ -392,9 +649,10 @@ export function ShareDialog({
                         try {
                             set(
                                 await api('/shares', {
-                                    id: item.ID,
+                                    ...(selection ? { ids: items.map((item) => item.ID) } : { id: item.ID }),
                                     label,
                                     permissions,
+                                    ...(watermark ? mark : {}),
                                     password: data.get('password') || '',
                                     ttl: Number(data.get('ttl')),
                                 }),
@@ -410,35 +668,35 @@ export function ShareDialog({
                         Anyone with this link{protect && ' and password'} can use these actions without an
                         account.
                         {item.Dir && ' This includes files added later.'}
+                        {selection && ' Guests only see the selected files. Their folders stay private.'}
                     </p>
                     <fieldset className="stack" disabled={busy}>
                         {access && !!access.permissions && (
                             <p className="link-overlap">
                                 Your existing links · {summary(access)}
                                 <small>
-                                    Already allowed across them · {labels(access.permissions, item.Dir)}
+                                    Already allowed across them · {existingPermissions(access, item.Dir)}
                                 </small>
                             </p>
                         )}
                         {access?.failed && <small>Couldn’t check your other public links.</small>}
                         <Permissions
-                            folder={item.Dir}
+                            folder={folder}
+                            selection={selection}
                             available={available}
                             value={permissions}
                             set={change}
                         />
+                        {watermark && (
+                            <LinkWatermark
+                                folder={!selection && item.Dir ? item.ID : undefined}
+                                draft={mark}
+                                change={setMark}
+                            />
+                        )}
                         <div className="link-settings">
                             <PrivateLabel value={label} change={rename} />
-                            <label>
-                                Link expires
-                                <Select name="ttl" defaultValue="604800">
-                                    <option value="3600">In 1 hour</option>
-                                    <option value="86400">In 1 day</option>
-                                    <option value="604800">In 7 days</option>
-                                    <option value="2592000">In 30 days</option>
-                                    <option value="0">Never</option>
-                                </Select>
-                            </label>
+                            <LinkExpiry value={ttl} change={setTTL} />
                         </div>
                         <label>
                             <input
@@ -449,7 +707,7 @@ export function ShareDialog({
                             Require a password
                         </label>
                         {protect && (
-                            <label>
+                            <label ref={password}>
                                 Link password
                                 <PasswordInput
                                     aria-label="Link password"
@@ -463,6 +721,36 @@ export function ShareDialog({
                     </fieldset>
                     {error && <p role="alert">{error}</p>}
                     <div className="confirmation-actions">
+                        <div className="share-decision" role="status">
+                            <div className="flex items-center gap-2">
+                                <strong className="truncate" title={selection ? undefined : item.Path}>
+                                    {selection ? items.length + ' files' : <bdi>{item.Name}</bdi>}
+                                </strong>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    className="shrink-0 ml-auto"
+                                    onClick={(e) => {
+                                        const field =
+                                            e.currentTarget.form?.querySelector<HTMLSelectElement>(
+                                                'select[name=ttl]',
+                                            );
+                                        field?.focus({ preventScroll: true });
+                                        field?.scrollIntoView({ block: 'center' });
+                                    }}
+                                >
+                                    Review protection
+                                </button>
+                            </div>
+                            <div>Anyone with the link · {protect ? 'Password required' : 'No password'}</div>
+                            {ttl === '0' ? 'No expiry' : 'Expires ' + duration.toLowerCase()}
+                            {!!(permissions & guest.delete) && (
+                                <b className="destructive">
+                                    {' '}
+                                    · Can delete {item.Dir ? 'originals' : 'this file'}
+                                </b>
+                            )}
+                        </div>
                         <Button tone="secondary" disabled={busy} onClick={close}>
                             Cancel
                         </Button>
@@ -477,6 +765,8 @@ export function ShareDialog({
 }
 
 type Share = Reference & {
+    fid: string;
+    watermark: MarkDraft['watermark'];
     effective: number;
     permissions: number;
     available?: number;
@@ -486,11 +776,24 @@ type Share = Reference & {
     created: number;
     expires: number;
     protected: number;
+    views: number;
+    downloads: number;
+    uploads: number;
+    lastActivity: number;
+    items?: string[];
+    aliases?: string[];
+    owner?: string;
 };
 function EditPermissions({ link, close, saved }: { link: Share; close: () => void; saved: () => void }) {
     const available = link.available || 0;
     const [value, set] = useState(link.effective);
+    const [mark, setMark] = useState<MarkDraft>();
+    const watermark =
+        !!(value & guest.read) &&
+        !(value & guest.get) &&
+        (!!link.folder || !!link.items || kind(link.location ?? '', true) === 'image');
     const [label, rename] = useState(link.label);
+    const [ttl, setTTL] = useState('');
     const [busy, save] = useState(false);
     const [error, fail] = useState('');
     return (
@@ -502,7 +805,23 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
             <strong className="my-3" title={link.location}>
                 {link.location} · {reference(link)}
             </strong>
-            <p className="muted mb-3">Changes apply to everyone with this link.</p>
+            <p className="muted mb-3">{expiry(link.expires)}. Changes apply to everyone with this link.</p>
+            {value !== link.permissions && (
+                <div className="mb-3" role="status">
+                    {!!(value & ~link.permissions) && (
+                        <p>
+                            Guests will gain access to{' '}
+                            {labels(value & ~link.permissions, !!link.folder).toLowerCase()}.
+                        </p>
+                    )}
+                    {!!(link.permissions & ~value) && (
+                        <p>
+                            Guests will lose access to{' '}
+                            {labels(link.permissions & ~value, !!link.folder).toLowerCase()}.
+                        </p>
+                    )}
+                </div>
+            )}
             {link.permissions !== link.effective && (
                 <p className="mb-3">
                     Saving replaces the previous selection, including unavailable actions (
@@ -510,8 +829,25 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
                 </p>
             )}
             <fieldset className="stack" disabled={busy}>
-                <PrivateLabel value={label} change={rename} />
-                <Permissions folder={!!link.folder} available={available} value={value} set={set} />
+                <div className="link-settings">
+                    <PrivateLabel value={label} change={rename} />
+                    <LinkExpiry editing value={ttl} change={setTTL} />
+                </div>
+                <Permissions
+                    folder={!!link.folder}
+                    selection={!!link.items}
+                    available={available}
+                    value={value}
+                    set={set}
+                />
+                {watermark && (
+                    <LinkWatermark
+                        folder={link.folder && !link.items ? link.fid : undefined}
+                        current={link.watermark}
+                        draft={mark}
+                        change={setMark}
+                    />
+                )}
             </fieldset>
             {error && <p role="alert">{error}</p>}
             <div className="confirmation-actions">
@@ -519,11 +855,27 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
                     Cancel
                 </Button>
                 <Button
-                    disabled={busy || !value || (value === link.permissions && label.trim() === link.label)}
+                    disabled={
+                        busy ||
+                        !value ||
+                        (!(watermark && mark) &&
+                            !ttl &&
+                            value === link.permissions &&
+                            label.trim() === link.label)
+                    }
                     onClick={async () => {
                         save(true);
                         try {
-                            await api('/shares/' + link.id, { permissions: value, label }, 'PUT');
+                            await api(
+                                '/shares/' + link.id,
+                                {
+                                    permissions: value,
+                                    label,
+                                    ...(watermark ? mark : {}),
+                                    ttl: ttl ? Number(ttl) : undefined,
+                                },
+                                'PUT',
+                            );
                             saved();
                         } catch (e) {
                             fail(message(e));
@@ -537,52 +889,129 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
         </LinkDialog>
     );
 }
-export function PublicLinks() {
+
+function DriveLinks({ volumes }: { volumes: Volume[] }) {
+    const [chosen, choose] = useState('');
+    const [href, show] = useState('');
+    const drive = volumes.find((v) => v.ID === chosen) || volumes[0];
+    if (!drive) return null;
+    return (
+        <section className="drive-links">
+            <h2>Drive links</h2>
+            <p className="muted my-2">These links require sign-in and access to the drive.</p>
+            <div>
+                <Select aria-label="Drive" value={drive.ID} onChange={(e) => choose(e.target.value)}>
+                    {volumes.map((v) => (
+                        <option key={v.ID} value={v.ID}>
+                            {v.Name}
+                        </option>
+                    ))}
+                </Select>
+                <Button tone="secondary" onClick={() => show(location.origin + '/drive/' + drive.ID)}>
+                    <QrCode />
+                    Show link and QR code
+                </Button>
+            </div>
+            {href && <CopyDialog href={href} close={() => show('')} />}
+        </section>
+    );
+}
+
+export function SharedDriveLinks() {
+    const [open, show] = useState(false);
+    return (
+        <details className="review admin-shares" onToggle={(e) => show(e.currentTarget.open)}>
+            <summary>Public links on shared drives</summary>
+            {open && <PublicLinks admin />}
+        </details>
+    );
+}
+
+export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volumes?: Volume[] }) {
+    const endpoint = admin ? '/admin/shares' : '/shares';
     const [editing, edit] = useState<Share>();
     const [shares, set] = useState<Share[]>();
     const [error, fail] = useState('');
     const { ask, dialog } = useConfirmation();
     function load() {
         fail('');
-        api<Share[]>('/shares')
+        api<Share[]>(endpoint)
             .then(set)
             .catch((e) => fail(message(e)));
     }
-    useEffect(load, []);
+    useEffect(load, [endpoint]);
     return (
         <>
-            <h2>Public links</h2>
+            {admin ? (
+                <p className="muted mt-2">
+                    Review and revoke links from all accounts. Private drives are excluded. Permissions shown
+                    here still depend on the creator’s current access.
+                </p>
+            ) : (
+                <h2>Public links</h2>
+            )}
             {error ? (
                 <LoadError retry={load}>{error}</LoadError>
             ) : (
                 !shares?.length && (
                     <p className="muted my-3" role="status">
                         {shares
-                            ? 'No public links. Choose Share on a file or folder to create one.'
+                            ? admin
+                                ? 'No public links on shared drives.'
+                                : 'No public links. Choose Share publicly on one or more files, or a folder, to create one.'
                             : 'Loading links…'}
                     </p>
                 )
             )}
-            {!!shares?.length && (
+            {!admin && !!shares?.length && (
                 <p className="muted mt-2">
-                    Only links you created appear here. Guests can’t see your labels or reference numbers.
+                    Edit permissions and expiry for links you created. Guests can’t see your labels or
+                    reference numbers.
                 </p>
             )}
             {shares?.map((link) => (
                 <div className="line public-link-row" key={link.id}>
                     <div className="min-w-0 flex-1 wrap-anywhere">
-                        <strong>{reference(link)}</strong>
-                        <p>{link.location || 'Unavailable item'}</p>
-                        <p>{labels(link.effective, !!link.folder) || 'No actions available'}</p>
-                        {link.effective !== link.permissions && (
+                        <strong>
+                            {admin && link.owner + ' · '}
+                            {reference(link)}
+                        </strong>
+                        {link.items ? (
+                            <SelectedFiles paths={link.items} aliases={link.aliases} title={link.location} />
+                        ) : (
+                            <p>{link.location || 'Unavailable item'}</p>
+                        )}
+                        <p>
+                            {labels(admin ? link.permissions : link.effective, !!link.folder) ||
+                                'No actions available'}
+                        </p>
+                        {!admin && link.effective !== link.permissions && (
                             <small>Configured · {labels(link.permissions, !!link.folder)}</small>
                         )}
                         <small>
                             Created {new Date(link.created * 1000).toLocaleString()} · {expiry(link.expires)}
                             {link.protected ? ' · Password protected' : ''}
                         </small>
+                        <small>
+                            {link.lastActivity ? (
+                                <>
+                                    {link.views.toLocaleString()} {link.views === 1 ? 'open' : 'opens'} ·{' '}
+                                    {link.downloads.toLocaleString()}{' '}
+                                    {link.downloads === 1 ? 'download' : 'downloads'}
+                                    {link.uploads
+                                        ? ' · ' +
+                                          link.uploads +
+                                          ' ' +
+                                          (link.uploads === 1 ? 'upload' : 'uploads')
+                                        : ''}{' '}
+                                    · Last active {new Date(link.lastActivity * 1000).toLocaleString()}
+                                </>
+                            ) : (
+                                'No activity recorded'
+                            )}
+                        </small>
                     </div>
-                    {!!link.available && (
+                    {!admin && !!link.available && (
                         <Button
                             compact
                             tone="secondary"
@@ -610,7 +1039,7 @@ export function PublicLinks() {
                                     </>
                                 ),
                                 confirm: async () => {
-                                    await api('/shares/' + link.id, undefined, 'DELETE');
+                                    await api(endpoint + '/' + link.id, undefined, 'DELETE');
                                     set((old) => old?.filter((x) => x.id !== link.id));
                                 },
                             })
@@ -620,6 +1049,7 @@ export function PublicLinks() {
                     </Button>
                 </div>
             ))}
+            {volumes && <DriveLinks volumes={volumes.filter((v) => !v.Personal && !!(v.Rights & 1))} />}
             {editing && (
                 <EditPermissions
                     link={editing}
@@ -712,11 +1142,12 @@ export function PublicLink({ profile }: { profile: Profile }) {
     useEffect(() => {
         load();
     }, [path]);
+    if (!info && !error) return null;
     if (info && !info.locked) return <GuestPage info={info} apiPath={path} profile={profile} />;
     return (
         <LinkNotice>
             <Brand appearance={profile.appearance} />
-            {info?.locked ? (
+            {info?.locked && (
                 <form
                     className="stack"
                     onSubmit={async (e) => {
@@ -746,8 +1177,6 @@ export function PublicLink({ profile }: { profile: Profile }) {
                         {busy ? 'Checking…' : 'Unlock'}
                     </Button>
                 </form>
-            ) : (
-                !error && <span role="status">Opening link…</span>
             )}
             {error &&
                 (info?.locked ? <p role="alert">{error}</p> : <LoadError retry={load}>{error}</LoadError>)}

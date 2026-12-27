@@ -18,7 +18,7 @@ const addr = '127.0.0.1:' + socket.address().port;
 socket.close();
 const url = 'http://' + addr;
 const storage = join(temp, 'files');
-const executable = resolve('../lunaris');
+const executable = resolve(process.env.LUNARIS_TEST_BINARY || '../lunaris');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let server, browser, setupToken;
 async function start() {
@@ -31,6 +31,9 @@ async function start() {
             LUNARIS_PUBLIC_URL: url,
             LUNARIS_DATA_DIR: join(temp, 'data'),
             LUNARIS_STORAGE_BASE: temp,
+            LUNARIS_WEBDAV: '',
+            LUNARIS_SFTP_LISTEN: '',
+            LUNARIS_EVENT_HOOK: '',
         },
     });
     setupToken = undefined;
@@ -313,12 +316,12 @@ async function textStyle(item) {
         return { fontFamily, fontSize, fontWeight };
     });
 }
-async function checkMobileTabs(tabs) {
+async function checkMobileTabs(tabs, count = 4) {
     const sizes = await tabs.evaluateAll((items) =>
         items.map((el) => parseFloat(getComputedStyle(el).fontSize)),
     );
     assert(
-        sizes.length === 4 && sizes.every((size) => size >= 13 && size === sizes[0]),
+        sizes.length === count && sizes.every((size) => size >= 13 && size === sizes[0]),
         'Small or uneven mobile tab labels: ' + sizes.join(', '),
     );
 }
@@ -326,8 +329,12 @@ async function checkCheckboxLabels(p) {
     const offsets = await p.locator('label > input[type=checkbox]').evaluateAll((boxes) =>
         boxes.map((box) => {
             const label = box.parentElement;
+            const style = getComputedStyle(label);
             const firstLine =
-                label.getBoundingClientRect().top + parseFloat(getComputedStyle(label).lineHeight) / 2;
+                label.getBoundingClientRect().top +
+                parseFloat(style.borderTopWidth) +
+                parseFloat(style.paddingTop) +
+                parseFloat(style.lineHeight) / 2;
             const { top, height } = box.getBoundingClientRect();
             return Math.abs(top + height / 2 - firstLine);
         }),
@@ -423,6 +430,15 @@ async function checkFileNavigation(p) {
     assert(await focused(filenames.nth(1)));
     await press('ArrowDown');
     assert(await focused(filenames.nth(3)));
+    assert(
+        await filenames
+            .nth(3)
+            .evaluate(
+                (el) =>
+                    getComputedStyle(el.closest('.entry')).outlineStyle === 'solid' &&
+                    getComputedStyle(el).outlineStyle === 'none',
+            ),
+    );
 
     await press('/');
     const search = label('Search files');
@@ -498,7 +514,8 @@ async function checkWorkspace(p) {
     await p.locator('.selection').getByText('2 selected').waitFor();
     await p.goForward();
     await p.locator('.viewer h1').getByText('Draft.txt').waitFor();
-    await p.locator('aside').getByRole('button', { name: 'Back to files' }).click();
+    assert.equal(await p.locator('aside .back-link').count(), 0);
+    await p.locator('.viewer-heading').getByRole('button', { name: 'Back to files' }).click();
     await p.getByLabel('Clear selection').click();
     await p.reload();
     await p.getByLabel('Close details').click();
@@ -576,8 +593,12 @@ async function checkSelectionDownloads(p) {
         }
     }
     await more.click();
-    await zip.waitFor();
     assert.equal(await p.getByRole('menuitem', { name: 'Download', exact: true }).count(), 0);
+    const archiveMenu = p.getByRole('menuitem', { name: 'Download archive', exact: true });
+    await archiveMenu.click();
+    await zip.waitFor();
+    await p.keyboard.press('Escape');
+    assert(await archiveMenu.evaluate((el) => el === document.activeElement));
     await p.keyboard.press('Escape');
     await p.getByLabel('Clear selection').click();
     await p.getByLabel('Select Notes.txt', { exact: true }).check();
@@ -587,6 +608,7 @@ async function checkSelectionDownloads(p) {
     await p.evaluate(() => delete window.showSaveFilePicker);
     try {
         const received = p.waitForEvent('download');
+        await archiveMenu.click();
         await zip.click();
         const file = await received;
         assert.equal(file.suggestedFilename(), 'Lunaris.zip');
@@ -633,6 +655,7 @@ async function checkArchiveRestart(p) {
     );
     const start = p.waitForRequest(archive);
     await p.getByLabel('More actions', { exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Download archive' }).click();
     await p.getByRole('menuitem', { name: 'Download as ZIP' }).click();
     await start;
     await openTransfers(p);
@@ -672,6 +695,7 @@ async function checkTouchLayout(desktop, name) {
         const rect = await account.boundingBox();
         assert(rect.y >= 0 && rect.y + rect.height <= phone.viewportSize().height);
         await button('Close sidebar').tap();
+        await button('Folder tools').tap();
         await button('List view').tap();
         const search = phone.getByLabel('Search files');
         await search.fill('Editorial agreement');
@@ -799,7 +823,7 @@ async function checkSimilarFiles(p) {
     await p.keyboard.press('Escape');
     await p.keyboard.press('Enter');
     await menu.locator('[role=menuitem]:focus', { hasText: 'Open' }).waitFor();
-    assert(await menu.evaluate((el) => el.scrollTop === 0));
+    assert(await menu.locator('.menu-items').evaluate((el) => el.scrollTop === 0));
     await p.keyboard.press('Escape');
     await button('Clear selection').click();
     for (const [width, height] of [
@@ -885,6 +909,14 @@ async function checkSelectionSafety(p) {
     await p.getByLabel('Select loaded items').check();
     await bar.getByText('200 selected', { exact: true }).waitFor();
     await bar.getByText('200 of 225 loaded · 25 unselected').waitFor();
+    await bar.getByText(/0 B$/).waitFor();
+    // Measure both labels in the same frame during the selection bar's entrance.
+    const aligned = await bar.locator('.selection-count').evaluate((el) => {
+        const count = el.querySelector('b').getBoundingClientRect();
+        const size = el.querySelector('.muted').getBoundingClientRect();
+        return Math.abs(size.y - count.y) < 1 && Math.abs(size.x - count.right) < count.height;
+    });
+    assert(aligned, 'The total size should sit beside the selected count, above the paging details');
     const firstPageStatus = p.waitForResponse(
         (r) => r.url().endsWith('/shares/status') && r.request().postDataJSON().paths.length === 201,
     );
@@ -894,7 +926,7 @@ async function checkSelectionSafety(p) {
     assert.equal(await p.locator('.entry.chosen').count(), 175);
     await screenshot(p, 'sorted');
     const additionalStatus = p.waitForRequest('**/shares/status');
-    await p.getByRole('button', { name: 'Load more' }).click();
+    await p.locator('.listing').evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 320));
     assert.equal((await additionalStatus).postDataJSON().paths.length, 25);
     await p.getByRole('button', { name: 'Load more' }).waitFor({ state: 'hidden' });
     await p.waitForFunction(() => document.querySelectorAll('.entry.chosen').length === 200);
@@ -923,12 +955,20 @@ async function checkSelectionSafety(p) {
     await choose(2).check();
     await p.keyboard.press('Control+c');
     await p.getByRole('button', { name: 'Private files', exact: true }).click();
-    await p.getByText(/Return to the source drive/).waitFor();
-    assert.equal(await p.getByLabel('Paste', { exact: true }).count(), 0);
-    await p.getByLabel('Cancel paste').click();
+    await p.getByRole('button', { name: 'Paste here', exact: true }).click();
+    await p
+        .getByRole('dialog', { name: 'Review sharing changes' })
+        .getByRole('button', { name: 'Copy', exact: true })
+        .click();
+    await p.getByLabel('Select ' + name, { exact: true }).waitFor();
     for (let n = 0; n < 5; n++) await rm(join(storage, where(n)), { recursive: true });
     await p.getByRole('button', { name: 'Shared storage', exact: true }).click();
     await p.getByLabel('Select Documents', { exact: true }).waitFor();
+    const sortMenu = p.getByRole('button', { name: 'View and sort', exact: true });
+    assert.equal(await sortMenu.getAttribute('aria-description'), 'Sorted by name, descending');
+    await sortMenu.click();
+    await menu('Reset folder view').click();
+    await p.locator('.listing .filename').first().filter({ hasText: 'Design' }).waitFor();
     console.log(
         'Verified selection across pages, duplicate deletion review, search history and cross-drive copy',
     );
@@ -954,10 +994,9 @@ async function checkViewerPaging(p) {
     await search.fill('sample-text');
     await p.getByLabel('Actions for Music/sample-text.txt').click();
     await p.getByRole('menuitem', { name: 'Show in folder' }).click();
-    await p.getByRole('button', { name: 'Load next page' }).waitFor();
-    await screenshot(p, 'reveal-page-two');
-    await p.getByRole('button', { name: 'Load next page' }).click();
+    // Show in folder now resolves the next page automatically and returns keyboard focus.
     await p.locator('.entry.chosen .filename:focus').getByText('sample-text', { exact: true }).waitFor();
+    await screenshot(p, 'reveal-page-two');
     await p.goBack();
     await p.getByLabel('Select Music/sample-text.txt').waitFor();
     await search.fill('sample-');
@@ -979,7 +1018,10 @@ async function checkViewerPaging(p) {
     await p.keyboard.press('Escape');
     await listing.waitFor();
     assert.equal(await search.inputValue(), 'sample-');
-    assert.equal(await scroll(), before);
+    // Loading the last page removes both Load more and the selection's
+    // paging hint. The new maximum scroll offset can be smaller.
+    const maximum = await listing.evaluate((el) => el.scrollHeight - el.clientHeight);
+    assert.equal(await scroll(), Math.min(before, maximum));
     assert(await p.getByLabel('Select Music/sample-image.png').isChecked());
     await filename('sample-197.bin').click();
     await p.getByText('Preview unavailable for this file type').waitFor();
@@ -1065,11 +1107,13 @@ async function checkAdminActions(p) {
     await button('Add group').waitFor();
     await link('Users').click();
     await button('Add user').click();
+    await p.getByText('Create the user, then open Volumes, choose a drive and select Access.').waitFor();
     await p.getByLabel('Name', { exact: true }).fill('temporary-user');
     await p.getByLabel('Password', { exact: true }).fill(pw);
     await p.getByLabel(team, { exact: true }).check();
     await button('Create user').click();
     await open('temporary-user');
+    await p.getByText('Choose a drive to edit this user’s access.').waitFor();
     await confirm('Revoke sessions');
     await p.getByText('Sessions revoked.').waitFor();
     await link('Volumes').click();
@@ -1092,6 +1136,22 @@ async function checkAdminActions(p) {
         );
         await screenshot(p, 'volume-grant-' + width);
     }
+    await button('Discard').click();
+    const user = p.getByRole('group', { name: 'temporary-user', exact: true });
+    await user.getByRole('checkbox', { name: 'List' }).check();
+    await user.getByRole('checkbox', { name: 'Move' }).check();
+    await user.getByText('Drive-level access · None → List', { exact: true }).waitFor();
+    const needWrite = user.getByText('Move and rename also require Write.');
+    await needWrite.waitFor();
+    const accessFilter = p.getByLabel('Filter permissions');
+    await accessFilter.selectOption('Move');
+    assert.equal(await user.count(), 0);
+    await accessFilter.selectOption('');
+    await group.getByRole('checkbox', { name: 'Write' }).check();
+    await accessFilter.selectOption('Move');
+    await user.getByText('Drive-level access · None → List, Write, Move', { exact: true }).waitFor();
+    assert.equal(await needWrite.count(), 0);
+    await accessFilter.selectOption('');
     await button('Discard').click();
     await link('Groups').click();
     await open(team);
@@ -1141,7 +1201,23 @@ async function checkBatchRetry(p) {
     const names = ['A.txt', 'B.txt', 'C.txt'];
     await mkdir(target, { recursive: true });
     for (const name of names) await writeFile(join(source, name), name);
-    await writeFile(join(target, 'B.txt'), 'Existing');
+    // Existing names are reviewed before copying. Exercise partial failure
+    // with a real per-file size limit on the second item instead.
+    const { volumes } = await (await p.request.get(url + '/api/v1/me')).json();
+    const rules = url + '/api/v1/rules?volume=' + volumes.find((v) => !v.Personal).ID;
+    const readRules = async () => await (await p.request.get(rules)).json();
+    const updateRules = async (MaxSize) =>
+        assert(
+            (
+                await p.request.put(rules, {
+                    headers: { 'X-Lunaris': '1' },
+                    data: { ...(await readRules()), MaxSize },
+                })
+            ).ok(),
+        );
+    const previous = (await readRules()).MaxSize;
+    await updateRules(8);
+    await writeFile(join(source, 'B.txt'), 'Large enough');
     const open = (name) => p.locator('.filename', { hasText: name }).click();
     const desktop = p.viewportSize();
     await p.setViewportSize({ width: 320, height: 640 });
@@ -1151,13 +1227,14 @@ async function checkBatchRetry(p) {
     await p.keyboard.press('Control+c');
     await p.locator('.clipboard').getByText('Copy 3 items').waitFor();
     await open('Output');
-    await p.getByLabel('Paste', { exact: true }).click();
+    await p.getByRole('button', { name: 'Paste here', exact: true }).click();
     const result = p.locator('.batch-result');
     await result.getByText(/1 of 3 completed/).waitFor();
-    assert.equal(await readFile(join(target, 'B.txt'), 'utf8'), 'Existing');
+    await assert.rejects(readFile(join(target, 'B.txt')), { code: 'ENOENT' });
     await result.locator('summary').click();
     await result.getByText('Not attempted · Videos/Batch/C.txt').waitFor();
-    await rm(join(target, 'B.txt'));
+    await updateRules(previous);
+    await writeFile(join(source, 'B.txt'), 'B.txt');
     await result.getByText('Retry remaining').click();
     await p.getByLabel('Select C.txt').waitFor();
     assert(
@@ -1192,6 +1269,7 @@ async function checkFolderTree(p) {
     await tree.getByLabel('Expand Music').click();
     await leaf('Albums');
     const { x, width } = await p.locator('.titlebar').boundingBox();
+    const folderTitle = await p.locator('.heading h1').boundingBox();
     await p.getByLabel('Search files').fill('Projects');
     await openTransfers(p);
     assert(await tree.isHidden());
@@ -1204,6 +1282,8 @@ async function checkFolderTree(p) {
     const heading = await p.locator('.transfer-heading').boundingBox();
     assert.equal(heading.x, x);
     assert.equal(heading.width, width);
+    const transferTitle = await p.locator('.transfer-heading h1').boundingBox();
+    assert(Math.abs(transferTitle.y - folderTitle.y) < 1, 'Keep Transfers level with the folder title');
     await backToFiles(p);
     assert.equal(await p.getByLabel('Search files').inputValue(), 'Projects');
     await p.getByLabel('Clear search').click();
@@ -1267,6 +1347,8 @@ async function openSharing(p) {
 async function checkLinks(p) {
     const action = async (name, command) => {
         await p.getByLabel('Actions for ' + name, { exact: true }).click();
+        const links = p.getByRole('menuitem', { name: 'Private links', exact: true });
+        if (command.startsWith('Copy private') && (await links.isVisible())) await links.click();
         await p.getByRole('menuitem', { name: command, exact: true }).click();
     };
     // Exercise copy without modifying the system clipboard.
@@ -1286,7 +1368,8 @@ async function checkLinks(p) {
     await writeFile(pdf, 'Unsupported preview');
     const desktop = p.viewportSize();
     await p.setViewportSize({ width: 390, height: 844 });
-    await action('Documents', 'Copy link');
+    await action('Documents', 'Private links');
+    await p.getByRole('menuitem', { name: 'Copy link', exact: true }).click();
     const folder = await p.evaluate(() => window.copied);
     assert.match(folder, /\/item\/[a-f0-9]+$/);
     // A link notice must not intercept taps when the actions sheet reopens.
@@ -1299,11 +1382,11 @@ async function checkLinks(p) {
     await p.waitForURL(folder);
     await p.reload();
     await stubClipboard();
-    await action('Readme.txt', 'Copy download link');
+    await action('Readme.txt', 'Copy private download link');
     const direct = await p.evaluate(() => window.copied);
     assert.match(direct, /\/download\/[a-f0-9]+$/);
     assert.equal(await (await p.request.get(direct)).text(), 'Example');
-    await action('Readme.txt', 'Copy link');
+    await action('Readme.txt', 'Copy private link');
     const href = await p.evaluate(() => window.copied);
     await p.locator('.filename', { hasText: 'Readme.txt' }).click();
     await p.waitForURL(href);
@@ -1312,7 +1395,7 @@ async function checkLinks(p) {
     await p.getByRole('button', { name: 'Back to files' }).click();
     await p.waitForURL(folder);
     const dialog = p.getByRole('dialog');
-    await action('Report.pdf', 'Share');
+    await action('Report.pdf', 'Share publicly');
     await dialog.getByText(/No preview for this file type/).waitFor();
     assert(await dialog.getByText('Create public link').isDisabled());
     const download = dialog.getByRole('checkbox', { name: 'Download', exact: true });
@@ -1332,7 +1415,7 @@ async function checkLinks(p) {
     await dialog.getByText('Revoke and close').click();
     await dialog.waitFor({ state: 'hidden' });
     await rm(pdf);
-    await action('Readme.txt', 'Share');
+    await action('Readme.txt', 'Share publicly');
     await dialog.getByRole('checkbox', { name: 'Preview', exact: true }).waitFor();
     await dialog.getByRole('checkbox', { name: 'Delete this file', exact: true }).waitFor();
     await dialog.getByLabel('Private label').fill('Review team');
@@ -1410,7 +1493,7 @@ async function checkGuestAccess(p) {
     await mkdir(folder);
     await writeFile(join(folder, 'Meeting notes.txt'), 'Agenda for Monday');
     await p.getByLabel('Actions for Documents', { exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
     const actions = ['Browse and preview', 'Download', 'Upload new files', 'Delete files'];
     const permission = (name) => dialog.getByRole('checkbox', { name, exact: true });
     assert(await permission('Browse and preview').isChecked());
@@ -1489,6 +1572,14 @@ async function checkGuestAccess(p) {
         await visitor.getByText('File deleted').waitFor();
         await visitor.getByText('Submitted.txt', { exact: true }).waitFor({ state: 'hidden' });
         await change(actions);
+        await visitor.setViewportSize({ width: 1080, height: 700 });
+        await visitor.getByRole('link', { name: 'Reports', exact: true }).waitFor();
+        for (const column of ['.guest-modified', '.guest-size', 'a.icon-btn']) {
+            const positions = await visitor
+                .locator('.guest-files .line ' + column)
+                .evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().left));
+            assert(positions.length >= 2 && Math.max(...positions) - Math.min(...positions) < 1, column);
+        }
         await visitor.getByRole('link', { name: 'Reports', exact: true }).click();
         await visitor.getByRole('link', { name: 'Download ZIP' }).waitFor();
         for (const width of [360, 375, 390]) {
@@ -1564,7 +1655,10 @@ async function checkStorageColours(p) {
     await p.locator('.toast svg[data-status="warning"]').waitFor();
     await p.getByLabel('Dismiss notification').click();
     await refresh();
-    await p.waitForFunction(() => document.querySelector('aside .storage progress')?.value === 0);
+    await p
+        .locator('aside .storage')
+        .getByText(/ free of /)
+        .waitFor();
 }
 
 async function checkCollapsedSidebar(p) {
@@ -1595,11 +1689,15 @@ async function checkCollapsedSidebar(p) {
     await p.keyboard.press('Tab');
     await tip.getByText('Private files', { exact: true }).waitFor();
     await p.keyboard.press('Tab');
+    await tip.getByText('Recent', { exact: true }).waitFor();
+    await p.keyboard.press('Tab');
+    await tip.getByText('Favourites', { exact: true }).waitFor();
+    await p.keyboard.press('Tab');
     await tip.getByText('Storage', { exact: true }).waitFor();
     await p.keyboard.press('Escape');
 }
 
-async function checkStorageRing(p, percent) {
+async function checkStorageRing(p, percent, checkSidebar = false) {
     const ring = p.locator('aside .storage .progress-ring');
     const fill = await p
         .locator('aside .storage progress')
@@ -1612,7 +1710,7 @@ async function checkStorageRing(p, percent) {
     await settleMotion(p.locator('aside'));
     assert.equal(await p.getByRole('progressbar', { name: 'Storage used' }).count(), 1);
     assert.equal((await p.locator('.storage-info').boundingBox()).height, 0);
-    if (percent === 0) await checkCollapsedSidebar(p);
+    if (checkSidebar) await checkCollapsedSidebar(p);
     const storage = p.locator('aside .storage');
     await storage.hover();
     const tip = p.getByRole('tooltip');
@@ -1635,6 +1733,9 @@ async function openTransfers(p) {
     await p.getByRole('heading', { name: 'Upload history' }).waitFor();
     const back = p.getByRole('link', { name: 'Back to files' });
     assert(await back.isVisible());
+    assert.equal(await p.getByRole('link', { name: 'Transfer settings' }).count(), 0);
+    assert.equal(await p.locator('aside .back-link').count(), 0);
+    assert(await p.locator('.transfer-heading .back-link + h1').isVisible());
     assert.equal(await back.getAttribute('href'), '/');
     assert.equal(await p.getByRole('heading', { name: 'Transfers', exact: true }).count(), 1);
 }
@@ -1899,6 +2000,7 @@ async function checkPalettes(p) {
 }
 
 async function checkSaveBar(p) {
+    const link = (name) => p.getByRole('link', { name, exact: true });
     const bar = p.locator('.save-bar');
     const heading = p.getByLabel('Heading font', { exact: true });
     const button = (name) => p.getByRole('button', { name, exact: true });
@@ -1925,17 +2027,17 @@ async function checkSaveBar(p) {
     assert(await button('Preview').evaluate((e) => e === document.activeElement));
     await p.keyboard.press('Tab');
     assert(await p.getByLabel('Font family').evaluate((e) => e === document.activeElement));
-    await button('Server').click();
+    await link('Server').click();
     await p.getByLabel('Session lifetime in hours').fill('9999');
-    await button('Appearance').click();
-    assert.equal(await button('Server').getAttribute('data-modified'), '1');
+    await link('Appearance').click();
+    assert.equal(await link('Server').getAttribute('data-modified'), '1');
     assert.equal(await bar.locator('small').innerText(), 'Server');
     await button('Save').click();
     await p.locator('#hours-error').waitFor();
     assert(await p.getByLabel('Session lifetime in hours').evaluate((e) => e === document.activeElement));
     await button('Discard').click();
     await count(0);
-    await button('Appearance').click();
+    await link('Appearance').click();
     await heading.fill('Georgia');
     await count(1);
     await p.locator('.person').click();
@@ -1960,13 +2062,13 @@ async function checkSaveBar(p) {
     const desktop = await bar.boundingBox();
     assert(desktop.width < workspace.width / 2);
     assert(Math.abs(desktop.x + desktop.width / 2 - workspace.x - workspace.width / 2) < 1);
-    await button('Server').click();
+    await link('Server').click();
     await p.getByLabel('Default storage limit').selectOption('custom');
     await count(2);
     await p.getByLabel('Storage amount').fill('3');
     await p.getByLabel('Storage unit').selectOption({ label: 'TB' });
     await count(2);
-    await button('Branding').click();
+    await link('Branding').click();
     await p.getByLabel('Application name').fill('Example');
     await count(3);
     await p.setViewportSize({ width: 320, height: 570 });
@@ -1987,9 +2089,9 @@ async function checkSaveBar(p) {
     await button('Discard').click();
     await count(0);
     assert.equal(await p.getByLabel('Application name').inputValue(), '');
-    await button('Server').click();
+    await link('Server').click();
     assert.equal(await p.getByLabel('Default storage limit').inputValue(), 'unlimited');
-    await button('Appearance').click();
+    await link('Appearance').click();
     assert.equal(await heading.inputValue(), 'Inter');
     await p.setViewportSize({ width: 1350, height: 840 });
     await chooseTheme(p, 'light');
@@ -2042,13 +2144,14 @@ async function checkSaveBar(p) {
 }
 
 async function checkBranding(p) {
+    const link = (name) => p.getByRole('link', { name, exact: true });
     const tab = (name) => p.getByRole('button', { name, exact: true });
     const icon = p.locator('link[rel="icon"]');
     const save = async () => {
         await tab('Save').click();
         await p.getByText('Settings saved').waitFor();
     };
-    await tab('Branding').click();
+    await link('Branding').click();
     await p.getByLabel('Application name').fill('Northstar');
     await p.getByLabel('Browser tab title').fill('Northstar Files');
     await p.getByLabel('Sign-in heading').fill('Welcome to Northstar');
@@ -2074,7 +2177,7 @@ async function checkBranding(p) {
     await p.getByText('Favicon updated', { exact: true }).waitFor();
     await p.getByText('4 unsaved changes').waitFor();
     await save();
-    await p.waitForFunction(() => document.title === 'Settings · Administration · Northstar Files');
+    await p.waitForFunction(() => document.title === 'Branding · Administration · Northstar Files');
     assert.match(await icon.getAttribute('href'), /^\/api\/v1\/favicon\?v=/);
     assert.equal(await p.locator('.brand span').textContent(), 'Northstar');
     const title = p.getByLabel('Browser tab title');
@@ -2102,7 +2205,7 @@ async function checkBranding(p) {
     await p.setViewportSize({ width: 1350, height: 840 });
     await title.fill('{folder} · {volume}{path} · {app}');
     await save();
-    await p.waitForFunction(() => document.title === 'Settings · Administration · Northstar');
+    await p.waitForFunction(() => document.title === 'Branding · Administration · Northstar');
     const files = await browser.newPage({ storageState: await p.context().storageState() });
     await files.goto(url);
     await files.waitForFunction(() => document.title === 'Shared storage · Shared storage/ · Northstar');
@@ -2118,7 +2221,7 @@ async function checkBranding(p) {
     await files.waitForFunction(() => document.title === 'Shared storage · Shared storage/ · Northstar');
     await files.close();
 
-    await tab('Sign-in').click();
+    await link('Sign-in').click();
     await p.getByText('Enable OpenID Connect').click();
     await p.getByLabel('Provider name').fill('Pocket ID');
     const preview = p.locator('.provider-preview');
@@ -2196,7 +2299,7 @@ async function checkBranding(p) {
     await preview.locator('svg').waitFor();
     assert.equal((await p.request.get(url + preset)).status(), 404);
     await p.getByText('Enable OpenID Connect').click();
-    await tab('Branding').click();
+    await link('Branding').click();
     await tab('Reset favicon').click();
     await p.locator('dialog .danger').click();
     await p.getByText('Favicon updated', { exact: true }).waitFor();
@@ -2338,7 +2441,9 @@ async function checkAccount(admin) {
         await person.waitFor();
         const locations = p.getByRole('navigation', { name: 'Locations' });
         await locations.getByRole('button', { name: 'Private files', exact: true }).waitFor();
-        assert.equal(await locations.getByRole('button').count(), 1);
+        await locations.getByRole('link', { name: 'Recent', exact: true }).waitFor();
+        await locations.getByRole('button', { name: 'New collection', exact: true }).waitFor();
+        assert.equal(await locations.getByRole('button').count(), 2);
         assert(
             await person.locator('img').evaluate(async (img) => {
                 await img.decode();
@@ -2373,7 +2478,7 @@ async function checkAccount(admin) {
         await grant(4);
         await p.getByRole('heading', { name: 'Upload to Shared storage' }).waitFor();
         assert.equal(await p.getByLabel('Search files').count(), 0);
-        assert.equal(await p.getByRole('button', { name: 'Sort', exact: true }).count(), 0);
+        assert.equal(await p.getByRole('button', { name: 'View and sort', exact: true }).count(), 0);
         await p.getByRole('button', { name: 'Upload', exact: true }).waitFor();
         await p.locator('aside').getByRole('button', { name: 'Private files', exact: true }).click();
         await p.reload();
@@ -2440,10 +2545,12 @@ async function checkAccount(admin) {
         await backToFiles(p);
         await openTransfers(p);
         assert.equal(await p.getByRole('dialog').locator('select').count(), 0);
+        await person.click();
+        await menu.getByRole('link', { name: 'Settings', exact: true }).click();
         await p.getByRole('link', { name: 'Transfer settings' }).click();
         await p.getByText('Advanced transfer settings').click();
         await p.waitForURL(url + '/settings/transfers');
-        assert.equal(await p.getByLabel('Name conflicts').inputValue(), 'rename');
+        assert.equal(await p.getByLabel('Name conflicts').inputValue(), 'skip');
         await p.getByRole('combobox', { name: 'Files in parallel' }).waitFor();
         assert.equal(await p.getByRole('combobox').count(), 4);
         await p.getByLabel('Files in parallel').selectOption('3');
@@ -2459,7 +2566,7 @@ async function checkAccount(admin) {
         await review.getByText('Cancel').click();
         assert.equal(await p.getByLabel('Name conflicts').inputValue(), 'replace');
         await discard();
-        assert.equal(await p.getByLabel('Name conflicts').inputValue(), 'rename');
+        assert.equal(await p.getByLabel('Name conflicts').inputValue(), 'skip');
         await p.getByText('Load previous browser settings').click();
         await p.evaluate(() => localStorage.removeItem('lunaris-transfers'));
         await p.getByLabel('Name conflicts').selectOption('fail');
@@ -2485,13 +2592,11 @@ async function checkAccount(admin) {
         assert.equal(manifest.policy, 'fail');
         assert.equal(manifest.ttl, 3600);
         await openTransfers(p);
-        await p.getByLabel('Delete uploaded file').click();
+        await p.getByRole('button', { name: 'Delete file', exact: true }).click();
         await p.getByText(/Permanently delete Private files\/example.txt/).waitFor();
         await p.locator('.confirmation .danger').click();
         await p.getByRole('dialog').waitFor({ state: 'hidden' });
-        await p
-            .getByRole('button', { name: 'Delete uploaded file', exact: true })
-            .waitFor({ state: 'hidden' });
+        await p.getByRole('button', { name: 'Delete file', exact: true }).waitFor({ state: 'hidden' });
         await backToFiles(p);
         await p.setViewportSize({ width: 375, height: 812 });
         await p.getByLabel('Toggle sidebar').click();
@@ -2583,18 +2688,26 @@ try {
     await p.getByLabel('Password', { exact: true }).fill(pw);
     await p.getByText('Continue', { exact: true }).click();
     await p.getByLabel('Directory path').fill(storage);
+    const privateRoot = join(temp, 'private');
+    await mkdir(privateRoot);
+    await p.getByLabel('Default private storage location').fill(privateRoot);
+    await screenshot(p, 'setup-storage');
     await p.getByRole('button', { name: 'Add volume' }).click();
     for (const width of [390, 1350]) {
         await p.setViewportSize({ width, height: 840 });
         await checkRowAlignment(p.locator('.root-fields [name=path1], .root-fields button'));
     }
     await p.getByLabel('Remove volume').click();
+    await p.setViewportSize({ width: 375, height: 812 });
+    await screenshot(p, 'setup-storage-mobile');
+    await p.setViewportSize({ width: 1350, height: 840 });
     await p.getByText('Continue', { exact: true }).click();
     await p.getByText('Finish setup').click();
     await p.locator('[name=name]').waitFor();
     assert.equal(await p.locator('[name=name]').inputValue(), 'admin');
     assert.equal(await p.locator('[name=password]').inputValue(), '');
     await p.getByText('Setup complete.').waitFor();
+    assert((await stat(join(privateRoot, '.lunaris-homes'))).isDirectory());
     await p.reload();
     await p.locator('[name=name]').waitFor();
     await screenshot(p, 'login');
@@ -2607,13 +2720,23 @@ try {
     const meter = () => p.locator('aside .storage progress');
     await meter().waitFor();
     await p.locator('aside .storage').getByText('Storage', { exact: true }).waitFor();
-    await p
-        .locator('aside .storage')
-        .getByText(/^Disk capacity · /)
-        .waitFor();
-    assert.match(await meter().getAttribute('aria-valuetext'), /^Disk capacity · /m);
-    assert(await meter().evaluate((el) => el.value === 0 && el.max > 0));
-    await checkStorageRing(p, 0);
+    const storagePanel = p.locator('aside .storage');
+    await storagePanel.getByText(/ free of /).waitFor();
+    assert.match(await meter().getAttribute('aria-valuetext'), /Private files disk/);
+    // The disk meter includes other users' files, even on a shared drive.
+    for (const available of [0, 25]) {
+        await p.route(
+            '**/api/v1/usage',
+            (route) => route.fulfill({ json: { used: 6, total: 100, available, limit: 0, reserved: 4 } }),
+            { times: 1 },
+        );
+        await p.getByLabel('Refresh', { exact: true }).click();
+        await storagePanel.getByText(available + ' B free of 100 B', { exact: true }).waitFor();
+        await storagePanel.getByText('6 B used · No account limit', { exact: true }).waitFor();
+        assert.equal(await meter().evaluate((el) => el.value), 100 - available);
+        assert.equal(await storagePanel.getAttribute('data-level'), available === 0 ? 'full' : null);
+    }
+    await checkStorageRing(p, 75, true);
     await checkStorageColours(p);
     const locations = p.getByRole('navigation', { name: 'Locations' });
     const privateFiles = locations.getByRole('button', { name: 'Private files', exact: true });
@@ -2674,18 +2797,19 @@ try {
     await checkLinks(p);
     await checkGuestAccess(p);
     await p.getByLabel('Select Documents', { exact: true }).waitFor();
-    for (const name of ['Sort', 'New', 'Upload'])
-        await checkDropdown(p, name, p.viewportSize().width <= 800 && name !== 'Sort');
+    for (const name of ['View and sort', 'New', 'Upload'])
+        await checkDropdown(p, name, p.viewportSize().width <= 800 && name !== 'View and sort');
     const entry = p.locator('.entry').first();
     const bounds = await entry.boundingBox();
     await entry.click({ button: 'right', position: { x: 100, y: 20 } });
     const context = p.getByRole('menu');
     await context.getByText('Rename').waitFor();
     assert.equal(await context.getByText('Sign-in required').count(), 0);
-    assert.equal(await context.getByRole('menuitem', { name: 'Share', exact: true }).count(), 1);
+    assert.equal(await context.getByText('People with access', { exact: true }).count(), 0);
+    assert.equal(await context.getByRole('menuitem', { name: 'Share publicly', exact: true }).count(), 1);
     assert.equal(
-        await p.locator('.selection').getByRole('button', { name: 'Share', exact: true }).count(),
-        1,
+        await p.locator('.selection').getByRole('button', { name: 'Share publicly', exact: true }).count(),
+        0,
     );
     const pos = await context.evaluate((el) => ({ x: el.offsetLeft, y: el.offsetTop }));
     assert(Math.abs(pos.x - bounds.x - 100) <= 1 && Math.abs(pos.y - bounds.y - 20) <= 1);
@@ -2794,7 +2918,7 @@ try {
     });
     const startTime = Date.now();
     await p.locator('.pick input').setInputFiles(file);
-    await p.getByLabel('Delete uploaded file').waitFor({ timeout: 180000 });
+    await p.getByRole('button', { name: 'Delete file', exact: true }).waitFor({ timeout: 180000 });
     assert(!put.includes(0), 'resent verified chunk');
     assert.equal(put.length, Math.ceil(length / 2), 'one retransmission expected');
     const path = join(storage, 'Inbox', 'test.bin');
@@ -2810,7 +2934,7 @@ try {
     );
     await p.locator('.confirmation .danger').click();
     assert.equal((await cancelled).status(), 409);
-    await p.getByLabel('Delete uploaded file').waitFor();
+    await p.getByRole('button', { name: 'Delete file', exact: true }).waitFor();
     assert.equal(await hash(path), original);
     assert(Math.abs((await stat(file)).mtimeMs - (await stat(path)).mtimeMs) < 2);
     console.log(
@@ -2842,13 +2966,13 @@ try {
     await p.getByText('Add user').waitFor();
     await p.goForward();
     await p.getByText('Add group').waitFor();
-    await link('Settings').click();
+    await link('Appearance').click();
     await p.getByLabel('Heading font', { exact: true }).waitFor();
     await screenshot(p, 'admin-rail');
     await p.locator('aside').getByRole('link', { name: 'Back to files' }).click();
     await p.waitForURL(/\/(drive|item)\/[^/]+$/);
     await p.goBack();
-    await p.waitForURL(url + '/admin/settings');
+    await p.waitForURL(url + '/admin/appearance');
     await p.reload();
     await p.getByLabel('Expand sidebar').click();
     await p.getByLabel('Heading font', { exact: true }).waitFor();
@@ -2879,7 +3003,7 @@ try {
         ),
     );
     await screenshot(p, 'heading-font');
-    await p.getByRole('button', { name: 'Server', exact: true }).click();
+    await link('Server').click();
     await checkCheckboxLabels(p);
     await p.getByLabel('Default storage limit').selectOption('custom');
     await p.getByLabel('Storage amount').fill('15');
@@ -2935,8 +3059,7 @@ try {
     await p.getByLabel('Storage limit').selectOption('inherit');
     await saveEntity();
     await p.locator('.admin-list').getByText(/10 GB/).waitFor();
-    await link('Settings').click();
-    await p.getByRole('button', { name: 'Server', exact: true }).click();
+    await link('Server').click();
     await checkBranding(p);
     await link('Back to files').click();
     await p.waitForURL(/\/(drive|item)\/[^/]+$/);
@@ -2951,8 +3074,15 @@ try {
     await checkListHeight(p);
     assert(await transferLink(p).isVisible());
     assert(await transferLink(p).locator('span').isHidden());
+    const phoneSearch = await p.locator('header .finder').boundingBox();
+    const phoneTitle = await p.locator('.body .heading h1').boundingBox();
     await openTransfers(p);
-    assert(await p.locator('header').getByRole('link', { name: 'Back to files' }).isVisible());
+    assert.deepEqual(await p.locator('header .finder').boundingBox(), phoneSearch);
+    const phoneBack = await p.locator('.transfer-heading .back-link').boundingBox();
+    const phoneTransfers = await p.locator('.transfer-heading h1').boundingBox();
+    assert(phoneBack.width >= 44 && phoneBack.height >= 44);
+    assert(phoneBack.x + phoneBack.width <= phoneTransfers.x);
+    assert(Math.abs(phoneTitle.y - phoneTransfers.y) < 1);
     assert(await p.locator('header').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await backToFiles(p);
     assert((await p.getByLabel('Upload', { exact: true }).boundingBox()).height >= 36);
@@ -2960,8 +3090,8 @@ try {
     await p.getByLabel('Select Music', { exact: true }).check();
     await checkDropdown(p, 'More actions', true);
     await p.getByLabel('Clear selection').click();
-    for (const name of ['Sort', 'New', 'Upload'])
-        await checkDropdown(p, name, p.viewportSize().width <= 800 && name !== 'Sort');
+    for (const name of ['View and sort', 'New', 'Upload'])
+        await checkDropdown(p, name, p.viewportSize().width <= 800 && name !== 'View and sort');
     await p.getByLabel('Grid view').click();
     await screenshot(p, 'phone-grid');
     const tile = p.locator('.grid-view .entry').first();
@@ -3055,11 +3185,16 @@ try {
     await screenshot(p, 'drawer');
     await p.locator('.person').click();
     await checkSessionDialogs(p);
-    await link('Back to files').click();
+    const backFromDrawer = async () => {
+        await p.locator('header .back-link').waitFor();
+        await p.getByLabel('Toggle sidebar').click();
+        await p.locator('aside').getByRole('link', { name: 'Back to files' }).click();
+    };
+    await p.locator('header').getByRole('link', { name: 'Back to files' }).click();
     await p.locator('.filename', { hasText: 'test.bin' }).waitFor();
     await p.getByLabel('Toggle sidebar').click();
     await openAdministration(p);
-    await link('Back to files').click();
+    await backFromDrawer();
     await p.locator('.filename', { hasText: 'test.bin' }).waitFor();
     await p.getByLabel('Toggle sidebar').click();
     await openAdministration(p);
@@ -3067,13 +3202,13 @@ try {
     await p.locator('.admin-list strong', { hasText: 'Shared storage' }).click();
     await p.getByRole('button', { name: 'Access', exact: true }).click();
     await p.getByText('Volume permissions').waitFor();
-    await link('Settings').click();
+    await link('Appearance').click();
     await p.getByLabel('Heading font', { exact: true }).waitFor();
     assert.equal(await headingFont.inputValue(), 'Fraunces');
     await checkPreviewSpacing();
     await screenshot(p, 'settings-mobile');
-    await checkMobileTabs(p.locator('.admin-tabs a'));
-    await checkMobileTabs(p.locator('.settings-nav button'));
+    await checkMobileTabs(p.locator('.admin-tabs a'), 9);
+    assert.equal(await p.locator('.settings-nav').count(), 0);
     const opacity = p.getByRole('slider', { name: 'Workspace opacity', exact: true });
     const before = Number(await opacity.inputValue());
     await opacity.press('ArrowLeft');
@@ -3131,7 +3266,7 @@ try {
     await p.locator('dialog .danger').click();
     await p.getByText('Choose image', { exact: true }).waitFor();
     assert.equal((await p.request.get(url + '/api/v1/wallpaper')).status(), 404);
-    await p.getByRole('button', { name: 'Sign-in', exact: true }).click();
+    await link('Sign-in').click();
     await p.getByText('Enable OpenID Connect').click();
     await p.getByLabel('Issuer URL').waitFor();
     await p.getByLabel('Provider name').fill('Pocket ID');
@@ -3139,6 +3274,8 @@ try {
     await screenshot(p, 'provider');
     await p.reload();
     await p.waitForFunction(() => document.documentElement.style.getPropertyValue('--wall') === '#334455');
+    await p.getByRole('heading', { name: 'Sign-in', exact: true }).waitFor();
+    await link('Appearance').click();
     assert.equal(await headingFont.inputValue(), 'Fraunces');
     assert.match(await fontOf(p, '.admin-heading h1'), /Fraunces Variable/);
     assert(!setupToken);
@@ -3148,7 +3285,11 @@ try {
     await p.getByLabel('Heading font', { exact: true }).waitFor();
     await link('Volumes').click();
     await p.locator('.admin-list strong', { hasText: 'Shared storage' }).click();
+    const rules = p.getByText('Drive rules', { exact: true });
+    await rules.click();
+    await p.getByLabel('Share custom tags', { exact: true }).waitFor();
     await checkCheckboxLabels(p);
+    await rules.click();
     await p.getByLabel('Directory path').fill(other);
     const replace = p.getByRole('button', { name: 'Replace volume' });
     assert(await replace.isDisabled());

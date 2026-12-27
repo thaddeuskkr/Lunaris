@@ -18,10 +18,11 @@ func TestBranding(t *testing.T) {
 	c.Appearance.Icon = ""
 	c.Appearance.AppName = strings.Repeat("x", 49)
 	f.call("PUT", "admin/settings", c, 400)
-	if !c.Appearance.ShowUploadProgress {
-		t.Fatal("expected upload progress by default")
+	if !c.Appearance.ShowUploadProgress || !c.Appearance.ShowNowPlaying {
+		t.Fatal("expected upload and playback titles by default")
 	}
 	c.Appearance.ShowUploadProgress = false
+	c.Appearance.ShowNowPlaying = false
 	c.Appearance.AppName = " Northstar "
 	c.Appearance.LoginTitle = "Our files"
 	c.Appearance.LoginSubtitle = "Sign in here"
@@ -40,8 +41,8 @@ func TestBranding(t *testing.T) {
 	f.call("PUT", "admin/favicon?revision=4", b.Bytes(), 200)
 	f.restart()
 	a := f.s.settings.Load().Appearance
-	if a.ShowUploadProgress {
-		t.Fatal("tab progress preference was lost")
+	if a.ShowUploadProgress || a.ShowNowPlaying {
+		t.Fatal("tab title preferences were lost")
 	}
 	if a.AppName != "Northstar" || a.LoginTitle != "Our files" || a.LoginSubtitle != "Sign in here" || a.TabTitle != "Northstar & Co" || a.Icon != "/api/v1/icon?v=4" || a.Favicon != "/api/v1/favicon?v=5" {
 		t.Fatal(a)
@@ -73,7 +74,7 @@ func TestBranding(t *testing.T) {
 func TestEscapedMetadata(t *testing.T) {
 	ui := fstest.MapFS{"index.html": {Data: []byte(`<title>Lunaris</title><meta name="application-name" content="Lunaris"><link rel="icon" href="/moon.svg">`)}}
 	w := httptest.NewRecorder()
-	serveApp(w, ui, Appearance{AppName: `"><script>`, TabTitle: "</title><script>", Icon: "/api/v1/icon?v=4"})
+	serveApp(w, ui, Appearance{AppName: `"><script>`, TabTitle: "</title><script>", Icon: "/api/v1/icon?v=4"}, "system")
 	page := w.Body.String()
 	if strings.Contains(page, "<script>") || !strings.Contains(page, "&lt;/title&gt;") || !strings.Contains(page, `href="/api/v1/icon?v=4"`) {
 		t.Fatal(page)

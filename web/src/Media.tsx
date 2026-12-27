@@ -1,0 +1,249 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ListMusic, Music, Play } from 'lucide-react';
+import { api, base, join, kind, message, type Item } from './api';
+import { Button } from './controls';
+import { engine } from './engine';
+import './media.css';
+
+type Metadata = {
+    title?: string;
+    album?: string;
+    artist?: string;
+    codec?: string;
+    duration?: number;
+    width?: number;
+    height?: number;
+    camera?: string;
+    captured?: string;
+    lens?: string;
+    focalLength?: string;
+    iso?: number;
+    shutter?: string;
+    aperture?: string;
+    waveform?: boolean;
+    transcode?: boolean;
+};
+
+export type Play = (tracks: Item[], index?: number, converted?: boolean) => void;
+export type Queue = {
+    // A restored queue resolves each ID against current access as it reaches that track.
+    tracks: (Item | string)[];
+    volume: string;
+    index: number;
+    converted: boolean;
+    request: number;
+    resumeAt?: number;
+};
+
+export function clock(seconds: number) {
+    const n = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+    return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
+        .slice(n >= 3600 ? 0 : 1)
+        .map((v, i) => String(v).padStart(i ? 2 : 1, '0'))
+        .join(':');
+}
+
+export function mediaPath(file: Item) {
+    return '/files/' + file.ID;
+}
+
+export function useMedia<T>(url: string): { data?: T; error?: string } {
+    const [state, set] = useState<{ url: string; data?: T; error?: string }>();
+    useEffect(() => {
+        if (!url) return;
+        const controller = new AbortController();
+        api<T>(url, undefined, 'GET', controller.signal).then(
+            (data) => {
+                if (!controller.signal.aborted) set({ url, data });
+            },
+            (error) => {
+                if (!controller.signal.aborted) set({ url, error: message(error) });
+            },
+        );
+        return () => controller.abort();
+    }, [url]);
+    return state?.url === url ? state : {};
+}
+
+export function useMetadata(file: Item) {
+    return useMedia<Metadata>(mediaPath(file) + '/metadata?v=' + file.Modified);
+}
+
+export function createPlaylist(name: string, tracks: Item[], path: string, volume: string) {
+    if (!/\.m3u8$/i.test(name)) name += '.m3u8';
+    if (new TextEncoder().encode(name).length > 255) throw Error('Use a shorter playlist name.');
+    const prefix = path ? path + '/' : '';
+    if (!tracks.length || tracks.length > 5000 || tracks.some((track) => !track.Path.startsWith(prefix))) {
+        throw Error('Choose up to 5,000 tracks in this folder or its subfolders.');
+    }
+    // Explicit relative paths keep leading spaces and names beginning with #.
+    const body =
+        '#EXTM3U\n' + tracks.map((track) => './' + track.Path.slice(prefix.length)).join('\n') + '\n';
+    const file = new File([body], name, { type: 'application/vnd.apple.mpegurl' });
+    if (file.size > 2 << 20) throw Error('The playlist exceeds 2 MB. Select fewer tracks.');
+    engine.add(volume, [{ file, path: join(path, name), policy: 'fail', ttl: 0 }]);
+}
+
+export function MediaDetails({ file }: { file: Item }) {
+    const { data: m, error } = useMetadata(file);
+    if (error) return <p className="muted mt-3">Media details unavailable.</p>;
+    if (!m) return null;
+    const rows: [string, ReactNode][] = [
+        ['Title', m.title],
+        ['Artist', m.artist],
+        ['Album', m.album],
+        ['Duration', m.duration ? clock(m.duration) : null],
+        ['Dimensions', m.width && m.height ? m.width + ' × ' + m.height : null],
+        ['Codec', m.codec?.toUpperCase()],
+        ['Captured', m.captured ? new Date(m.captured).toLocaleString() : null],
+        ['Camera', m.camera],
+        ['Lens', m.lens],
+        ['Focal length', m.focalLength],
+        ['Aperture', m.aperture],
+        ['Shutter', m.shutter],
+        ['ISO', m.iso],
+    ];
+    const values = rows.filter(([, v]) => !!v);
+    if (!values.length) return null;
+    return (
+        <dl className="media-details">
+            {values.map(([label, value]) => (
+                <div key={label}>
+                    <dt>{label}</dt>
+                    <dd>{value}</dd>
+                </div>
+            ))}
+        </dl>
+    );
+}
+
+export function AudioPreview({ file, play }: { file: Item; play: Play }) {
+    const { data: meta } = useMetadata(file);
+    const native = kind(file.Name) === 'audio';
+    return (
+        <div className="media-info">
+            <Music aria-hidden className="audio-symbol" />
+            <h2>{meta?.title || file.Name}</h2>
+            {(meta?.artist || meta?.album) && (
+                <p className="muted">{[meta.artist, meta.album].filter(Boolean).join(' · ')}</p>
+            )}
+            {meta?.duration && <p className="muted">{clock(meta.duration)}</p>}
+            <div className="playback-options">
+                {native && (
+                    <Button onClick={() => play([file])}>
+                        <Play />
+                        Play
+                    </Button>
+                )}
+                {meta?.transcode && (
+                    <Button tone={native ? 'secondary' : 'primary'} onClick={() => play([file], 0, true)}>
+                        Play as MP3
+                    </Button>
+                )}
+                {!native && meta && !meta.transcode && (
+                    <p>Playback requires media conversion on the server.</p>
+                )}
+            </div>
+        </div>
+    );
+}
+
+export function VideoPreview({ file, play }: { file: Item; play: Play }) {
+    const { data: meta, error } = useMetadata(file);
+    const native = kind(file.Name) === 'video';
+    const [converted, convert] = useState(false);
+    const [failed, fail] = useState(false);
+    const video = useRef<HTMLVideoElement>(null);
+    return (
+        <div className="video-preview">
+            {failed || (!native && !converted) ? (
+                <div className="media-info">
+                    <p role={failed ? 'alert' : 'status'}>
+                        {failed
+                            ? 'This video could not play.'
+                            : meta || error
+                              ? 'This file needs conversion for playback.'
+                              : 'Checking playback…'}
+                    </p>
+                    {meta && !meta.transcode && (
+                        <p className="muted">Media conversion is disabled on this server.</p>
+                    )}
+                </div>
+            ) : (
+                <video
+                    controls
+                    ref={video}
+                    preload="metadata"
+                    autoPlay={converted}
+                    src={base + mediaPath(file) + (converted ? '/stream' : '?preview')}
+                    onError={() => fail(true)}
+                />
+            )}
+            {meta?.transcode && (
+                <div className="playback-options">
+                    {(!converted || native) && (
+                        <Button
+                            compact
+                            tone="secondary"
+                            onClick={() => {
+                                fail(false);
+                                convert((v) => !v);
+                            }}
+                        >
+                            {converted ? 'Play original' : 'Convert and play'}
+                        </Button>
+                    )}
+                    <Button
+                        compact
+                        tone="quiet"
+                        onClick={() => {
+                            video.current?.pause();
+                            play([file], 0, true);
+                        }}
+                    >
+                        <Music />
+                        Audio only
+                    </Button>
+                </div>
+            )}
+        </div>
+    );
+}
+
+export function PlaylistPreview({ file, play }: { file: Item; play: Play }) {
+    const { data, error } = useMedia<{ tracks: Item[]; skipped: number }>(
+        mediaPath(file) + '/playlist?v=' + file.Modified,
+    );
+    if (error) return <p role="alert">{error}</p>;
+    if (!data) return <p role="status">Opening playlist…</p>;
+    const { tracks, skipped } = data;
+    return (
+        <section className="playlist-preview" aria-label="Playlist">
+            <div className="between">
+                <h2>
+                    <ListMusic />
+                    {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
+                </h2>
+                {!!tracks.length && (
+                    <Button onClick={() => play(tracks)}>
+                        <Play />
+                        Play all
+                    </Button>
+                )}
+            </div>
+            {skipped > 0 && (
+                <p className="muted">
+                    Skipped {skipped} unavailable or unsupported {skipped === 1 ? 'entry' : 'entries'}.
+                </p>
+            )}
+            {!tracks.length && <p>This playlist has no available local audio files.</p>}
+            {tracks.map((track, i) => (
+                <Button tone="quiet" key={i} onClick={() => play(tracks, i)} title={track.Path}>
+                    <span>{i + 1}</span>
+                    <bdi className="truncate">{track.Name}</bdi>
+                    <Play />
+                </Button>
+            ))}
+        </section>
+    );
+}
