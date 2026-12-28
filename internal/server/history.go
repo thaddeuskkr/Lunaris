@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -41,9 +40,14 @@ func (s *Server) planHistory(v volume, p, actor, kind, state, job string, st fs.
 
 func (s *Server) finishDelete(v volume, p, id string) {
 	s.invalidateUsage(v.ID)
+	var snapshot string
+	if id != "" {
+		snapshot = s.installTrashSnapshots(v, id)
+	}
 	s.tx(func(t *sql.Tx) {
 		if id != "" {
-			run(t, "UPDATE retained SET state='stored' WHERE id=?", id)
+			run(t, "UPDATE retained SET state='stored',stamp=coalesce(nullif(?,''),stamp) WHERE id=?", snapshot, id)
+			run(t, "DELETE FROM trash_snapshots WHERE id=?", id)
 		}
 		run(t, "DELETE FROM files WHERE vid=? AND (path=? OR instr(path,?||'/')=1)", v.ID, p, p)
 		run(t, "UPDATE uploads SET state='removed' WHERE vid=? AND state='done' AND (target=? OR instr(target,?||'/')=1)", v.ID, p, p)
@@ -75,7 +79,7 @@ func (s *Server) deleteItem(ctx context.Context, v volume, p, actor string, st f
 	}
 	size := st.Size()
 	if st.IsDir() {
-		size = v.unrestricted().size(ctx, p)
+		size = 0
 	}
 	require(os.SameFile(st, v.inspect(p, false)), 409, "Item changed")
 	id := s.planHistory(v, p, actor, "trash", "deleting", "", st, size)
@@ -95,7 +99,15 @@ func (s *Server) deleteItem(ctx context.Context, v volume, p, actor string, st f
 		removeEmpty(v, p)
 		removed = true
 	} else {
+		moved := false
+		defer func() {
+			if !moved {
+				s.abortTrash(v, id)
+			}
+		}()
+		s.stageTrash(ctx, v, id, p, st)
 		renameNew(v, p, dst)
+		moved = true
 	}
 	s.finishDelete(v, p, id)
 	s.emitEvent(v, actor, "delete", p, "")
@@ -113,12 +125,6 @@ func (s *Server) abortVersion(v volume, job string) {
 func (s *Server) retainVersion(ctx context.Context, v volume, p string, st fs.FileInfo, actor, job string) {
 	s.abortVersion(v, job)
 	require(st.Mode().IsRegular(), 409, "Cannot replace a folder")
-	src, e := v.Root.Open(p)
-	check(e)
-	defer src.Close()
-	opened, e := src.Stat()
-	check(e)
-	require(linkIdentity(opened) == linkIdentity(st), 409, "File changed")
 	id := s.planHistory(v, p, actor, "version", "copying", job, st, st.Size())
 	dst := vault(id)
 	ready := false
@@ -127,24 +133,8 @@ func (s *Server) retainVersion(ctx context.Context, v volume, p string, st fs.Fi
 			s.purgeHistory(v, id)
 		}
 	}()
-	if !clonePart(v, src, dst) {
-		f, e := v.Root.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		check(e)
-		defer f.Close()
-		for left := st.Size(); left > 0; {
-			check(ctx.Err())
-			n, e := io.CopyN(f, src, min(left, 4<<20))
-			check(e)
-			left -= n
-		}
-		check(f.Sync())
-		check(f.Close())
-	}
-	check(v.Root.Chtimes(dst, st.ModTime(), st.ModTime()))
-	snapshot, e := v.Root.Lstat(dst)
-	check(e)
-	require(snapshot.Size() == st.Size() && linkIdentity(st) == linkIdentity(v.inspect(p, false)), 409, "File changed during replacement")
-	run(s.db, "UPDATE retained SET stamp=? WHERE id=?", linkIdentity(snapshot), id)
+	snapshot := snapshotFile(ctx, v, p, dst, st)
+	run(s.db, "UPDATE retained SET stamp=? WHERE id=?", snapshot, id)
 	ready = true
 }
 
@@ -226,7 +216,7 @@ func (s *Server) sweepHistory() {
 			case "deleting", "emptying":
 				st, e := v.Root.Lstat(vault(id))
 				if errors.Is(e, fs.ErrNotExist) {
-					run(s.db, "DELETE FROM retained WHERE id=?", id)
+					s.abortTrash(v, id)
 					return
 				}
 				check(e)
@@ -234,7 +224,7 @@ func (s *Server) sweepHistory() {
 					s.purgeHistory(v, id)
 					return
 				}
-				require(linkIdentity(st) == identity, 409, "History identity changed")
+				require(linkIdentity(st) == identity || s.exists("SELECT 1 FROM trash_snapshots WHERE id=? AND suffix=''", id), 409, "History identity changed")
 				s.finishDelete(v, p, id)
 				s.refreshIndex(v.ID)
 			case "restoring":

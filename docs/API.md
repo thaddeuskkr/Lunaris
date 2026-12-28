@@ -53,7 +53,7 @@ For OIDC accounts, `user.Name` is the display name. The fallback order is `prefe
 
 Use a signed-in browser session to manage your own credentials. `GET /devices` returns id, label, created, expires, lastused (Unix seconds), volume and readonly. `POST /devices` accepts `{label,volume,readonly,ttl}`. The label is 1–80 characters. Use a drive ID or an empty string for all drives. TTL is 0 for no expiry or up to 31,536,000 seconds. Save the password from `{id,password,expires}` immediately. It is shown once. `DELETE /devices/{id}` revokes it.
 
-Send `Authorization: Bearer <app password>` over HTTPS with the usual mutation header. Credentials grant at most the account's current file rights without Share. Read-only credentials are restricted to List and Read. The server checks app passwords against an explicit list of method and route pairs. It includes GET /me, /index, /size, /usage, file listing and mutations, read-only file details and previews, upload operations, archives and conditional pruning. HEAD uses the corresponding GET permission. Administrative, account, sharing and credential operations require an interactive session. See [WebDAV and SFTP](PROTOCOLS.md) for mount authentication and [RSS](EXPORT.md) for feed credentials.
+Send `Authorization: Bearer <app password>` over HTTPS with the usual mutation header. Credentials grant at most the account's current file rights without Share. Read-only credentials are restricted to List and Read. The server checks app passwords against an explicit list of method and route pairs. It includes GET /me, /index, /size, /usage, file listing and mutations, read-only file details and previews, upload operations, archives and conditional pruning. HEAD uses the corresponding GET permission. Administrative, account, sharing and credential operations require an interactive session. See [WebDAV and SFTP](PROTOCOLS.md) for mount authentication.
 
 ### Test a draft OIDC configuration
 
@@ -79,7 +79,7 @@ Signed-in GET /me responses include `preferences` with `theme` and `transfers`. 
 
 The former PUT /preferences/appearance endpoint returns 404 for signed-in clients. Startup removes saved personal styles. Use the server wallpaper when set and WallpaperHidden is false. Otherwise use Background or the bundled illustration. Transfer clients include policy and ttl in new upload requests. Resolve the interactive preference `ask` into a concrete policy before starting the upload. Existing permissions still apply.
 
-Bandwidth settings are integer KiB/s from 32 to 1,048,576 per direction. Zero or omitted means unlimited. Saving changes affects running HTTP file, archive, partial download and upload chunk streams across the account. This personal budget excludes public guests, previews, media streams and mounted protocols. Separate administrator caps also cover those transfers. `GET /me` reports these caps as `bandwidth: {upload,download}` in KiB/s. The lower nonzero limit applies to personal transfers.
+Bandwidth settings are integer KiB/s from 32 to 1,048,576 per direction. Zero or omitted means unlimited. Saving changes affects running HTTP file, archive and upload chunk streams across the account. This personal budget excludes public guests, previews, media streams and mounted protocols. Separate administrator caps also cover those transfers. `GET /me` reports these caps as `bandwidth: {upload,download}` in KiB/s. The lower nonzero limit applies to personal transfers.
 
 `GET /transfers/stats` returns account totals for today and the preceding 29 UTC dates. Fields are `sent` (upload request bytes consumed, including retries), `received` (download response bytes written), `verified` (logical bytes published after verification), `reused` (published bytes minus accepted chunk bytes per job, floored at zero), `sendMS` and `receiveMS` (summed request durations). Concurrent streams contribute separately. Request totals update at request completion. An identical file skipped before creation does not count as a verified upload.
 
@@ -113,7 +113,7 @@ Each listed item has ID, Name, Path, Dir, Size (bytes), Modified (Unix milliseco
 
 Use `mkdir` or `create` with the new paths (Write). Use `rename` with one path and a basename in `name`, or `move` with a destination directory in `to` (Write and Move). Use `copy` with `to` (Read and Write). Use `delete` to remove files or entire directories (Delete). Destination collisions fail without explicit conflict decisions. Operations accept 1–5000 paths. When processing a multi-path operation stops on an item, the error response includes `X-Lunaris-Failed-Index`, the zero-based index in `paths`. Earlier items completed and later items were skipped. The failing item may have changed partially. Re-list before retrying. A missing header gives no per-item status.
 
-For cross-drive copy and move add `toVolume`. See [cross-drive permissions and preview/apply batch rename](ORGANIZING.md), [version-checked DELETE via POST /prune](CLI.md), [media and playlists](MEDIA.md), [text reads, editing and folder descriptions](TEXT.md) and [archives and GET /feed](EXPORT.md).
+For cross-drive copy and move add `toVolume`. See [cross-drive permissions and preview/apply batch rename](ORGANIZING.md), [version-checked DELETE via POST /prune](CLI.md), [media and playlists](MEDIA.md), [text reads, editing and folder descriptions](TEXT.md) and [archive downloads](EXPORT.md).
 
 Folder covers have been removed. The former `PUT /files/{id}/cover` endpoint is unavailable. Folder thumbnail requests with `optional=1` return 204. File thumbnails are unchanged.
 
@@ -220,6 +220,7 @@ Metadata and fingerprint filters require List and Read. For `match`, use the bro
 ### Drive rules and recovery
 
 - `GET /rules?volume=…` and `PUT /rules?volume=…` are for the administrator of shared storage or the owner of a private drive. PUT the complete current object with `Revision`. The returned object has the new revision. HTTP 409 indicates a stale draft. The fields are `Retention` (0–3650 days), `HideHidden`, `Live`, `SharePhotoFlags`, `SharePhotoTags`, `Organize` (empty, `month` or `day`), `MinSize`, `MaxSize`, `Free`, `MaxFiles`, `HourFiles`, `HourBytes` and `Folders` (up to 128 objects with `Principal`, `Path` and `Rights`). Sizes are bytes. Zero disables a limit. Private drives disallow Live, HideHidden, both marking visibility switches and folder restrictions. The two switches default to false and independently select shared photo flags and file colours or shared custom tags. Changing a switch never copies personal data into the shared set.
+- `Deduplication` controls disk reuse for duplicate uploads on both shared and private drives. `automatic` tries a filesystem clone, then a full copy. `hardlink` tries a clone, then a hard link if eligible, then a full copy. `disabled` always copies locally when reusing an upload. Omitted or empty values select `automatic`, including on upgrades. Other values return 400. The response always uses an explicit mode. See [eligibility and external writes](DRIVES.md#upload-deduplication).
 - The `Browsing` field in drive rules holds an optional [browsing override](#browsing-defaults). Both shared and private drives support it.
 - `GET /me` volumes include Retention, HasHistory, RulesRevision, HiddenLocked, Live and the optional Browsing override. For non-admins every matching user or group folder mask intersects the union of grants, including on descendants. See [drive rules](DRIVES.md).
 - `POST /rules/preview` lets administrators preview a hypothetical combined drive grant and applicable rules without saving or accessing storage. Send `{rights,hideHidden,folders}` with up to 128 folder rules for one user or group. Each distinct path returns `{path,rights,sources}` in an array, with the intersected mask and zero-based indices of contributing rules. Move and Share still require their prerequisites. This calculation does not authorize access.
@@ -354,11 +355,10 @@ Policies are `skip` (skip verified identical files, otherwise keep both), `renam
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | GET /uploads                | Own active and recent uploads on writable volumes. Includes id, vid, path, target, destination, size, chunk, mtime, state, created, finished, ttl and received. Use the saved chunk size in bytes when rehashing a reselected source. Created and finished use seconds. |
 | GET /uploads/{id}           | Same status shape as start and finish, with id, missing, state and target.                                                                                                    |
-| GET /uploads/{id}/content   | Owner with Read and Write can range-read the acknowledged contiguous prefix while active. A missing first chunk or a staging file shorter than the prefix yields 409.             |
 | DELETE /uploads/{id}?cancel | Discard an active job. Reject already published jobs.                                                                                                                         |
 | DELETE /uploads/{id}        | Cancel an active upload or undo a recent unchanged publication with Delete permission.                                                                                        |
 
-The server verifies each chunk while writing to a private reserved name, syncs bytes before recording the index and scans the full manifest at completion. It resets bad indices. The publication intent includes the target and file stamp. On restart the service reconciles a completed filesystem operation or returns the job to active. The data path streams fixed-size buffers. Metadata is bounded by the manifest limits. Reuse checks the owner’s uploads and accessible indexed files without another owner in this volume. The server verifies the source before cloning, copying or linking when allowed. A content hash alone never authorizes a read.
+The server verifies each chunk while writing to a private reserved name, syncs bytes before recording the index and scans the full manifest at completion. It resets bad indices. The publication intent includes the target and file stamp. On restart the service reconciles a completed filesystem operation or returns the job to active. The data path streams fixed-size buffers. Metadata is bounded by the manifest limits. Reuse checks the owner’s uploads and accessible indexed files without another owner in this volume. The server verifies the source before applying the drive’s deduplication rule. All modes can acknowledge reused chunks without network transfer. Hard links require a matching owner, access rules and modification time. The server rechecks eligibility at publication and never writes through a linked part. A content hash alone never authorizes a read.
 
 ### Incoming transfers and activity
 
@@ -418,6 +418,8 @@ Replacing or detaching a shared volume clears old file IDs, grants and history. 
 
 GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the default parent directory of `.lunaris-homes`) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.DarkIcon, Appearance.ProviderIcon, Appearance.DarkProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
 
+After an upgrade, fetch a fresh settings snapshot before saving. PUT rejects unknown fields with 400, including settings removed since the previous version.
+
 ```json
 {
   "Revision": 1,
@@ -429,7 +431,6 @@ GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase
     "TimeoutSeconds": 30,
     "Concurrency": 1
   },
-  "Deduplicate": false,
   "Browsing": {
     "Sort": "name",
     "Desc": false,

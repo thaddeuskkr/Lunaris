@@ -119,7 +119,6 @@ func (s *Server) transferRoutes() {
 	})
 	s.storageRoute("PUT /api/v1/uploads/{id}/{index}", s.put)
 	s.storageRoute("POST /api/v1/uploads/{id}/finish", s.finish)
-	s.storageRoute("GET /api/v1/uploads/{id}/content", s.partial)
 	s.storageRoute("DELETE /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		lock := s.lockFor(r.PathValue("id"))
 		lock.Lock()
@@ -152,14 +151,13 @@ func removePart(v volume, j job) {
 	}
 }
 
-// The (id,n) primary key lets us walk gaps in order. A partial download
-// needs only the first gap, even when the manifest has 262144 chunks.
-func (s *Server) missingChunks(j job, limit int) []int {
+// The (id,n) primary key lets us walk gaps in order.
+func (s *Server) missingChunks(j job) []int {
 	missing := []int{}
-	if limit == 0 {
+	count := j.count()
+	if count == 0 {
 		return missing
 	}
-	count := j.count()
 	rows, err := s.db.Query("SELECT n FROM parts WHERE id=? ORDER BY n", j.ID)
 	check(err)
 	defer rows.Close()
@@ -169,25 +167,21 @@ func (s *Server) missingChunks(j job, limit int) []int {
 		require(n >= next && n < count, 409, "Invalid upload progress")
 		for ; next < n; next++ {
 			missing = append(missing, next)
-			if len(missing) == limit {
-				return missing
-			}
 		}
 		next = n + 1
 	}
 	check(rows.Err())
 	// Usually all remaining chunks are missing on a fresh upload.
-	tail := min(count-next, limit-len(missing))
-	missing = slices.Grow(missing, tail)
-	for i := range tail {
-		missing = append(missing, next+i)
+	missing = slices.Grow(missing, count-next)
+	for ; next < count; next++ {
+		missing = append(missing, next)
 	}
 	return missing
 }
 func (s *Server) status(j job) object {
 	missing := []int{}
 	if j.State == "active" {
-		missing = s.missingChunks(j, j.count())
+		missing = s.missingChunks(j)
 	}
 	return object{"id": j.ID, "missing": missing, "state": j.State, "target": j.Target}
 }
@@ -277,7 +271,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 }
 func (s *Server) ensurePart(v volume, j job) {
 	st, e := v.Root.Lstat(j.part())
-	if e == nil && st.Sys().(*syscall.Stat_t).Nlink > 1 {
+	if e == nil && linkCount(st) > 1 {
 		var n int
 		check(s.db.QueryRow("SELECT count(*) FROM parts WHERE id=?", j.ID).Scan(&n))
 		if n != j.count() {
@@ -298,7 +292,6 @@ func (s *Server) ensurePart(v volume, j job) {
 
 // Reuse this principal's own uploads and unowned, indexed regular files in
 // the same readable volume. Never reuse an upload attributed to another user.
-// A linked part is never opened for writing. Replacement always swaps in a new inode.
 func (s *Server) reuse(ctx context.Context, v volume, j job, key, hashes string) {
 	var src, want string
 	err := s.db.QueryRow("SELECT target,stamp FROM uploads WHERE uid=? AND vid=? AND key=? AND state='done' ORDER BY finished DESC LIMIT 1", j.UID, j.Volume, key).Scan(&src, &want)
@@ -321,20 +314,13 @@ func (s *Server) reuse(ctx context.Context, v volume, j job, key, hashes string)
 	f, e := v.Root.Open(src)
 	check(e)
 	defer f.Close()
-	if len(j.verify(ctx, f, hashes)) != 0 {
+	opened, e := f.Stat()
+	check(e)
+	if !os.SameFile(st, opened) || stamp(opened) != want || len(j.verify(ctx, f, hashes)) != 0 {
 		return
 	}
-	linked := s.settings.Load().Deduplicate && st.ModTime().Equal(time.UnixMilli(j.Mtime)) && v.Root.Link(src, j.part()) == nil
-	if !linked && !clonePart(v, f, j.part()) {
-		out, e := v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		check(e)
-		defer out.Close()
-		n, e := io.Copy(out, io.NewSectionReader(f, 0, j.Size))
-		check(e)
-		if n != j.Size {
-			return // The source shrank. No chunks can be acknowledged.
-		}
-		check(out.Sync())
+	if !s.reusePart(ctx, v, j, src, f, opened) {
+		return // The source shrank. No chunks can be acknowledged.
 	}
 	s.tx(func(t *sql.Tx) {
 		for n := range j.count() {
@@ -376,7 +362,7 @@ func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j 
 	}
 	st, e := v.Root.Lstat(j.part())
 	check(e)
-	require(st.Mode().IsRegular() && st.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
+	require(st.Mode().IsRegular() && linkCount(st) == 1, 409, "Staging file changed")
 	f, e := v.Root.OpenFile(j.part(), os.O_WRONLY, 0)
 	check(e)
 	defer f.Close()
@@ -446,11 +432,15 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 		respond(w, st)
 		return
 	}
+	stageInfo, e := v.Root.Lstat(j.part())
+	check(e)
+	require(stageInfo.Mode().IsRegular(), 409, "Invalid staging file")
 	f, e := v.Root.Open(j.part())
 	check(e)
 	defer f.Close()
 	info, e := f.Stat()
 	check(e)
+	require(os.SameFile(info, stageInfo), 409, "Staging file changed")
 	bad := j.verify(r.Context(), f, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -466,7 +456,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 		respond(w, s.status(j))
 		return
 	}
-	s.publishVerified(r.Context(), current, v, j, f, info)
+	s.publishVerified(r.Context(), current, v, j, f, info, hashes)
 	respond(w, s.status(s.load(j.ID)))
 }
 
@@ -476,7 +466,7 @@ func (s *Server) repairParts(v volume, j job, info fs.FileInfo, bad []int) bool 
 	if len(bad) == 0 && info.Size() == j.Size {
 		return false
 	}
-	if info.Sys().(*syscall.Stat_t).Nlink > 1 || info.Size() > j.Size {
+	if linkCount(info) > 1 || info.Size() > j.Size {
 		removePart(v, j)
 		s.ensurePart(v, j)
 	} else {
@@ -490,15 +480,16 @@ func (s *Server) repairParts(v volume, j job, info fs.FileInfo, bad []int) bool 
 }
 
 // The name being published must still refer to the verified file.
-func (j job) checkStage(v volume, info fs.FileInfo) {
+func (j job) checkStage(v volume, info fs.FileInfo, linked bool) {
 	live, err := v.Root.Lstat(j.part())
 	check(err)
 	require(os.SameFile(info, live) && stamp(info) == stamp(live) && live.Size() == j.Size, 409, "Staging file changed")
+	require(linkCount(live) == linkCount(info) && (linked || linkCount(live) == 1), 409, "Staging links changed")
 }
 
 // Publish only after verifying the staged bytes and rechecking access.
 // Caller holds rootsMu and mu. Keep the journal in sync with publication.
-func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f *os.File, info fs.FileInfo) {
+func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f *os.File, info fs.FileInfo, hashes string) {
 	s.admitUpload(ctx, u, v, j.Size, j.ID)
 	if j.Destination != "" {
 		j.Path = j.Destination
@@ -525,9 +516,18 @@ func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f
 			fail(409, "Destination exists")
 		}
 	}
-	j.checkStage(v, info)
+	linked := linkCount(info) > 1
+	if linked {
+		require(hashes != "" || j.Size == 0, 409, "Unexpected linked staging file")
+		if overwriting || !s.mayLinkUpload(v, j, target, info, linkCount(info)-1) {
+			f, info = s.detachLinkedPart(ctx, v, j, f, info, hashes)
+			defer f.Close()
+			linked = false
+		}
+	}
+	j.checkStage(v, info, linked)
 	check(v.Root.MkdirAll(path.Dir(target), 0750))
-	if info.Sys().(*syscall.Stat_t).Nlink == 1 {
+	if !linked {
 		mt := time.UnixMilli(j.Mtime)
 		check(v.Root.Chtimes(j.part(), mt, mt))
 	}
@@ -624,22 +624,6 @@ func (s *Server) recoverOne(v volume, j job) {
 	}
 	s.ensurePart(v, j)
 	run(s.db, "UPDATE uploads SET state='active' WHERE id=?", j.ID)
-}
-func (s *Server) partial(w http.ResponseWriter, r *http.Request, u user) {
-	j, v := s.owned(u, r.PathValue("id"), Read|Write)
-	require(j.State == "active", 409, "No active upload")
-	end := j.Size
-	if m := s.missingChunks(j, 1); len(m) > 0 {
-		end = int64(m[0]) * j.Chunk
-	}
-	require(end > 0, 409, "No verified prefix yet")
-	f, e := v.Root.Open(j.part())
-	check(e)
-	defer f.Close()
-	st, e := f.Stat()
-	check(e)
-	require(st.Mode().IsRegular() && st.Size() >= end, 409, "Staged file changed. Resume the upload.")
-	serve(w, r, j.Path+".partial", st, io.NewSectionReader(f, 0, end), false)
 }
 func (s *Server) erase(v volume, j job, expired bool) {
 	st := v.inspect(j.Target, true)

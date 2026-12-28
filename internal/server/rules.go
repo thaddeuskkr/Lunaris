@@ -25,6 +25,7 @@ type driveRules struct {
 	SharePhotoFlags, SharePhotoTags                        bool
 	Revision                                               int
 	Retention                                              int
+	Deduplication                                          string
 	HideHidden                                             bool
 	Folders                                                []folderRule
 	MinSize, MaxSize, Free, MaxFiles, HourFiles, HourBytes int64
@@ -223,6 +224,9 @@ func (s *Server) ruleRoutes() {
 			v := s.access(u, r.URL.Query().Get("volume"), All)
 			require(u.Admin || v.Personal, 403, "Drive administrator required")
 			if method == "GET" {
+				if v.rules.Deduplication == "" {
+					v.rules.Deduplication = "automatic"
+				}
 				respond(w, v.rules)
 				return
 			}
@@ -243,6 +247,11 @@ func (s *Server) validateRules(v volume, in driveRules) {
 		in.Browsing.validate()
 	}
 	require(in.Retention >= 0 && in.Retention <= 3650, 400, "Enter a retention period of 0–3650 days")
+	switch in.Deduplication {
+	case "", "automatic", "hardlink", "disabled":
+	default:
+		fail(400, "Choose a deduplication mode")
+	}
 	if v.Personal {
 		require(!in.SharePhotoFlags && !in.SharePhotoTags && !in.Live && !in.HideHidden && len(in.Folders) == 0, 400, "Sharing rules aren't available on personal drives")
 	}
@@ -274,6 +283,9 @@ func (s *Server) validateRules(v volume, in driveRules) {
 }
 
 func storeRules(t *sql.Tx, vid string, in *driveRules) {
+	if in.Deduplication == "" {
+		in.Deduplication = "automatic"
+	}
 	in.Revision++
 	run(t, "INSERT OR REPLACE INTO drive_rules VALUES(?,?)", vid, jsonText(in))
 	if !in.Live {

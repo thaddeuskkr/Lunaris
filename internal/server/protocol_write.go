@@ -247,7 +247,7 @@ func (w *mountWriter) publish() os.FileInfo {
 			run(t, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
 			insertManifest(t, j.ID, j.UID, j.Volume, manifest{Path: j.Path, Size: j.Size, Chunk: j.Chunk, Mtime: j.Mtime, Policy: j.Policy}, hashes.String(), key)
 		})
-		w.s.publishVerified(w.ctx, u, v, j, w.file, info)
+		w.s.publishVerified(w.ctx, u, v, j, w.file, info, "")
 		info, e = w.file.Stat()
 		check(e)
 	})

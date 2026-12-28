@@ -196,7 +196,7 @@ func (s *Server) metered(pattern string, fn endpoint) endpoint {
 					transferUsage(s.db, u.ID, b.bytes, 0, max(1, time.Since(start).Milliseconds()), 0, 0, 0)
 				}
 			}()
-		case "GET /api/v1/jobs/{id}/archive", "GET /api/v1/downloads/{id}", "GET /api/v1/files/{id}", "GET /api/v1/uploads/{id}/content", "GET /api/v1/archives/{id}", "POST /api/v1/archive":
+		case "GET /api/v1/jobs/{id}/archive", "GET /api/v1/downloads/{id}", "GET /api/v1/files/{id}", "GET /api/v1/archives/{id}", "POST /api/v1/archive":
 			if r.Method != "HEAD" {
 				if pattern == "GET /api/v1/files/{id}" && r.URL.Query().Has("preview") {
 					d := s.limits(u.ID).down.admin.download(w, r)

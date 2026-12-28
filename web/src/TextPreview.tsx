@@ -1,15 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import {
-    ArrowDownToLine,
-    Check,
-    ChevronRight,
-    Code,
-    Eye,
-    FileText,
-    Pencil,
-    RefreshCw,
-    WrapText,
-} from 'lucide-react';
+import { Check, ChevronRight, Code, Eye, FileText, Pencil, RefreshCw, WrapText } from 'lucide-react';
 import { api, bytes, message, params, type Item } from './api';
 import { Button, Icon, LoadError } from './controls';
 import { confirmDiscard, useUnsavedChanges } from './navigation';
@@ -41,14 +31,12 @@ export const TextPreview = memo(function TextPreview({
     const [doc, set] = useState<Document>();
     const [error, fail] = useState('');
     const [saved, status] = useState('');
-    const [tail, follow] = useState(false);
     const [full, expand] = useState(false);
     const [version, reload] = useState(0);
     const [busy, saving] = useState(false);
     const [draft, edit] = useState<string>();
-    const [render, show] = useState(markdown(file.Name));
+    const [preview, show] = useState(markdown(file.Name));
     const [wrap, softWrap] = useState(true);
-    const screen = useRef<HTMLDivElement>(null);
     const initial = lines(doc?.text || '');
     const dirty = draft !== undefined && draft !== initial;
     const guard = useUnsavedChanges(dirty);
@@ -58,45 +46,19 @@ export const TextPreview = memo(function TextPreview({
     useEffect(() => {
         const controller = new AbortController();
         const { signal } = controller;
-        let timer: number | undefined;
-        let revision = '';
         set(undefined);
         fail('');
         status('');
-        async function load() {
-            if (signal.aborted) return;
-            try {
-                if (!revision || !document.hidden) {
-                    const next = await api<Document & { unchanged?: boolean }>(
-                        url + (tail ? '?tail=1&after=' + revision : full ? '' : '?preview=1'),
-                        undefined,
-                        'GET',
-                        signal,
-                    );
-                    if (signal.aborted) return;
-                    if (!next.unchanged) {
-                        revision = next.revision;
-                        set(next);
-                    }
-                }
-                if (tail) timer = window.setTimeout(load, 2000);
-            } catch (e) {
-                if (!signal.aborted) {
-                    set(undefined);
-                    fail(message(e));
-                }
-            }
-        }
-        load();
-        return () => {
-            controller.abort();
-            clearTimeout(timer);
-        };
-    }, [url, tail, version, full]);
-    useEffect(() => {
-        const area = screen.current;
-        if (tail && area) area.scrollTop = area.scrollHeight;
-    }, [tail, doc]);
+        api<Document>(full ? url : url + '?preview=1', undefined, 'GET', signal).then(
+            (next) => {
+                if (!signal.aborted) set(next);
+            },
+            (e) => {
+                if (!signal.aborted) fail(message(e));
+            },
+        );
+        return () => controller.abort();
+    }, [url, version, full]);
     function reset() {
         if (busy || !confirmDiscard()) return;
         fail('');
@@ -134,7 +96,6 @@ export const TextPreview = memo(function TextPreview({
         );
     const editing = draft !== undefined;
     const text = draft ?? initial;
-    const preview = render && !tail;
     return (
         <form
             className="text-panel"
@@ -155,10 +116,10 @@ export const TextPreview = memo(function TextPreview({
             }}
         >
             <div className="text-tools">
-                {markdown(file.Name) && !tail && (
-                    <Button compact tone="secondary" onClick={() => show(!render)}>
-                        {render ? <Code /> : <Eye />}
-                        {render ? 'Source' : 'Preview'}
+                {markdown(file.Name) && (
+                    <Button compact tone="secondary" onClick={() => show(!preview)}>
+                        {preview ? <Code /> : <Eye />}
+                        {preview ? 'Source' : 'Preview'}
                     </Button>
                 )}
                 {!preview && (
@@ -169,17 +130,6 @@ export const TextPreview = memo(function TextPreview({
                         label="Wrap lines"
                         onClick={() => softWrap(!wrap)}
                     />
-                )}
-                {!editing && !markdown(file.Name) && (
-                    <Button
-                        compact
-                        tone={tail ? 'primary' : 'secondary'}
-                        aria-pressed={tail}
-                        onClick={() => follow(!tail)}
-                    >
-                        <ArrowDownToLine />
-                        {tail ? 'Stop following' : 'Follow end'}
-                    </Button>
                 )}
                 <div className="text-save">
                     {editing ? (
@@ -195,14 +145,8 @@ export const TextPreview = memo(function TextPreview({
                     ) : (
                         <>
                             <small role="status">{saved}</small>
-                            {!tail && (
-                                <Icon
-                                    icon={RefreshCw}
-                                    label="Reload text"
-                                    onClick={() => reload((n) => n + 1)}
-                                />
-                            )}
-                            {!tail && doc.editable && (
+                            <Icon icon={RefreshCw} label="Reload text" onClick={() => reload((n) => n + 1)} />
+                            {doc.editable && (
                                 <Button
                                     compact
                                     tone="secondary"
@@ -226,7 +170,7 @@ export const TextPreview = memo(function TextPreview({
                     {doc.warning}
                 </small>
             )}
-            {doc.truncated && !tail && !full && (
+            {doc.truncated && !full && (
                 <div className="text-tools">
                     <small className="muted">Preview limited to 256 KB</small>
                     <Button compact tone="secondary" onClick={() => expand(true)}>
@@ -234,10 +178,8 @@ export const TextPreview = memo(function TextPreview({
                     </Button>
                 </div>
             )}
-            {doc.truncated && (tail || full) && (
-                <small className="muted">
-                    Showing the {tail ? 'last 64 KiB' : 'first 1 MiB'} of {bytes(doc.size)}.
-                </small>
+            {doc.truncated && full && (
+                <small className="muted">Showing the first 1 MiB of {bytes(doc.size)}.</small>
             )}
             {editing && /\r\n/.test(doc.text) && /(?:^|[^\r])\n/.test(doc.text) && (
                 <small>Saving will use the first line ending throughout this file.</small>
@@ -255,9 +197,9 @@ export const TextPreview = memo(function TextPreview({
                     onChange={(e) => edit(e.currentTarget.value)}
                 />
             ) : (
-                <div className={'text-screen' + (wrap ? ' wrap-lines' : '')} ref={screen}>
+                <div className={'text-screen' + (wrap ? ' wrap-lines' : '')}>
                     {text ? (
-                        <TextContent name={tail ? 'tail.log' : file.Name} text={text} render={preview} />
+                        <TextContent name={file.Name} text={text} render={preview} />
                     ) : (
                         <p className="muted">This file is empty.</p>
                     )}

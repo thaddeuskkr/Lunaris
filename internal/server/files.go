@@ -483,7 +483,6 @@ func (s *Server) fileRoutes() {
 	s.storageRoute("GET /api/v1/files/{id}/entries", s.inspectArchive)
 	s.storageRoute("POST /api/v1/files/{id}/extract", s.inspectArchive)
 	s.storageRoute("POST /api/v1/undo/{id}", s.undoOperation)
-	s.entryRoute("GET /api/v1/feed", s.folderFeed)
 	s.storageRoute("POST /api/v1/rename", s.batchRename)
 	s.storageRoute("GET /api/v1/usage", s.usage)
 	s.storageRoute("GET /api/v1/files", s.list)

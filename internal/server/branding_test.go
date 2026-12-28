@@ -29,7 +29,7 @@ func TestBranding(t *testing.T) {
 	c.Appearance.LoginSubtitle = "Sign in here"
 	c.Appearance.TabTitle = "Northstar & Co"
 	f.call("PUT", "admin/settings", c, 200)
-	const path = "admin/icon?revision=3"
+	const path = "admin/icon?revision=2"
 	f.call("PUT", path, []byte("<svg/>"), 400)
 	var b bytes.Buffer
 	check(png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 513, 10))))
@@ -39,13 +39,13 @@ func TestBranding(t *testing.T) {
 	b.WriteString("metadata")
 	f.call("PUT", path, b.Bytes(), 200)
 	f.call("PUT", path, b.Bytes(), 409)
-	f.call("PUT", "admin/favicon?revision=4", b.Bytes(), 200)
+	f.call("PUT", "admin/favicon?revision=3", b.Bytes(), 200)
 	f.restart()
 	a := f.s.settings.Load().Appearance
 	if a.ShowUploadProgress || a.ShowNowPlaying {
 		t.Fatal("tab title preferences were lost")
 	}
-	if a.AppName != "Northstar" || a.LoginTitle != "Our files" || a.LoginSubtitle != "Sign in here" || a.TabTitle != "Northstar & Co" || a.Icon != "/api/v1/icon?v=4" || a.Favicon != "/api/v1/favicon?v=5" {
+	if a.AppName != "Northstar" || a.LoginTitle != "Our files" || a.LoginSubtitle != "Sign in here" || a.TabTitle != "Northstar & Co" || a.Icon != "/api/v1/icon?v=3" || a.Favicon != "/api/v1/favicon?v=4" {
 		t.Fatal(a)
 	}
 	if !strings.Contains(f.call("GET", "me", nil, 200).Body.String(), "Northstar.zip") || (Appearance{AppName: "My / Files"}).archiveName() != "My _ Files.zip" {
@@ -53,7 +53,7 @@ func TestBranding(t *testing.T) {
 	}
 	admin := f.cookie
 	f.cookie = ""
-	f.call("DELETE", "admin/icon?revision=5", nil, 401)
+	f.call("DELETE", "admin/icon?revision=4", nil, 401)
 	for _, kind := range []string{"icon", "favicon"} {
 		w := f.call("GET", kind, nil, 200)
 		if w.Header().Get("Content-Type") != "image/png" || strings.Contains(w.Body.String(), "metadata") {
@@ -63,13 +63,13 @@ func TestBranding(t *testing.T) {
 	f.cookie = admin
 	f.post("admin/user", object{"name": "visitor", "password": "guest-password"})
 	f.cookie = f.call("POST", "login", object{"name": "visitor", "password": "guest-password"}, 200).Result().Cookies()[0].Value
-	f.call("PUT", "admin/icon?revision=5", b.Bytes(), 403)
-	f.call("DELETE", "admin/favicon?revision=5", nil, 403)
+	f.call("PUT", "admin/icon?revision=4", b.Bytes(), 403)
+	f.call("DELETE", "admin/favicon?revision=4", nil, 403)
 	f.cookie = admin
-	f.call("DELETE", "admin/favicon?revision=5", nil, 200)
+	f.call("DELETE", "admin/favicon?revision=4", nil, 200)
 	f.call("GET", "favicon", nil, 404)
 	f.call("GET", "icon", nil, 200)
-	f.call("DELETE", "admin/icon?revision=6", nil, 200)
+	f.call("DELETE", "admin/icon?revision=5", nil, 200)
 	f.call("GET", "icon", nil, 404)
 }
 func TestEscapedMetadata(t *testing.T) {
@@ -87,21 +87,21 @@ func TestProviderIcon(t *testing.T) {
 	c := *f.s.settings.Load()
 	c.Appearance.ProviderIcon = "https://example.org/logo"
 	f.call("PUT", "admin/settings", c, 400)
-	f.call("PUT", "admin/provider-icon?revision=2", []byte("<svg/>"), 400)
+	f.call("PUT", "admin/provider-icon?revision=1", []byte("<svg/>"), 400)
 	var b bytes.Buffer
 	check(png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 64, 64))))
-	f.call("PUT", "admin/provider-icon?revision=2", b.Bytes(), 200)
+	f.call("PUT", "admin/provider-icon?revision=1", b.Bytes(), 200)
 	f.restart()
 	admin := f.cookie
 	f.cookie = ""
-	f.call("GET", "provider-icon?v=3", nil, 200)
-	if !strings.Contains(f.call("GET", "me", nil, 200).Body.String(), "/api/v1/provider-icon?v=3") {
+	f.call("GET", "provider-icon?v=2", nil, 200)
+	if !strings.Contains(f.call("GET", "me", nil, 200).Body.String(), "/api/v1/provider-icon?v=2") {
 		t.Fatal("missing provider icon")
 	}
-	f.call("DELETE", "admin/provider-icon?revision=3", nil, 401)
+	f.call("DELETE", "admin/provider-icon?revision=2", nil, 401)
 	f.cookie = admin
-	f.call("DELETE", "admin/provider-icon?revision=2", nil, 409)
-	f.call("DELETE", "admin/provider-icon?revision=3", nil, 200)
+	f.call("DELETE", "admin/provider-icon?revision=1", nil, 409)
+	f.call("DELETE", "admin/provider-icon?revision=2", nil, 200)
 	f.call("GET", "provider-icon", nil, 404)
 	if f.s.settings.Load().Appearance.ProviderIcon != "" {
 		t.Fatal("provider icon not reset")
@@ -123,15 +123,15 @@ func TestThemeIcons(t *testing.T) {
 	var b bytes.Buffer
 	check(png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 	for _, kind := range []string{"dark-icon", "dark-provider-icon"} {
-		f.call("PUT", "admin/"+kind+"?revision=2", []byte("<svg/>"), 400)
+		f.call("PUT", "admin/"+kind+"?revision=1", []byte("<svg/>"), 400)
 	}
-	f.call("PUT", "admin/dark-icon?revision=2", b.Bytes(), 200)
-	f.call("PUT", "admin/dark-provider-icon?revision=2", b.Bytes(), 409)
-	f.call("PUT", "admin/dark-provider-icon?revision=3", b.Bytes(), 200)
+	f.call("PUT", "admin/dark-icon?revision=1", b.Bytes(), 200)
+	f.call("PUT", "admin/dark-provider-icon?revision=1", b.Bytes(), 409)
+	f.call("PUT", "admin/dark-provider-icon?revision=2", b.Bytes(), 200)
 	f.restart()
 	c := *f.s.settings.Load()
 	a := c.Appearance
-	if a.DarkIcon != "/api/v1/dark-icon?v=3" || a.DarkProviderIcon != "/api/v1/dark-provider-icon?v=4" ||
+	if a.DarkIcon != "/api/v1/dark-icon?v=2" || a.DarkProviderIcon != "/api/v1/dark-provider-icon?v=3" ||
 		a.Icon != "" || a.ProviderIcon != "" || a.Favicon != "" {
 		t.Fatal(a)
 	}
@@ -161,17 +161,17 @@ func TestThemeIcons(t *testing.T) {
 			t.Error(got)
 		}
 	}
-	f.call("DELETE", "admin/dark-icon?revision=5", nil, 401)
+	f.call("DELETE", "admin/dark-icon?revision=4", nil, 401)
 	f.cookie = admin
 	f.post("admin/user", object{"name": "visitor", "password": "guest-password"})
 	f.cookie = f.call("POST", "login", object{"name": "visitor", "password": "guest-password"}, 200).Result().Cookies()[0].Value
-	f.call("DELETE", "admin/dark-provider-icon?revision=5", nil, 403)
-	f.call("PUT", "admin/dark-icon?revision=5", b.Bytes(), 403)
+	f.call("DELETE", "admin/dark-provider-icon?revision=4", nil, 403)
+	f.call("PUT", "admin/dark-icon?revision=4", b.Bytes(), 403)
 	f.cookie = admin
-	f.call("DELETE", "admin/dark-icon?revision=5", nil, 200)
+	f.call("DELETE", "admin/dark-icon?revision=4", nil, 200)
 	f.call("GET", "dark-icon", nil, 404)
 	f.call("GET", "dark-provider-icon", nil, 200)
-	f.call("DELETE", "admin/dark-provider-icon?revision=6", nil, 200)
+	f.call("DELETE", "admin/dark-provider-icon?revision=5", nil, 200)
 	f.call("GET", "dark-provider-icon", nil, 404)
 }
 

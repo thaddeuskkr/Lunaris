@@ -14,7 +14,7 @@ Both protocols recheck app passwords, account status and permissions. Revocation
 
 Set `LUNARIS_WEBDAV=1`. Use the same origin as the website with `/dav/` appended, for example `https://files.example.com/dav/`. A client may also mount a specific drive at `/dav/<drive-id>/`.
 
-HTTP Basic authentication sends a reusable secret. Use an HTTPS public origin and terminate TLS at your reverse proxy. Keep the backend listener private. Preserve the Host, Authorization and Destination headers, forward WebDAV methods and replace any incoming `X-Forwarded-Proto` value with the actual client scheme. Allow streaming request bodies of the desired size. Lunaris accepts forwarded HTTPS from loopback or one immediate proxy IP configured with `LUNARIS_DAV_PROXY`. This is also the trusted proxy for Basic-authenticated RSS readers. Plain HTTP is accepted only with a loopback public URL, loopback Host and loopback peer.
+HTTP Basic authentication sends a reusable secret. Use an HTTPS public origin and terminate TLS at your reverse proxy. Keep the backend listener private. Preserve the Host, Authorization and Destination headers, forward WebDAV methods and replace any incoming `X-Forwarded-Proto` value with the actual client scheme. Allow streaming request bodies of the desired size. Lunaris accepts forwarded HTTPS from loopback or one immediate proxy IP configured with `LUNARIS_DAV_PROXY`. Plain HTTP is accepted only with a loopback public URL, loopback Host and loopback peer.
 
 Try this from a terminal. curl prompts for the app password.
 

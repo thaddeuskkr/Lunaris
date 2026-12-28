@@ -377,7 +377,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	// Authentication and origin fields must have a single interpretation
-	// for the API, RSS and WebDAV, even across different proxy stacks.
+	// for the API and WebDAV, even across different proxy stacks.
 	auth := r.Header.Values("Authorization")
 	require(len(auth) == 0 || len(auth) == 1 && strings.TrimSpace(auth[0]) != "", 400, "Invalid authorization header")
 	if s.protocols.dav && (r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/")) {
@@ -408,13 +408,13 @@ func (s *Server) checkOrigin(r *http.Request) {
 }
 
 // Only these API entry points may supply their own authentication policy.
-// Setup, OIDC callbacks, feed credentials and share tokens are checked by
+// Setup, OIDC callbacks and share tokens are checked by
 // their respective handlers. Check the registration once at startup.
 func (s *Server) entryRoute(pattern string, fn http.HandlerFunc) {
 	switch pattern {
 	case "GET /api/v1/me", "POST /api/v1/login", "POST /api/v1/logout",
 		"POST /api/v1/setup", "POST /api/v1/setup/oidc-test",
-		"GET /api/v1/oidc", "GET /api/v1/oidc/callback", "GET /api/v1/feed",
+		"GET /api/v1/oidc", "GET /api/v1/oidc/callback",
 		"GET /api/v1/icon", "GET /api/v1/dark-icon", "GET /api/v1/favicon", "GET /api/v1/dark-provider-icon",
 		"GET /api/v1/provider-icon", "GET /api/v1/wallpaper":
 	default:

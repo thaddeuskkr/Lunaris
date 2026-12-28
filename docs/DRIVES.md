@@ -39,9 +39,27 @@ Choose **Restrict a folder** to narrow access for one user or group. Pick the fo
 - **Incoming transfers.** Enable this on a shared drive to let other users with List and Read see new signed-in transfers in **Transfers** and start downloading verified chunks before completion. Guest jobs are excluded. Progress and time remaining are estimates. If a stream stalls for two minutes, access changes or the transfer fails, wait for publication and download again. Turning the setting off ends live sharing of existing transfers.
 - **Recent uploads.** Administrators can review up to 100 recent shared-drive publications from the past 30 days, including guest activity.
 
+### Upload deduplication
+
+Choose **Drive rules → Uploads → Deduplication** separately for each drive. The setting applies to new duplicate uploads. Changing it leaves existing links in place.
+
+| Mode | How Lunaris stores a verified match |
+| --- | --- |
+| **Automatic** (default) | Use a copy-on-write filesystem clone when available. Otherwise make a full copy. Both files can be edited independently. |
+| **Hard links** | Try a clone first. If cloning is unavailable, use a hard link for eligible files and a full copy for other matches. |
+| **Disabled** | Make an independent full copy, even when cloning is available. |
+
+All modes can save upload bandwidth. Lunaris checks your own uploads and accessible indexed files without another owner on the same drive. It verifies the bytes before reuse. Each name counts in full toward quotas.
+
+**Use Hard links only when Lunaris manages all writes.** An external in-place edit changes every linked copy. Linux ext4 supports hard links and lacks filesystem cloning. On a drive that supports cloning, both Automatic and Hard links prefer independent clones.
+
+Hard linking requires a new destination, matching modification times and compatible folder restrictions. Every existing name must belong to a verified upload by the same user on that drive. Unknown links, public file or folder links, and unowned indexed sources disqualify a match. Lunaris checks again at publication. Changes to permissions or sharing after publication do not split existing links.
+
 ## Trash and versions
 
 **Deletion is permanent by default.** Enable retention separately for each drive. The period applies to new deletions and file replacements. Automatic upload expiry remains permanent. Changes made outside Lunaris bypass retention. Turning retention off leaves existing entries available until their original expiry.
+
+When you move a hard-linked file or a folder containing one to Trash, Lunaris snapshots linked files before moving the item. Editing a remaining name cannot change the saved contents. Allow enough space for an independent copy if cloning is unavailable. If snapshot creation fails, the original stays in place. This protection applies to new deletions in every mode. Existing Trash entries are unchanged.
 
 Open **Trash and versions** in the sidebar to search a drive’s retained paths and filter deleted items or versions. Use **File history** in a file’s menu to narrow the page to its path. On shared drives, entries are visible to the person who made the change and administrators, subject to current List and Read access. Guest changes are visible to administrators. Only the owner sees their private drive’s history.
 

@@ -101,25 +101,21 @@ func TestText(t *testing.T) {
 	}
 }
 
-func TestTextTailAndRights(t *testing.T) {
+func TestTextLimitsAndRights(t *testing.T) {
 	f := setup(t)
-	body := strings.Repeat("x", textLimit-1) + "🍎" + strings.Repeat("y", tailLimit-2)
+	body := strings.Repeat("x", textLimit-1) + "🍎"
 	log := textFile(f, "debug.log", body)
 	data := textRead(f, log)
 	if data["editable"] != false || data["truncated"] != true || len(data["text"].(string)) != textLimit-1 {
 		t.Fatal("cut invalid UTF-8")
 	}
-	tail := textRead(f, log+"?tail=1")
-	if tail["text"] != strings.Repeat("y", tailLimit-2) {
-		t.Fatal("wrong suffix")
-	}
-	cursor := log + "?tail=1&after=" + tail["revision"].(string)
-	if textRead(f, cursor)["unchanged"] != true {
-		t.Fatal("identical tail")
+	preview := textRead(f, log+"?preview=1")
+	if preview["editable"] != false || preview["truncated"] != true || preview["text"] != body[:256<<10] {
+		t.Fatal("wrong text preview")
 	}
 	check(os.WriteFile(f.file("debug.log"), []byte("rotated"), 0600))
-	if textRead(f, cursor)["text"] != "rotated" {
-		t.Fatal("stale tail")
+	if updated := textRead(f, log); updated["text"] != "rotated" || updated["editable"] != true {
+		t.Fatal("stale text after reload")
 	}
 	f.call("GET", textFile(f, "doc.txt", "doc\x00"), nil, 415)
 	f.call("GET", textFile(f, "data.bin", "text"), nil, 415)

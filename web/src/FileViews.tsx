@@ -376,7 +376,6 @@ export function Inspector({
     back,
     access,
     manage,
-    copyFeed,
     read,
     write,
     showInFolder,
@@ -392,7 +391,6 @@ export function Inspector({
     back?: ReactNode;
     access?: LinkAccess;
     manage: ComponentProps<'a'>;
-    copyFeed: (folder: string) => void;
     read: boolean;
     write: boolean;
     showInFolder?: (target: string) => void;
@@ -567,7 +565,6 @@ export function Inspector({
                     access={access}
                     manage={manage}
                     folder={single?.Dir ?? true}
-                    copyFeed={copyFeed}
                 />
             )}
         </ResizablePanel>

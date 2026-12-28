@@ -9,7 +9,7 @@ import {
     type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, Link2, LockKeyhole, Share2, QrCode, Rss } from 'lucide-react';
+import { Check, Copy, Download, Link2, LockKeyhole, Share2, QrCode } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
     api,
@@ -130,11 +130,7 @@ export function CopyDialog({ href, close }: { href: string; close: () => void })
                 <Link2 />
                 <h2 id="link-title">Copy link</h2>
             </div>
-            <p className="muted my-4">
-                {href.startsWith(location.origin + base + '/feed?')
-                    ? 'Subscribe with the username lunaris and a read-only app password for this drive.'
-                    : 'Only people with access can open this link.'}
-            </p>
+            <p className="muted my-4">Only people with access can open this link.</p>
             <CopyField href={href} close={close} />
         </LinkDialog>
     );
@@ -229,9 +225,7 @@ export function AccessSummary({
     access,
     manage,
     folder,
-    copyFeed,
 }: {
-    copyFeed: (folder: string) => void;
     volume: string;
     path: string;
     access?: LinkAccess;
@@ -302,17 +296,6 @@ export function AccessSummary({
                 </>
             ) : (
                 <p>Checking access…</p>
-            )}
-            {folder && data && (data.rights & 3) === 3 && (
-                <div className="mt-3">
-                    <Button tone="secondary" compact onClick={() => copyFeed(path)}>
-                        <Rss />
-                        Copy folder RSS link
-                    </Button>
-                    <small>
-                        Subscribe with the username lunaris and a read-only app password for this drive.
-                    </small>
-                </div>
             )}
             <LinkStatus access={access} manage={manage} folder={folder} />
         </section>

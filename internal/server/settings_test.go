@@ -87,9 +87,9 @@ func TestSettingsAndWallpaper(t *testing.T) {
 	c.OIDC.Only = false
 	c.Appearance.Wallpaper = "/etc/passwd"
 	f.call("PUT", "admin/settings", c, 400)
-	f.call("PUT", "admin/wallpaper?revision=3", []byte("malformed"), 400)
+	f.call("PUT", "admin/wallpaper?revision=2", []byte("malformed"), 400)
 	png := []byte("\x89PNG\r\n\x1a\nexample")
-	f.call("PUT", "admin/wallpaper?revision=3", png, 200)
+	f.call("PUT", "admin/wallpaper?revision=2", png, 200)
 	f.restart()
 	if f.s.settings.Load().SessionHours != 9 || !strings.Contains(f.call("GET", "me", nil, 200).Body.String(), "linear-gradient") {
 		t.Fatal("lost settings")
@@ -102,7 +102,7 @@ func TestSettingsAndWallpaper(t *testing.T) {
 	f.cookie = f.call("POST", "login", object{"name": "guest", "password": "guest-password"}, 200).Result().Cookies()[0].Value
 	f.call("GET", "admin/settings", nil, 403)
 	f.call("PUT", "admin/settings", c, 403)
-	f.call("PUT", "admin/wallpaper?revision=4", png, 403)
+	f.call("PUT", "admin/wallpaper?revision=3", png, 403)
 	f.call("POST", "admin/volume", object{"name": "unauthorized", "root": t.TempDir()}, 403)
 	f.cookie = admin
 	c = *f.s.settings.Load()
@@ -113,7 +113,7 @@ func TestSettingsAndWallpaper(t *testing.T) {
 	if !f.s.settings.Load().Appearance.WallpaperHidden || f.call("GET", "wallpaper", nil, 200).Body.String() != string(png) {
 		t.Fatal("using a solid colour should keep the uploaded image")
 	}
-	f.call("DELETE", "admin/wallpaper?revision=5", nil, 200)
+	f.call("DELETE", "admin/wallpaper?revision=4", nil, 200)
 	c = *f.s.settings.Load()
 	if c.Appearance.WallpaperHidden || c.Appearance.Wallpaper != "" || c.Appearance.Background != "#273455" {
 		t.Fatal("unexpected wallpaper fallback", c.Appearance)

@@ -1,15 +1,6 @@
 import { ServerJobs, type useJobs } from './Jobs';
 import { IncomingTransfers, useIncoming } from './Activity';
-import {
-    memo,
-    useEffect,
-    useMemo,
-    useLayoutEffect,
-    useState,
-    useRef,
-    type ReactNode,
-    type RefObject,
-} from 'react';
+import { memo, useEffect, useMemo, useLayoutEffect, useState, useRef, type ReactNode } from 'react';
 import {
     ArrowDownUp,
     CircleAlert,
@@ -22,7 +13,7 @@ import {
     Upload,
     X,
 } from 'lucide-react';
-import { api, base, bytes, download, message, type Profile, type Volume } from './api';
+import { api, bytes, message, type Profile, type Volume } from './api';
 import { ActionLink, Button, Icon, LoadError, ProgressRing } from './controls';
 import { Confirmation, useConfirmation } from './Confirmation';
 import { canPause, canRetry, downloadSource, engine, type Task, type History } from './engine';
@@ -378,26 +369,12 @@ function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; vo
     );
 }
 
-function UploadMenu({
-    ref,
-    destination,
-    options,
-}: {
-    ref?: RefObject<HTMLButtonElement | null>;
-    destination?: string;
-    options: FileAction[];
-}) {
+function UploadMenu({ options }: { options: FileAction[] }) {
     const { menu, trigger, close } = useFileMenu();
     const panel = useRef<HTMLDivElement>(null);
     return (
         <>
-            <Icon
-                ref={ref}
-                icon={Ellipsis}
-                label={destination ? 'Upload actions' : 'Unfinished upload actions'}
-                aria-description={destination}
-                {...trigger('upload')}
-            />
+            <Icon icon={Ellipsis} label="Unfinished upload actions" {...trigger('upload')} />
             {menu && <FileMenu ref={panel} inert={false} menu={menu} options={options} close={close} />}
         </>
     );
@@ -477,20 +454,12 @@ const HistoryRow = memo(function HistoryRow({
                                 engine.add(h.vid, [{ file: f, path: h.path, saved: h }]);
                             }}
                         />
-                        <UploadMenu
+                        <Icon
                             ref={trigger}
-                            destination={destination}
-                            options={[
-                                [
-                                    'Download partial file',
-                                    Download,
-                                    () => download(base + '/uploads/' + h.id + '/content'),
-                                    !!(rights & 2) && h.received > 0,
-                                    undefined,
-                                    'Only the verified beginning of ' + destination,
-                                ],
-                                ['Cancel upload', X, open, true, 'danger', destination],
-                            ]}
+                            aria-description={destination}
+                            label="Cancel upload"
+                            icon={X}
+                            onClick={open}
                         />
                     </>
                 )}
@@ -944,8 +913,6 @@ export function Transfers({
                         ))}
                         <small className="mt-3">
                             Uploads may still be running in another tab or on another device.
-                            {waiting.some((h) => h.received && rights(h.vid) & 2) &&
-                                ' Partial downloads contain only the verified beginning of the file.'}
                         </small>
                     </section>
                 )}

@@ -10,7 +10,7 @@ Go test names below omit the `Test` prefix. Browser names refer to `web/*.test.m
 
 | Feature | Verification |
 | --- | --- |
-| Authentication and request handling | RoutePolicy, RequestIdentity, CredentialFreshness, AppPasswords, OIDCFlow, OIDCTestAuthorization, WebDAV, FolderFeed, PrivateLinkPassword, startup. Check administrator and app password access, browser and native requests, duplicate credentials, password resets during sign-in, session revocation and retry after an API redirect. |
+| Authentication and request handling | RoutePolicy, RequestIdentity, CredentialFreshness, AppPasswords, OIDCFlow, OIDCTestAuthorization, WebDAV, PrivateLinkPassword, startup. Check administrator and app password access, browser and native requests, duplicate credentials, password resets during sign-in, session revocation and retry after an API redirect. |
 | Private storage | PrivateSetup, PrivateLocations, PrivateMove, PrivateMoveIsolation, PrivateStorageJob, PrivateJobRecovery, DefaultMovesOnlyInheritedHomes, InterruptedPrivateCopy, private-storage. Check setup, inherited and custom paths, request disconnect, progress, cancellation, access during a move, multi-account rollback, mount identity, restart, hard links, upload undo, public links and Trash. |
 | Administration navigation | administration, settings, private-storage, overview, e2e. Check the four server pages, old bookmarks, browser history, shared drafts, validation focus, permission checks and the mobile navigation. |
 | Personal library and navigation | PersonalLibrary, workspace, split. Restore multiple pages and the focused row, switch drives, adjust a folder view, revisit recent files, update a saved search and transfer files between panes. |
@@ -34,19 +34,20 @@ Go test names below omit the `Test` prefix. Browser names refer to `web/*.test.m
 | File browsing defaults | BrowsingDefaults, BrowsingDefaultsPaging, browsing. Check server and drive settings, personal overrides and reset, access to markings, folder filtering before paging, independent search and narrow layouts. |
 | RAW and video previews, audio covers, transcoding | MediaOptionalTools and the optional media run below. Actual codec and camera support depends on installed tools. |
 | Waveforms, persistent playback, M3U8 playlists | MediaPlaylist, media. Verify navigating while playing, seeking and skipping inaccessible tracks. |
-| Syntax highlighting, Markdown preview, editing, conflict handling, live log tail, README and descriptions | Text, TextTailAndRights, text. Check edits, external changes and safe rendering. |
+| Syntax highlighting, Markdown preview, editing, conflict handling, README and descriptions | Text, TextLimitsAndRights, text. Check edits, manual reloads, preview limits and safe rendering. |
 | Batch rename, numbering, regex, metadata, saved presets | BatchRename, IndexedBatchRename, organize. Review collisions and reject stale previews. |
 | Cross-drive copy and move, cross-tab clipboard | CrossDriveOrganizing, OrganizingPermissions, PartialCopyResult, organize, file-actions, e2e. Check invalid destinations, conflict guidance and source preservation. |
 | Hidden entries, separate Move right and subfolder restrictions | FolderRestrictions, Authorization, history, access, e2e. Test direct requests, folder selection, inline validation, member access, combined user and group grants, moving entire subtrees, searches and archives. |
 | Favourites, Trash, version history and restore | DriveHistory, HistoryRecoveryAndFavourites, history, versions, sidebar, recovery. Check retries after paging and restore errors, default permanent deletion, access changes, restart recovery, occupied paths, repeated versions, keyboard focus and sidebar spacing. Preview a favourite on a different drive and verify the next upload still reaches the original folder. |
 | Multiple files per share, QR codes, expiry changes and administrator review | ShareSelection, ShareAdministrationAndExpiry, sharing. Check revocation and private-drive isolation. |
-| ZIP, TAR, TAR.GZ, TAR.XZ and authenticated folder RSS | ArchiveFormats, FolderFeed, export. Inspect entries and permissions. |
+| ZIP, TAR, TAR.GZ and TAR.XZ | ArchiveFormats, export. Inspect entries and permissions. |
 | Identical-file skips, newer and different policies, repeated chunks | UploadPoliciesAndRepeatedChunks, transfer, resume. Resume a 1 MiB chunk manifest through the browser. Verify bytes, request counts and the upload notification layout on desktop and mobile. |
-| Existing-file reuse, independent clones and opt-in hard links | ExternalIndexReuse, RecoveryAndIntegrity. Verify source identity and content. Clone support depends on the filesystem, with a normal copy fallback. |
+| Existing-file reuse and upgrade from linked uploads | DriveDeduplication, HardLinkEligibility, ExternalIndexReuse, RecoveryAndIntegrity, LinkedUploadUpgrade, settings. Run on a clone-capable drive and ext4. Check all modes, same-owner restrictions, permissions, timestamp changes, retries, quota and restart. |
+| Trash isolation | TrashSnapshots, TrashSnapshotRecovery, TrashSnapshotFailure, DriveHistory. Retain linked files and nested folders, edit the remaining names externally and restore. Check interrupted deletes before and after the vault rename and failure while preparing a snapshot. |
 | Resumable guest uploads | ResumableShare, GuestUploadRecovery, transfer. Interrupt, resume, corrupt a chunk, revoke access and cancel while the creation response is pending. Check that cancellation releases the reservation. |
 | Concurrent access changes | GrantDuringBackgroundWrite, access. Apply a grant while another transaction holds the writer and reject a stale permissions edit. |
 | Limits, free space and date folders | DriveAdmission, AccountQuotaAcrossVolumes, settings. Check rejected admissions and resumed destinations. |
-| Managed download recovery | PartialDownloadRequiresCompletePrefix, download, e2e. Test a truncated staging file, invalid range responses, changes to the file, a failed local write and manual retry. |
+| Managed download recovery | download, e2e. Test invalid range responses, changes to the file, a failed local write and manual retry. |
 | Live downloads, incoming progress, remaining time and recent activity | Incoming, activity. Test two accounts, interrupted access and complete byte equality. |
 | Desktop and sound alerts, Save and Discard | AccountPreferences, settings, search. Check device-local preferences, denied permissions, mixed drafts, failed saves, keyboard focus and validation messages on small screens. Actual delivery depends on browser and OS policy. |
 | Event hooks | FileEvents, FileHookGuardrails. Check delivery restrictions and privacy. |

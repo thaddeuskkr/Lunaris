@@ -45,9 +45,6 @@ func setup(t *testing.T) *fixture {
 	})
 	f.call("POST", "setup", object{"token": f.s.SetupToken(), "username": "admin", "password": "a long test secret", "volumes": []rootInput{{"My files", f.dir}}}, 200)
 	f.cookie = f.call("POST", "login", object{"name": "admin", "password": "a long test secret"}, 200).Result().Cookies()[0].Value
-	settings := *f.s.settings.Load()
-	settings.Deduplicate = true
-	f.call("PUT", "admin/settings", settings, 200)
 	f.vid = f.s.volumes(user{Admin: true})[0].ID
 	return f
 }
@@ -131,8 +128,9 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 	f.call("PUT", p+"/0", a[:200], 422)
 	f.call("PUT", p+"/0", a, 200)
 	f.call("PUT", p+"/2", c, 200)
-	if got := f.call("GET", p+"/content", nil, 200).Body.Bytes(); !bytes.Equal(got, a) {
-		t.Fatal("unverified bytes exposed")
+	f.call("GET", p+"/content", nil, 404)
+	if got := f.call("GET", p, nil, 200).Body.String(); !strings.Contains(got, `"missing":[1]`) {
+		t.Fatal(got)
 	}
 	f.restart()
 	if f.post("uploads", m) != id {
@@ -167,8 +165,12 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 	f.call("POST", "uploads/"+dup+"/finish", nil, 200)
 	st2, e := os.Stat(f.file("nested/film (1).mov"))
 	check(e)
-	if !os.SameFile(st, st2) {
-		t.Fatal("no deduplication")
+	if os.SameFile(st, st2) || st2.ModTime().UnixMilli() != m.Mtime {
+		t.Fatal("reused upload must be independent and preserve its timestamp")
+	}
+	check(os.WriteFile(f.file(m.Path), []byte("external change"), 0600))
+	if copy, e := os.ReadFile(f.file("nested/film (1).mov")); e != nil || !bytes.Equal(copy, got) {
+		t.Fatal("external change affected the reused upload")
 	}
 	f.call("DELETE", "uploads/"+dup, nil, 200)
 	if _, e := os.Stat(f.file(m.Path)); e != nil {
@@ -190,18 +192,6 @@ func TestRecoveryAndIntegrity(t *testing.T) {
 	check(os.WriteFile(f.file(m.Path), []byte("a new edit"), 0600))
 	f.call("DELETE", "uploads/"+id, nil, 409)
 }
-func TestPartialDownloadRequiresCompletePrefix(t *testing.T) {
-	f := setup(t)
-	a := bytes.Repeat([]byte{'a'}, mib)
-	id := f.post("uploads", f.upload("video.mp4", a, []byte("end")))
-	p := "uploads/" + id
-	f.call("GET", p+"/content", nil, 409)
-	f.call("PUT", p+"/0", a, 200)
-	f.call("GET", p+"/content", nil, 200)
-	check(os.Truncate(f.file(f.s.load(id).part()), 64))
-	f.call("GET", p+"/content", nil, 409)
-}
-
 func TestGrantDuringBackgroundWrite(t *testing.T) {
 	f := setup(t)
 	group := f.post("admin/group", object{"name": "Staff"})

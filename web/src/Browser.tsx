@@ -51,7 +51,6 @@ import {
     Link2,
     Globe,
     QrCode,
-    Rss,
     FileArchive,
     FileDown,
     ListMusic,
@@ -91,7 +90,6 @@ import {
     api,
     ApiError,
     request,
-    base,
     bytes,
     isRaw,
     parentPath,
@@ -1990,7 +1988,6 @@ export default function Browser({
         download: (file: Item) => save([file]),
         access: access[selected.length === 1 ? first.Path : path],
         manage: link('sharing'),
-        copyFeed: (folder: string) => copyLink('feed', folder),
         read: canRead,
         write: write && !!(selectionRights & 4),
         showInFolder: searching ? showInFolder : undefined,
@@ -2005,32 +2002,14 @@ export default function Browser({
     const clipName = clip?.paths.length === 1 ? clip.paths[0].split('/').pop() : undefined;
     const clipAction = clip?.op === 'copy' ? 'Copy' : 'Move';
     const [manualCopy, showCopy] = useState('');
-    async function copyLink(kind: 'item' | 'download' | 'feed', folder = path, drive = volume, item = first) {
-        const href =
-            kind === 'feed'
-                ? location.origin +
-                  base +
-                  '/feed' +
-                  params({
-                      volume: drive.ID,
-                      path: folder,
-                      hidden: includeHidden && !drive.HiddenLocked ? '1' : '0',
-                  })
-                : location.origin + '/' + kind + '/' + item.ID;
+    async function copyLink(kind: 'item' | 'download', item: Item) {
+        const href = location.origin + '/' + kind + '/' + item.ID;
         try {
             await navigator.clipboard.writeText(href);
             say({
                 status: 'success',
-                title:
-                    kind === 'feed'
-                        ? 'Folder RSS link copied'
-                        : kind === 'item'
-                          ? 'Link copied'
-                          : 'Download link copied',
-                detail:
-                    kind === 'feed'
-                        ? 'Use the username lunaris and a read-only app password for this drive.'
-                        : 'Requires sign-in and access to this item.',
+                title: kind === 'item' ? 'Link copied' : 'Download link copied',
+                detail: 'Requires sign-in and access to this item.',
             });
         } catch {
             showCopy(href);
@@ -2095,7 +2074,7 @@ export default function Browser({
             [
                 mobile ? 'Copy link' : 'Copy private link',
                 Link2,
-                () => copyLink('item', first.Path, volume, first),
+                () => copyLink('item', first),
                 linkable,
                 'link',
                 existingAccess,
@@ -2103,18 +2082,10 @@ export default function Browser({
             [
                 mobile ? 'Copy download link' : 'Copy private download link',
                 FileDown,
-                () => copyLink('download', first.Path, volume, first),
+                () => copyLink('download', first),
                 selected.length === 1 && canRead,
                 'link',
                 existingAccess,
-            ],
-            [
-                'Copy folder RSS link',
-                Rss,
-                () => copyLink('feed', first.Path, volume, first),
-                selected.length === 1 && first.Dir && list && canRead,
-                'link',
-                'Subscribe with a read-only app password for this drive.',
             ],
             [
                 mobile ? 'Show QR code' : 'Show private QR code',
@@ -3689,7 +3660,6 @@ export default function Browser({
                         read={otherDetails.canRead}
                         write={!!(otherDetails.selectionRights & 4)}
                         download={(file) => save([file], 'auto', otherDetails.volume.ID)}
-                        copyFeed={(folder) => copyLink('feed', folder, otherDetails.volume)}
                         showInFolder={
                             otherDetails.searching
                                 ? (target) => showInFolder(target, otherDetails.volume.ID)

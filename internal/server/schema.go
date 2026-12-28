@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS retained(
  state TEXT NOT NULL,stamp TEXT NOT NULL,job TEXT NOT NULL,dest TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS history_by_drive ON retained(vid,created DESC);
 CREATE INDEX IF NOT EXISTS history_by_job ON retained(job) WHERE job<>'';
+CREATE TABLE IF NOT EXISTS trash_snapshots(
+ id TEXT NOT NULL REFERENCES retained ON DELETE CASCADE,suffix TEXT NOT NULL,
+ part TEXT NOT NULL,original TEXT NOT NULL,snapshot TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(id,suffix));
 CREATE TABLE IF NOT EXISTS retained_owners(id TEXT REFERENCES retained ON DELETE CASCADE,
  suffix TEXT,uid TEXT,size INTEGER,PRIMARY KEY(id,suffix));
 CREATE INDEX IF NOT EXISTS history_by_owner ON retained_owners(uid);

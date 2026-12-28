@@ -35,17 +35,13 @@ Tap the filename to collapse or expand a description. If the preview cuts off te
 
 **View and sort → Hide folder descriptions** disables fetching them on this browser for your account. Use **Show folder descriptions** in the same menu to re-enable them.
 
-## Logs
-
-Select **Follow end** in a non-Markdown text file for a live view of the last 64 KiB. Lunaris refreshes it every two seconds while the tab is visible, including after a file shrinks or is replaced at the same path. This is a rolling view. Fast writes between polls can scroll past the window. **Stop following** returns to the regular preview. A deleted path or revoked permission stops updates.
-
 ## HTTP API
 
 All paths below are relative to `/api/v1`. Reads require **List** and **Read** on the drive and each requested path. Saves require a signed-in session, **Write** and **Delete** as well. Use the standard mutation header.
 
 | Method | Path | Contract |
 | --- | --- | --- |
-| GET | `/files/{id}/text` | Returns `text`, `revision`, `size` in bytes, `truncated`, `editable` and a `warning` string. Show a nonempty warning before saving to explain which links may change. Up to 1 MiB by default. Add `?preview=1` for a 256 KiB prefix or `?tail=1` for a 64 KiB suffix. Pass the previous tail revision as `after` to receive `{"unchanged":true}` if unchanged. |
+| GET | `/files/{id}/text` | Returns `text`, `revision`, `size` in bytes, `truncated`, `editable` and a `warning` string. Show a nonempty warning before saving to explain which links may change. Up to 1 MiB by default. Add `?preview=1` for a 256 KiB prefix. |
 | PUT | `/files/{id}/text` | Send raw UTF-8 bytes with `If-Match: "<revision>"` from a full, editable read. Returns the new `revision`, `size` and `modified` in Unix milliseconds. A missing condition returns 428. A stale revision returns 412. |
 | GET | `/description?volume=…&path=…` | Returns `name`, `item` (the file with its ID and rights), `text` and `truncated`, or an empty JSON object if no readable description exists. Use an empty path for the drive root. |
 

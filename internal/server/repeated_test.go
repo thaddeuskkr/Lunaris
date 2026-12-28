@@ -104,9 +104,6 @@ func TestUploadPoliciesAndRepeatedChunks(t *testing.T) {
 
 func TestExternalIndexReuse(t *testing.T) {
 	f := setup(t)
-	cfg := *f.s.settings.Load()
-	cfg.Deduplicate = false
-	f.call("PUT", "admin/settings", cfg, 200)
 	check(os.WriteFile(f.file("external.txt"), []byte("existing"), 0600))
 	f.call("POST", "index", object{"volume": f.vid}, 200)
 	waitForIndex(f, "SELECT 1 FROM file_index WHERE vid=? AND path='external.txt' AND content<>''", f.vid)
@@ -122,5 +119,39 @@ func TestExternalIndexReuse(t *testing.T) {
 	check(e)
 	if string(got) != "existing" {
 		t.Fatal("reuse did not isolate subsequent edits")
+	}
+}
+
+func TestLinkedUploadUpgrade(t *testing.T) {
+	f := setup(t)
+	data := []byte("existing upload")
+	m := f.upload("copy.txt", data)
+	id := f.post("uploads", m)
+	f.call("PUT", "uploads/"+id+"/0", data, 200)
+
+	// Simulate an old installation with two published names and a third
+	// fully acknowledged, still-unpublished name for the same file.
+	part := f.file(f.s.load(id).part())
+	check(os.Link(part, f.file("first.txt")))
+	check(os.Link(part, f.file("second.txt")))
+	run(f.s.db, "UPDATE settings SET value=json_set(value,'$.Deduplicate',json('true')) WHERE key='runtime'")
+	f.restart()
+	if strings.Contains(f.call("GET", "admin/settings", nil, 200).Body.String(), `"Deduplicate"`) {
+		t.Fatal("obsolete setting exposed")
+	}
+	if got := f.post("uploads?resume="+id, m); got != id {
+		t.Fatal("lost pending upload")
+	}
+	f.call("POST", "uploads/"+id+"/finish", nil, 200)
+	if _, e := os.Stat(part); !os.IsNotExist(e) || f.s.exists("SELECT 1 FROM copy_stages") {
+		t.Fatal("staging files or journal left behind")
+	}
+	check(os.WriteFile(f.file("first.txt"), []byte("changed"), 0600))
+	for file, want := range map[string]string{"second.txt": "changed", m.Path: string(data)} {
+		got, e := os.ReadFile(f.file(file))
+		check(e)
+		if string(got) != want {
+			t.Fatalf("%s: got %q, want %q", file, got, want)
+		}
 	}
 }

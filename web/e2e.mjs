@@ -2871,21 +2871,18 @@ try {
     await openTransfers(p);
     await p.reload();
     await p.getByText('Resume', { exact: true }).waitFor();
-    await p.getByRole('button', { name: 'Upload actions', exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Download partial file' }).waitFor();
-    await p.keyboard.press('Escape');
+    const cancelUpload = p.getByRole('button', { name: 'Cancel upload', exact: true });
+    await cancelUpload.waitFor();
     await p.getByLabel('Search transfers').fill('missing');
     await p.getByText('No matching transfers').waitFor();
+    assert.equal(await cancelUpload.count(), 0);
     await p.getByLabel('Search transfers').fill('shared storage');
-    await p.getByRole('button', { name: 'Upload actions', exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Download partial file' }).waitFor();
-    await p.keyboard.press('Escape');
+    await cancelUpload.waitFor();
     await p.getByLabel('Clear search').click();
     const pending = await (await p.request.get(url + '/api/v1/uploads')).json();
-    await p.getByRole('button', { name: 'Upload actions', exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Cancel upload' }).click();
+    await cancelUpload.press('Enter');
     await p.getByText('Keep transfer').click();
-    await p.locator('[aria-label="Upload actions"]:focus').waitFor();
+    await p.locator('[aria-label="Cancel upload"]:focus').waitFor();
     if (length <= 32) {
         await p.locator('.pick input').setInputFiles({
             name: 'smaller.bin',
@@ -2928,8 +2925,7 @@ try {
     await backToFiles(p);
     await p.route('**/api/v1/uploads', (route) => route.fulfill({ json: pending }), { times: 1 });
     await openTransfers(p);
-    await p.getByRole('button', { name: 'Upload actions', exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Cancel upload' }).click();
+    await cancelUpload.click();
     const cancelled = p.waitForResponse(
         (r) => r.request().method() === 'DELETE' && r.url().endsWith('?cancel'),
     );
@@ -3005,7 +3001,9 @@ try {
     );
     await screenshot(p, 'heading-font');
     await link('Server').click();
-    await checkCheckboxLabels(p);
+    await p.getByRole('tab', { name: 'Browsing' }).click();
+    await checkCheckboxLabels(p.locator('#server-panel'));
+    await p.getByRole('tab', { name: 'General' }).click();
     await p.getByLabel('Default storage limit').selectOption('custom');
     await p.getByLabel('Storage amount').fill('15');
     await p.getByRole('button', { name: 'Save', exact: true }).click();

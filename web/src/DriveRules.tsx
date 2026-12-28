@@ -10,6 +10,7 @@ type Rules = {
     Browsing: BrowseDefaults | null;
     Revision: number;
     Retention: number;
+    Deduplication: 'automatic' | 'hardlink' | 'disabled';
     HideHidden: boolean;
     Live: boolean;
     SharePhotoFlags: boolean;
@@ -338,6 +339,12 @@ export function DriveRules({
     busy: boolean;
 }) {
     const { draft, patch, reset, error } = rules;
+    const deduplicationHint = useId();
+    const deduplication = useRef<HTMLSelectElement>(null);
+    useLayoutEffect(() => {
+        if (draft?.Deduplication === 'hardlink' && document.activeElement === deduplication.current)
+            document.getElementById(deduplicationHint)?.scrollIntoView({ block: 'nearest' });
+    }, [draft?.Deduplication, deduplicationHint]);
     const folders = draft?.Folders ?? [];
     function update(index: number, changes: Partial<FolderRule>) {
         patch({ Folders: folders.map((f, i) => (i === index ? { ...f, ...changes } : f)) });
@@ -416,6 +423,39 @@ export function DriveRules({
                         <BrowseFields value={draft.Browsing} change={(Browsing) => patch({ Browsing })} />
                     )}
                     <h2>Uploads</h2>
+                    <label>
+                        Deduplication
+                        <Select
+                            ref={deduplication}
+                            aria-describedby={deduplicationHint}
+                            value={draft.Deduplication}
+                            onChange={(e) =>
+                                patch({ Deduplication: e.target.value as Rules['Deduplication'] })
+                            }
+                        >
+                            <option value="automatic">Automatic</option>
+                            <option value="hardlink">Hard links</option>
+                            <option value="disabled">Disabled</option>
+                        </Select>
+                    </label>
+                    <small id={deduplicationHint} className="scroll-mb-24" aria-live="polite">
+                        {draft.Deduplication === 'hardlink' ? (
+                            <>
+                                <b>
+                                    Editing a linked file in place outside Lunaris changes every linked copy.
+                                </b>{' '}
+                                Use only on drives managed by Lunaris. If cloning is unavailable, matching
+                                uploads by the same owner can share a hard link.
+                            </>
+                        ) : draft.Deduplication === 'disabled' ? (
+                            'Store a full copy of each duplicate. Lunaris can still skip uploading matching bytes.'
+                        ) : (
+                            'Clone matching files when the filesystem supports it. Otherwise, make a full copy. Each file can be edited independently.'
+                        )}
+                        {rules.saved?.Deduplication === 'hardlink' && draft.Deduplication !== 'hardlink'
+                            ? ' Existing hard links stay linked.'
+                            : ''}
+                    </small>
                     <label>
                         Organize browser and guest uploads
                         <Select value={draft.Organize} onChange={(e) => patch({ Organize: e.target.value })}>

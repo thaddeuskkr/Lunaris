@@ -289,7 +289,7 @@ func (s *Server) publishGuest(v volume, j job, target string, st fs.FileInfo, pr
 	// Atomic link creation never overwrites. Return the same response on
 	// collisions so an upload-only visitor does not learn existing names.
 	v.inspect(target, true)
-	j.checkStage(v, st)
+	j.checkStage(v, st, false)
 	check(v.Root.MkdirAll(path.Dir(target), 0750))
 	dst := target
 	for i := 1; ; i++ {

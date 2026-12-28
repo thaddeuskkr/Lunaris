@@ -60,7 +60,6 @@ type Settings struct {
 	DefaultStorageLimit int64
 	ThumbnailCacheMB    int64
 	RAWPreviews         RawPreviewSettings
-	Deduplicate         bool
 	Browsing            BrowseDefaults
 	OIDC                Identity
 	Appearance          Appearance

@@ -69,7 +69,6 @@ type Settings = {
     ThumbnailCacheMB: number;
     RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
     Browsing: Profile['browsing'];
-    Deduplicate: boolean;
     Appearance: Appearance;
     OIDC: Identity;
 };
@@ -735,8 +734,7 @@ function serverChanges(initial: Settings, current: Settings) {
     return {
         General:
             Number(initial.SessionHours !== current.SessionHours) +
-            Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
-            Number(initial.Deduplicate !== current.Deduplicate),
+            Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit),
         Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
         'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
         Browsing: changed(initial.Browsing, current.Browsing),
@@ -961,7 +959,6 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             saved.ThumbnailCacheMB,
             (x) => (x ? x + ' MB' : 'Off'),
         ),
-        Deduplicate: merge('Deduplicate storage', base.Deduplicate, mine.Deduplicate, saved.Deduplicate),
     };
     return { settings, enabled: active, conflicts };
 }
@@ -1746,18 +1743,6 @@ export function ServerSettings({
                                     <small>
                                         Applies to each account unless a group or user limit overrides it. Set
                                         overrides under Groups and Users.
-                                    </small>
-                                    <label>
-                                        <input
-                                            type="checkbox"
-                                            checked={c.Deduplicate}
-                                            onChange={(e) => edit({ Deduplicate: e.target.checked })}
-                                        />
-                                        Deduplicate storage with hard links
-                                    </label>
-                                    <small>
-                                        Only identical uploads by the same user on the same volume are
-                                        eligible. External edits to linked files affect all linked names.
                                     </small>
                                 </>
                             )}

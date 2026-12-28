@@ -15,7 +15,7 @@ import (
 )
 
 const textLimit = 1 << 20
-const tailLimit = 64 << 10
+const descriptionLimit = 64 << 10
 
 func (s *Server) textRoutes() {
 	s.storageRoute("GET /api/v1/files/{id}/text", s.readText)
@@ -38,36 +38,24 @@ func textName(p string) bool {
 
 func validText(b []byte) bool { return utf8.Valid(b) && bytes.IndexByte(b, 0) == -1 }
 
-// Bound both normal preview and live tail reads. Discard only incomplete
-// UTF-8 at the cut boundary. Invalid bytes elsewhere must never be replaced.
-func textWindow(v volume, p string, st fs.FileInfo, limit int64, tail bool) []byte {
+// Discard only incomplete UTF-8 at the preview limit. Invalid bytes
+// elsewhere must never be replaced.
+func textWindow(v volume, p string, st fs.FileInfo, limit int64) []byte {
 	f, e := v.Root.Open(p)
 	check(e)
 	defer f.Close()
 	info, e := f.Stat()
 	check(e)
 	require(os.SameFile(st, info) && info.Mode().IsRegular(), 409, "File changed. Reload to continue.")
-	offset := int64(0)
-	if tail {
-		offset = max(0, info.Size()-limit)
-	}
 	b := make([]byte, min(info.Size(), limit))
-	n, e := f.ReadAt(b, offset)
+	n, e := f.ReadAt(b, 0)
 	if e != io.EOF {
 		check(e)
 	}
-	b = b[:n]
-	if offset > 0 {
-		for len(b) > 0 && !utf8.RuneStart(b[0]) {
-			b = b[1:]
-		}
-	}
-	if !tail {
-		after, e := f.Stat()
-		check(e)
-		require(linkIdentity(after) == linkIdentity(st) && int64(n) == min(info.Size(), limit), 409, "File changed. Reload to continue.")
-	}
-	if tail || info.Size() > limit {
+	after, e := f.Stat()
+	check(e)
+	require(linkIdentity(after) == linkIdentity(st) && n == len(b), 409, "File changed. Reload to continue.")
+	if info.Size() > limit {
 		for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
 			if utf8.RuneStart(b[i]) {
 				if !utf8.FullRune(b[i:]) {
@@ -89,23 +77,17 @@ func textVersion(v volume, p string, st fs.FileInfo, data []byte) string {
 func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 	v, p, st := s.linkedItem(u, r.PathValue("id"), List|Read)
 	require(!st.IsDir() && textName(p), 415, "Choose a text file")
-	tail := r.URL.Query().Get("tail") == "1"
 	limit := int64(textLimit)
-	if tail {
-		limit = tailLimit
-	} else if r.URL.Query().Get("preview") == "1" {
+	if r.URL.Query().Get("preview") == "1" {
 		limit = 256 << 10
 	}
-	data := textWindow(v, p, st, limit, tail)
+	data := textWindow(v, p, st, limit)
 	require(validText(data), 415, "This file is not UTF-8 text.")
 	version := textVersion(v, p, st, data)
-	if tail && r.URL.Query().Get("after") == version {
-		respond(w, object{"unchanged": true})
-		return
-	}
 	truncated := st.Size() > limit
+	editable := !truncated && v.permits(p, Write|Delete)
 	var warning string
-	if !tail && !truncated && v.permits(p, Write|Delete) {
+	if editable {
 		links := s.linkLocations(v.ID)
 		if links.linked[p] {
 			warning = "Saving replaces this file and may invalidate public links."
@@ -115,7 +97,7 @@ func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 		}
 	}
 	respond(w, object{"warning": strings.TrimSpace(warning), "text": string(data), "revision": version, "truncated": truncated, "size": st.Size(),
-		"editable": !tail && !truncated && v.permits(p, Write|Delete)})
+		"editable": editable})
 }
 
 // Fixed immediate children only. Never interpret arbitrary user HTML as a
@@ -133,7 +115,7 @@ func (s *Server) description(w http.ResponseWriter, r *http.Request, u user) {
 		if e != nil || st == nil || st.Size() == 0 {
 			continue
 		}
-		b := textWindow(v, file, st, tailLimit, false)
+		b := textWindow(v, file, st, descriptionLimit)
 		if !validText(b) {
 			continue
 		}
@@ -141,7 +123,7 @@ func (s *Server) description(w http.ResponseWriter, r *http.Request, u user) {
 		it := liveItem(file, st)
 		it.Rights = v.rightsAt(file)
 		s.tx(func(t *sql.Tx) { it.ID = fileID(t, v.ID, file) })
-		respond(w, object{"name": name, "item": it, "text": string(b), "truncated": st.Size() > tailLimit})
+		respond(w, object{"name": name, "item": it, "text": string(b), "truncated": st.Size() > descriptionLimit})
 		return
 	}
 	respond(w, object{})
@@ -172,7 +154,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 		v, p, st = s.linkedItem(current, id, rights)
 		require(v.ID == j.Volume && p == j.Path && !st.IsDir() && st.Size() <= textLimit, 412, "File changed. Reload before saving.")
 		check(r.Context().Err())
-		original := textWindow(v, p, st, textLimit, false)
+		original := textWindow(v, p, st, textLimit)
 		require(validText(original), 415, "This file is not UTF-8 text.")
 		require(expected == `"`+textVersion(v, p, st, original)+`"`, 412, "File changed. Copy your edits before reloading.")
 		return current
@@ -214,7 +196,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 	check(e)
 	require(os.SameFile(stage, info) && stamp(stage) == stamp(info) && info.Size() == j.Size && stage.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
 	j.edit = true
-	s.publishVerified(r.Context(), current, v, j, f, info)
+	s.publishVerified(r.Context(), current, v, j, f, info, "")
 	saved, e := f.Stat()
 	check(e)
 	respond(w, object{"revision": textVersion(v, p, saved, data), "size": saved.Size(), "modified": saved.ModTime().UnixMilli()})

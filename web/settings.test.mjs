@@ -18,6 +18,17 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     const home = volumes.find((v) => v.Personal).ID;
     const rules = (id) => api('rules?volume=' + id);
     const retention = p.getByLabel('Keep deleted files');
+    const dedup = p.getByRole('combobox', { name: 'Deduplication', exact: true });
+    const chooseHardLinks = async () => {
+        await dedup.focus();
+        await dedup.selectOption('hardlink');
+        const warning = p.getByText(/Editing a linked file in place/);
+        await warning.waitFor();
+        await waitChanges(1);
+        const hint = await warning.locator('..').boundingBox();
+        assert(hint.y + hint.height <= (await bar.boundingBox()).y, 'Save bar covers warning');
+        assert(await warning.evaluate((el) => el.scrollWidth <= el.clientWidth), 'Warning clipped');
+    };
     const organize = p.getByLabel('Organize browser');
     const desktop = p.getByLabel('Desktop notification');
     const sound = p.getByLabel('Play a sound');
@@ -87,6 +98,11 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     assert.equal((await stored()).sound, false);
     await p.goto(url + '/settings/account');
     await p.locator('summary').filter({ hasText: 'Private files' }).click();
+    assert.equal(await dedup.inputValue(), 'automatic');
+    await chooseHardLinks();
+    await shot(p, 'private-hard-links');
+    await dismiss();
+    assert.equal(await dedup.inputValue(), 'automatic');
     await retention.selectOption('90');
     await organize.selectOption('month');
     await waitChanges(2);
@@ -95,9 +111,11 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     assert.equal(await retention.inputValue(), '0');
     assert.equal(await organize.inputValue(), '');
     await retention.selectOption('7');
-    await waitChanges(1);
+    await dedup.selectOption('disabled');
+    await waitChanges(2);
     await save();
     assert.equal((await rules(home)).Retention, 7);
+    assert.equal((await rules(home)).Deduplication, 'disabled');
     await api('admin/group', { name: 'Staff' });
     await p.goto(url + '/admin/volumes');
     await p.locator('.admin-list button').filter({ hasText: 'Projects' }).click();
@@ -106,6 +124,7 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
             await p.locator('summary').filter({ hasText: 'Drive rules' }).click();
     };
     await expand();
+    assert.equal(await dedup.inputValue(), 'automatic');
     await retention.selectOption('30');
     await p.getByLabel('Let readers see').check();
     await waitChanges(2);
@@ -125,6 +144,17 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     assert.equal((await rules(vid)).Retention, 0);
     await p.setViewportSize({ width: 375, height: 760 });
     await p.emulateMedia({ colorScheme: 'dark' });
+    await chooseHardLinks();
+    await shot(p, 'shared-hard-links');
+    await save('Save details');
+    assert.equal((await rules(vid)).Deduplication, 'hardlink');
+    assert.equal((await rules(home)).Deduplication, 'disabled');
+    await expand();
+    await dedup.selectOption('automatic');
+    await p.getByText(/Existing hard links stay linked/).waitFor();
+    await dismiss();
+    await expand();
+    assert.equal(await dedup.inputValue(), 'hardlink');
     await retention.selectOption('7');
     await p.getByLabel('Let readers see').check();
     await waitChanges(2);
@@ -147,6 +177,7 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     await bar.getByText('Access also unsaved').waitFor();
     await save('Save details');
     assert.equal((await rules(vid)).Retention, 7);
+    assert.equal((await rules(vid)).Deduplication, 'hardlink');
     assert.equal((await rules(vid)).Live, true);
     assert.equal((await api('me')).volumes.find((v) => v.ID === vid).Name, 'Archive');
     await expand();

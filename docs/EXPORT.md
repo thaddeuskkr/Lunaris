@@ -1,4 +1,4 @@
-# Download archives and follow folder updates
+# Download and extract archives
 
 ## Download an archive
 
@@ -37,16 +37,6 @@ Send the same JSON to either archive route. The optional `format` is `zip` by de
 - `POST /api/v1/archives` returns a temporary ID. Use `GET /api/v1/archives/{id}` within two minutes as the same signed-in user. Access is checked again before downloading.
 
 Use the [v1 API](API.md) authentication and mutation headers. The download filename uses the configured app name and selected extension.
-
-## Subscribe to a folder
-
-1. Open the folder or drive root in Lunaris. Clear any selection and choose **Details → Access → Copy folder RSS link**. You can also copy a folder’s feed from its row menu under private links. The link uses your current hidden-file setting.
-2. In **Settings → My account → App passwords**, create a **Read only** app password restricted to this drive. A reader with this password can access readable files on that drive. Use a trusted reader and revoke the password when you stop using it.
-3. Add the copied URL as an authenticated RSS subscription. Choose HTTP Basic authentication, enter the literal username `lunaris` and supply the app password in the reader's password field. Use HTTPS. Never put a password or token in the URL.
-
-The RSS 2.0 feed lists up to 100 recently modified files directly inside that folder, newest first. An updated file gets a new entry identifier. Links open the item in the browser and require sign-in. The feed contains file names and modification dates. File contents, subfolders, deletion history and public download credentials are excluded.
-
-The endpoint is `GET /api/v1/feed?volume=DRIVE_ID&path=FOLDER`. URL-encode the drive-relative folder path and omit it for the root. Add `hidden=1` to include ordinary dotfiles where the drive permits them. List and Read are required. Readers can send the read-only, single-drive app password via Basic or Bearer authentication. A signed-in browser can open the feed with its session cookie. The endpoint supports conditional requests via ETag and If-None-Match. Basic and Bearer authentication here use the [same HTTPS and trusted proxy checks as WebDAV](PROTOCOLS.md#webdav). WebDAV itself can stay disabled.
 
 ## Browse and extract
 

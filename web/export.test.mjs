@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { exercise } from './testserver.mjs';
 
-await exercise('export', async ({ p, shot, storage, vid, url }) => {
+await exercise('export', async ({ p, shot, storage, url }) => {
     const button = (name) => p.getByRole('button', { name, exact: true });
     const item = (name) => p.getByRole('menuitem', { name, exact: true });
     const open = () => button('Actions for notes.txt').click();
@@ -12,7 +12,6 @@ await exercise('export', async ({ p, shot, storage, vid, url }) => {
     const folder = 'Updates & news';
     await mkdir(join(storage, folder));
     await writeFile(join(storage, folder, 'notes.txt'), 'Archive test');
-    await p.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: url });
     await p.goto(url);
     await button('Projects').click();
     await p.getByLabel(folder, { exact: true }).click();
@@ -39,23 +38,6 @@ await exercise('export', async ({ p, shot, storage, vid, url }) => {
     }
     await p.keyboard.press('Escape');
     await button('Clear selection').click();
-    await button('Toggle details').click();
-    await p
-        .locator('.access-summary')
-        .getByText(/read-only app password/)
-        .waitFor();
-    await shot(p, 'folder-feed');
-    await button('Copy folder RSS link').click();
-    await button('Toggle details').click();
-    const feed = new URL(await p.evaluate(() => navigator.clipboard.readText()));
-    assert.equal(feed.origin, url);
-    assert.equal(feed.pathname, '/api/v1/feed');
-    assert.equal(feed.searchParams.get('volume'), vid);
-    assert.equal(feed.searchParams.get('path'), folder);
-    assert.deepEqual([...feed.searchParams.keys()].sort(), ['hidden', 'path', 'volume']);
-    const response = await p.request.get(feed.href);
-    assert.equal(response.status(), 200);
-    assert.match(await response.text(), /<title>notes.txt<\/title>/);
     await p.setViewportSize({ width: 390, height: 780 });
     await p.emulateMedia({ colorScheme: 'dark' });
     await open();

@@ -43,7 +43,7 @@ func deviceEndpoint(r *http.Request) bool {
 		"GET /api/v1/files/{id}/waveform", "GET /api/v1/files/{id}/stream",
 		"POST /api/v1/uploads/plan", "POST /api/v1/uploads", "GET /api/v1/uploads",
 		"GET /api/v1/uploads/{id}", "PUT /api/v1/uploads/{id}/{index}",
-		"POST /api/v1/uploads/{id}/finish", "GET /api/v1/uploads/{id}/content",
+		"POST /api/v1/uploads/{id}/finish",
 		"DELETE /api/v1/uploads/{id}", "POST /api/v1/prune", "POST /api/v1/archive",
 		"POST /api/v1/archives", "GET /api/v1/archives/{id}":
 		return true
