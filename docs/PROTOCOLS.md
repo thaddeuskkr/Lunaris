@@ -16,7 +16,7 @@ Set `LUNARIS_WEBDAV=1`. Use the same origin as the website with `/dav/` appended
 
 HTTP Basic authentication sends a reusable secret. Use an HTTPS public origin and terminate TLS at your [reverse proxy](../README.md#reverse-proxy-with-caddy). Keep the backend listener private. Preserve the Host, Authorization and Destination headers, forward WebDAV methods and replace any incoming `X-Forwarded-Proto` value with the actual client scheme. Allow streaming request bodies of the desired size.
 
-With an HTTPS public origin, Lunaris accepts a single `X-Forwarded-Proto: https` from loopback, the configured Unix socket or an immediate proxy IP set in `LUNARIS_TRUSTED_PROXY` or `LUNARIS_DAV_PROXY`. The latter grants WebDAV transport trust only. Limit socket access to the proxy and Lunaris. Plain HTTP is accepted only with a loopback public URL, loopback Host and loopback TCP peer.
+With [automatic or configured origins](../README.md#public-origins), WebDAV still requires evidence of HTTPS before issuing a Basic challenge. Lunaris accepts a single `X-Forwarded-Proto: https` from loopback, the configured Unix socket, any direct peer matching [`LUNARIS_TRUSTED_PROXIES`](../README.md#trusted-proxies) or the single IP set in `LUNARIS_DAV_PROXY`. The latter grants WebDAV transport trust only. Limit socket access to the proxy and Lunaris. Plain HTTP requires a loopback public origin, loopback Host and loopback TCP peer.
 
 Try this from a terminal. curl prompts for the app password.
 

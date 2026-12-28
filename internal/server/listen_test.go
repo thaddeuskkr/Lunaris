@@ -7,20 +7,22 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
 )
 
-func TestTrustedProxy(t *testing.T) {
+func TestTrustedProxies(t *testing.T) {
 	t.Setenv("LUNARIS_LISTEN", "127.0.0.1:8080")
 	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example.com")
 	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
 	t.Setenv("LUNARIS_STORAGE_BASE", "")
-	t.Setenv("LUNARIS_TRUSTED_PROXY", "192.0.2.1")
+	t.Setenv("LUNARIS_TRUSTED_PROXIES", "192.0.2.1")
 	s := &Server{Config: environment()}
 	r := httptest.NewRequest("OPTIONS", "http://files.example.com/dav/", nil)
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.RemoteAddr = "192.0.2.1:1234"
-	if !s.basicTransport(r) {
+	if !s.forwardedHTTPS(r, true) {
 		t.Fatal("rejected trusted HTTPS proxy")
 	}
 	for _, tc := range []struct {
@@ -41,18 +43,18 @@ func TestTrustedProxy(t *testing.T) {
 	}
 	r.RemoteAddr = "192.0.2.2:1234"
 	r.Header.Set("X-Forwarded-For", "127.0.0.1")
-	if s.basicTransport(r) || s.Config.passwordPeer(r) != "192.0.2.2" {
+	if s.forwardedHTTPS(r, true) || s.Config.passwordPeer(r) != "192.0.2.2" {
 		t.Fatal("trusted forwarded headers from another peer")
 	}
 	s.protocols.proxy = net.ParseIP("192.0.2.2")
-	if !s.basicTransport(r) || s.Config.passwordPeer(r) != "192.0.2.2" {
+	if !s.forwardedHTTPS(r, true) || s.forwardedHTTPS(r, false) || s.Config.passwordPeer(r) != "192.0.2.2" {
 		t.Fatal("WebDAV-only trust changed")
 	}
 	t.Setenv("LUNARIS_LISTEN", "unix:/run/lunaris.sock")
-	t.Setenv("LUNARIS_TRUSTED_PROXY", "unix")
+	t.Setenv("LUNARIS_TRUSTED_PROXIES", "unix")
 	s.Config = environment()
 	r.RemoteAddr = "unix"
-	if s.basicTransport(r) || s.Config.passwordPeer(r) != "" {
+	if s.forwardedHTTPS(r, true) || s.Config.passwordPeer(r) != "" {
 		t.Fatal("trusted Unix address text without a socket")
 	}
 	local := &net.UnixAddr{Net: "unix", Name: s.Config.Listen.Socket}
@@ -60,10 +62,84 @@ func TestTrustedProxy(t *testing.T) {
 	if got := s.Config.passwordPeer(r); got != "127.0.0.1" {
 		t.Fatal(got)
 	}
-	s.Config.TrustedProxy = ""
+	s.Config.trustedProxies = proxyTrust{}
 	if got := s.Config.passwordPeer(r); got != "unix" {
 		t.Fatal("trusted forwarded IP by default")
 	}
+}
+
+func TestTrustedProxyRanges(t *testing.T) {
+	t.Setenv("LUNARIS_LISTEN", ":8080")
+	t.Setenv("LUNARIS_PUBLIC_URL", "")
+	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
+	t.Setenv("LUNARIS_STORAGE_BASE", "")
+	t.Setenv("LUNARIS_TRUSTED_PROXIES", "192.0.2.5, 192.0.2.16/29, 198.51.100.10 - 198.51.100.20, 2001:db8::/126, 2001:db8::a-2001:db8::f, ::ffff:203.0.113.8/126")
+	s := &Server{Config: environment()}
+	r := httptest.NewRequest("GET", "http://files.example/api/v1/me", nil)
+	r.Header.Set("X-Forwarded-Proto", "https")
+	// A forwarded address inside a trusted range cannot grant trust to a peer.
+	const forwarded = "192.0.2.18"
+	r.Header.Set("X-Forwarded-For", forwarded)
+	for _, tc := range []struct {
+		ip      string
+		trusted bool
+	}{
+		{"192.0.2.5", true}, {"192.0.2.6", false},
+		{"192.0.2.15", false}, {"192.0.2.16", true}, {"192.0.2.23", true}, {"192.0.2.24", false},
+		{"198.51.100.9", false}, {"198.51.100.10", true}, {"198.51.100.14", true},
+		{"198.51.100.20", true}, {"198.51.100.21", false},
+		{"2001:db8::3", true}, {"2001:db8::4", false}, {"2001:db8::a", true},
+		{"2001:db8::f", true}, {"2001:db8::10", false},
+		{"::ffff:192.0.2.17", true}, {"203.0.113.11", true}, {"203.0.113.12", false},
+	} {
+		r.RemoteAddr = net.JoinHostPort(tc.ip, "1234")
+		if s.forwardedHTTPS(r, false) != tc.trusted || s.forwardedHTTPS(r, true) != tc.trusted {
+			t.Errorf("wrong HTTPS trust for %s", tc.ip)
+		}
+		want := tc.ip
+		if tc.trusted {
+			want = forwarded
+		}
+		if got := s.Config.passwordPeer(r); got != want {
+			t.Errorf("peer %s: password limiter got %s, want %s", tc.ip, got, want)
+		}
+	}
+	r.RemoteAddr = "192.0.2.17:1234"
+	r.Header.Add("X-Forwarded-For", "192.0.2.19")
+	r.Header.Add("X-Forwarded-Proto", "https")
+	if s.forwardedHTTPS(r, false) || s.Config.passwordPeer(r) != "192.0.2.17" {
+		t.Fatal("accepted ambiguous forwarding headers")
+	}
+}
+
+func TestInvalidTrustedProxies(t *testing.T) {
+	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
+	t.Setenv("LUNARIS_STORAGE_BASE", "")
+	t.Setenv("LUNARIS_PUBLIC_URL", "")
+	t.Setenv("LUNARIS_LISTEN", ":8080")
+	reject := func(value string) {
+		t.Helper()
+		t.Setenv("LUNARIS_TRUSTED_PROXIES", value)
+		s, err := New(fstest.MapFS{})
+		if err == nil {
+			s.Close()
+			t.Fatalf("accepted %q", value)
+		}
+		if !strings.Contains(err.Error(), "LUNARIS_TRUSTED_PROXIES") {
+			t.Fatalf("wrong error for %q: %v", value, err)
+		}
+	}
+	for _, value := range []string{
+		"unix", "unix,127.0.0.1", "localhost", "192.0.2.1:80", "192.0.2.1,", ",192.0.2.1",
+		"192.0.2.1, ,192.0.2.2", "192.0.2.1,broken", "0.0.0.0", "::", "0.0.0.0/0", "::/0",
+		"192.0.2.1/33", "2001:db8::/129", "::ffff:192.0.2.1/64", "fe80::1%en0",
+		"192.0.2.2-192.0.2.1", "192.0.2.1-", "192.0.2.1-2001:db8::1",
+	} {
+		reject(value)
+	}
+	t.Setenv("LUNARIS_LISTEN", "unix:/run/lunaris.sock")
+	reject("192.0.2.0/24")
+	reject("unix,192.0.2.1")
 }
 
 func TestParseListen(t *testing.T) {

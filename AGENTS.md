@@ -27,12 +27,12 @@ For isolated live development after the first build, use two terminals with port
 ```sh
 dev=$(mktemp -d) && mkdir "$dev/storage" && echo "$dev/storage" && \
   LUNARIS_DATA_DIR="$dev/data" LUNARIS_STORAGE_BASE="$dev/storage" \
-  LUNARIS_LISTEN=127.0.0.1:8080 LUNARIS_PUBLIC_URL=http://127.0.0.1:5173 go run .
+  LUNARIS_LISTEN=127.0.0.1:8080 go run .
 # Second terminal
 (cd web && npm run dev -- --host 127.0.0.1)
 ```
 
-Browse the exact Vite origin above. `web/vite.config.ts` proxies only `/api` to port 8080. A different origin can break mutations, cookies or OIDC callbacks. Check branded HTML and direct admin URLs against the embedded server too.
+Browse the Vite origin with `LUNARIS_PUBLIC_URL` unset. `web/vite.config.ts` proxies only `/api` to port 8080 and preserves Host for origin checks and OIDC callbacks. Check branded HTML and direct admin URLs against the embedded server too.
 
 ## Follow a change through the stack
 

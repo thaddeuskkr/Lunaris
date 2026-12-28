@@ -56,7 +56,7 @@ func testProposedIdentity(f *fixture, policy Identity, setAuth func(url.Values))
 		dest, err := url.Parse(result.URL)
 		check(err)
 		q := dest.Query()
-		if !strings.HasPrefix(q.Get("state"), "test-") || q.Get("redirect_uri") != f.s.Config.URL+"/api/v1/oidc/callback" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Has("client_secret") {
+		if !strings.HasPrefix(q.Get("state"), "test-") || q.Get("redirect_uri") != f.origin+"/api/v1/oidc/callback" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Has("client_secret") {
 			f.Fatal("invalid provider test redirect")
 		}
 		setAuth(q)
@@ -64,10 +64,13 @@ func testProposedIdentity(f *fixture, policy Identity, setAuth func(url.Values))
 		stranger := *f
 		stranger.cookie = ""
 		stranger.call("GET", callback, nil, 403)
-		send := func() *httptest.ResponseRecorder {
+		send := func(host string) *httptest.ResponseRecorder {
 			req := f.request("GET", callback, nil)
+			if host != "" {
+				req.Host = host
+			}
 			for _, c := range start.Result().Cookies() {
-				if c.Name != "setup_test" || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Value == f.s.SetupToken() {
+				if c.Name != "setup_test" || !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode || c.Value == f.s.SetupToken() {
 					f.Fatal("unexpected cookie in sign-in test")
 				}
 				req.AddCookie(c)
@@ -76,11 +79,14 @@ func testProposedIdentity(f *fixture, policy Identity, setAuth func(url.Values))
 			f.s.ServeHTTP(w, req)
 			return w
 		}
-		out := send()
+		if send("other.example").Code != 403 {
+			f.Fatal("sign-in test accepted a different domain")
+		}
+		out := send("")
 		if out.Code != tc.status || !strings.Contains(out.Body.String(), tc.expected) || len(out.Result().Cookies()) != 0 || (out.Code == 200 && !strings.Contains(out.Body.String(), "<dd>operators</dd>")) {
 			f.Fatalf("test result %d %s", out.Code, out.Body)
 		}
-		if send().Code != 403 || original != before() || f.s.settings.Load() != current {
+		if send("").Code != 403 || original != before() || f.s.settings.Load() != current {
 			f.Fatal("replayed test or changed live records during sign-in test")
 		}
 	}

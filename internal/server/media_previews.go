@@ -73,7 +73,7 @@ func (m *mediaService) thumbnail(ctx context.Context, in photoInput, side int) [
 			for y := range 160 {
 				c := imgcolor.RGBA{237, 240, 251, 255}
 				if x%2 == 0 && y >= 80-peak && y <= 80+peak {
-					c = imgcolor.RGBA{71, 82, 214, 255}
+					c = imgcolor.RGBA{116, 71, 220, 255}
 				}
 				img.SetRGBA(x, y, c)
 			}

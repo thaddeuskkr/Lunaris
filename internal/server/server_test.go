@@ -26,6 +26,7 @@ type fixture struct {
 	*testing.T
 	s                *Server
 	dir, vid, cookie string
+	origin           string
 }
 
 func setup(t *testing.T) *fixture {
@@ -49,6 +50,9 @@ func setup(t *testing.T) *fixture {
 	return f
 }
 func (f *fixture) restart() {
+	if f.origin == "" {
+		f.origin = "http://127.0.0.1:8080"
+	}
 	if f.s != nil {
 		f.s.Close()
 	}
@@ -63,7 +67,7 @@ func (f *fixture) request(method, path string, body any) *http.Request {
 	} else if body != nil {
 		b, _ = json.Marshal(body)
 	}
-	r := httptest.NewRequest(method, "/api/v1/"+path, bytes.NewReader(b))
+	r := httptest.NewRequest(method, f.origin+"/api/v1/"+path, bytes.NewReader(b))
 	r.Header.Set("X-Lunaris", "1")
 	r.AddCookie(&http.Cookie{Name: "lunaris", Value: f.cookie})
 	return r

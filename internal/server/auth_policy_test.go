@@ -39,9 +39,9 @@ func TestRequestIdentity(t *testing.T) {
 		want   int
 	}{
 		{"native", nil, 204},
-		{"browser", http.Header{"Origin": {f.s.Config.URL}, "Sec-Fetch-Site": {"same-origin"}}, 204},
+		{"browser", http.Header{"Origin": {f.origin}, "Sec-Fetch-Site": {"same-origin"}}, 204},
 		{"other origin", http.Header{"Origin": {"https://other.example"}}, 403},
-		{"ambiguous origin", http.Header{"Origin": {f.s.Config.URL, f.s.Config.URL}}, 403},
+		{"ambiguous origin", http.Header{"Origin": {f.origin, f.origin}}, 403},
 		{"other site", http.Header{"Sec-Fetch-Site": {"cross-site"}}, 403},
 		{"sibling origin", http.Header{"Sec-Fetch-Site": {"same-site"}}, 403},
 		{"ambiguous metadata", http.Header{"Sec-Fetch-Site": {"same-origin", "none"}}, 403},

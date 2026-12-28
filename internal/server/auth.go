@@ -31,8 +31,8 @@ func password(p string) string {
 	check(err)
 	return string(hash)
 }
-func (s *Server) cookie(w http.ResponseWriter, name, val string, seconds int) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", HttpOnly: true, Secure: strings.HasPrefix(s.Config.URL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: seconds})
+func setCookie(w http.ResponseWriter, r *http.Request, name, val string, seconds int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: val, Path: "/", HttpOnly: true, Secure: secureOrigin(r), SameSite: http.SameSiteLaxMode, MaxAge: seconds})
 }
 
 // Authentication cookies must identify one browser credential. Different
@@ -94,15 +94,15 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, id, localH
 	n, err := res.RowsAffected()
 	check(err)
 	require(n == 1, 401, "Sign in again")
-	s.cookie(w, "lunaris", key, life)
+	setCookie(w, r, "lunaris", key, life)
 	s.audit(id, "Sign in", "")
 }
 
 // Only a single, explicitly trusted hop can supply the password limiter's
 // client IP. Ambiguous chains fall back to the shared peer budget.
 func (c Config) passwordPeer(r *http.Request) string {
-	peer := c.peer(r)
-	if peer != "" && peer == c.TrustedProxy {
+	peer, trusted := c.peer(r)
+	if trusted {
 		if values := r.Header.Values("X-Forwarded-For"); len(values) == 1 {
 			if ip := net.ParseIP(strings.TrimSpace(values[0])); ip != nil {
 				return ip.String()
@@ -137,7 +137,7 @@ func (s *Server) authRoutes() {
 		c := s.settings.Load()
 		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance}
 		if c.Revision == 0 {
-			result["callback"] = s.Config.URL + "/api/v1/oidc/callback"
+			result["callback"] = callbackURL(r)
 			result["hasVolumes"] = s.exists("SELECT 1 FROM volumes LIMIT 1")
 			result["hasHomes"] = s.exists("SELECT 1 FROM homes LIMIT 1")
 			result["hasAdmin"] = s.hasLocalAdmin()
@@ -189,7 +189,7 @@ func (s *Server) authRoutes() {
 			s.audit(actor.ID, "Sign out", "")
 		}
 		run(s.db, "DELETE FROM sessions WHERE id=?", session(r))
-		s.cookie(w, "lunaris", "", -1)
+		setCookie(w, r, "lunaris", "", -1)
 		respond(w, true)
 	})
 	s.route("GET /api/v1/sessions", func(w http.ResponseWriter, r *http.Request, u user) {
@@ -256,9 +256,22 @@ func (s *Server) discover(o Identity) identityProvider {
 	defer cancel()
 	p, err := oidc.NewProvider(discovery, o.Issuer)
 	require(err == nil, 400, "OIDC discovery failed. Check the issuer URL and its TLS certificate.")
-	cfg := oauth2.Config{ClientID: o.Client, ClientSecret: o.Secret, Endpoint: p.Endpoint(), RedirectURL: s.Config.URL + "/api/v1/oidc/callback", Scopes: o.Scopes}
+	cfg := oauth2.Config{ClientID: o.Client, ClientSecret: o.Secret, Endpoint: p.Endpoint(), Scopes: o.Scopes}
 	verify := p.Verifier(&oidc.Config{ClientID: o.Client})
 	return identityProvider{p, cfg, verify}
+}
+
+// Discovery is shared across domains. Give each flow its own redirect URL
+// without changing the cached provider used by concurrent requests.
+func (p identityProvider) forRequest(r *http.Request) identityProvider {
+	p.config.RedirectURL = callbackURL(r)
+	return p
+}
+
+// Bind the single-use state to the exact origin, including nonstandard
+// ports, even when the browser sends the same cookies to both ports.
+func flowKey(r *http.Request, state string) string {
+	return digest(callbackURL(r) + "\x00" + state)
 }
 
 // Both login and the administrator's dry run check the same signed claims,
@@ -309,24 +322,27 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 	provider := s.discover(o)
 	mux.HandleFunc("GET /api/v1/oidc", func(w http.ResponseWriter, r *http.Request) {
 		state, nonce, verifier := token(), token(), oauth2.GenerateVerifier()
-		run(s.db, "INSERT INTO flows VALUES(?,?,?,?)", digest(state), nonce, verifier, now()+600)
-		s.cookie(w, "flow", state, 600)
+		run(s.db, "INSERT INTO flows VALUES(?,?,?,?)", flowKey(r, state), nonce, verifier, now()+600)
+		setCookie(w, r, "flow", state, 600)
 		dest := r.URL.Query().Get("return")
 		if !linkDestination.MatchString(dest) {
 			dest = "/"
 		}
-		s.cookie(w, "flow_destination", dest, 600)
-		http.Redirect(w, r, provider.config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
+		setCookie(w, r, "flow_destination", dest, 600)
+		client := provider.forRequest(r)
+		http.Redirect(w, r, client.config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusFound)
 	})
 	mux.HandleFunc("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 		defer cancel()
 		state := cookieValue(r, "flow")
 		require(state != "" && state == r.URL.Query().Get("state"), 403, "Invalid login state")
-		s.cookie(w, "flow", "", -1)
 		var nonce, verifier string
-		check(s.db.QueryRow("DELETE FROM flows WHERE id=? AND expires>? RETURNING nonce,verifier", digest(state), now()).Scan(&nonce, &verifier))
-		sub, claims, groups := provider.identify(ctx, o, r.URL.Query().Get("code"), verifier, nonce)
+		err := s.db.QueryRow("DELETE FROM flows WHERE id=? AND expires>? RETURNING nonce,verifier", flowKey(r, state), now()).Scan(&nonce, &verifier)
+		require(err != sql.ErrNoRows, 403, "Invalid login state")
+		check(err)
+		setCookie(w, r, "flow", "", -1)
+		sub, claims, groups := provider.forRequest(r).identify(ctx, o, r.URL.Query().Get("code"), verifier, nonce)
 		profile := readProfile(sub, claims)
 		if origin := pictureOrigin(profile.Picture); strings.HasPrefix(origin, "http:") && origin != pictureOrigin(o.Issuer) {
 			profile.Picture = ""
@@ -337,7 +353,7 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 		if target := cookieValue(r, "flow_destination"); linkDestination.MatchString(target) {
 			dest = target
 		}
-		s.cookie(w, "flow_destination", "", -1)
+		setCookie(w, r, "flow_destination", "", -1)
 		http.Redirect(w, r, dest, http.StatusSeeOther)
 	})
 	return mux

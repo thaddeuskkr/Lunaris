@@ -76,7 +76,14 @@ The thumbnail worker prepares all three sizes during indexing. Opening a cold fi
 
 ### Optional media tools
 
-For more formats, install patched, trusted versions of the following tools on the server's executable path, set `LUNARIS_MEDIA_TOOLS=1` and restart. Containers need the tools in the running image. The setting is off by default. Tools are detected independently. To refresh existing metadata after installation, request an index check for the drive with `POST /api/v1/index` and `{"volume":"<id>","check":true}`.
+At startup, Lunaris checks for each tool independently and uses the ones available on the server's executable path. Missing tools leave the built-in features available.
+
+Leave `LUNARIS_MEDIA_TOOLS` unset or set it to `1` or `true` to enable detection. Set it to `0` or `false` to disable external tools. An explicitly empty value also disables them. To restore the default, remove the variable entirely.
+
+- The **Lunaris Docker image** includes all three tools and the required encoders. With the [supplied Compose file](../compose.yaml), change the variable in `.env` beside `compose.yaml` and run `docker compose up -d` to recreate the service.
+- For a **standalone installation**, install patched, trusted versions of the tools you want on the server's executable path. Restart Lunaris after changing the tools or the environment.
+
+To refresh existing metadata after enabling the tools, request an index check for the drive with `POST /api/v1/index` and `{"volume":"<id>","check":true}`.
 
 | Tool | Capabilities |
 | --- | --- |

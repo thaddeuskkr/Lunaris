@@ -8,6 +8,7 @@ import {
     colourKey,
     colourNames,
     colourRoles,
+    defaultColours,
     hexColour,
     palette,
     paletteStyle,
@@ -200,7 +201,6 @@ const presets = [
     { name: 'Plum', light: ['#fbf5ff', '#813f97'], dark: ['#24192e', '#d4a1f4'] },
     { name: 'Slate', light: ['#f7f8fa', '#3c4b61'], dark: ['#15191e', '#bccce3'] },
 ] as const;
-const defaults = { light: ['#ffffff', '#4752d6'], dark: ['#191c25', '#4752d6'] } as const;
 type EditorProps = {
     value: Appearance;
     change: (a: Appearance) => void;
@@ -232,7 +232,7 @@ function PaletteEditor({ a, scheme, update }: { a: Appearance; scheme: Scheme; u
                 <Button
                     tone="quiet"
                     compact
-                    onClick={() => apply(defaults[scheme])}
+                    onClick={() => apply(defaultColours[scheme])}
                     aria-label={'Reset ' + scheme + ' colours'}
                 >
                     <RotateCcw /> Reset

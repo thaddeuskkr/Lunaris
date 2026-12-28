@@ -28,7 +28,7 @@ async function start() {
         env: {
             ...process.env,
             LUNARIS_LISTEN: addr,
-            LUNARIS_PUBLIC_URL: url,
+            LUNARIS_PUBLIC_URL: '',
             LUNARIS_DATA_DIR: join(temp, 'data'),
             LUNARIS_STORAGE_BASE: temp,
             LUNARIS_WEBDAV: '',
@@ -1959,8 +1959,10 @@ async function checkPalettes(p) {
         await p.getByText('Settings saved').waitFor();
     };
     await button('Light preview').click();
+    assert.equal(await hex('Accent').inputValue(), '7447dc');
     const light = await colour(sample);
     await button('Dark preview').click();
+    assert.equal(await hex('Accent').inputValue(), '7447dc');
     const dark = await colour(sample);
     await hex('Base').fill('#102724');
     assert.notEqual(await colour(sample), dark);
@@ -2003,6 +2005,7 @@ async function checkPalettes(p) {
     await chooseTheme(p, 'light');
     assert.equal(await colour(p.locator('.workspace')), light);
     await button('Reset dark colours').click();
+    assert.equal(await hex('Accent').inputValue(), '7447dc');
     await save();
     assert.equal(await colour(sample), dark);
     await button('Light preview').click();
@@ -2361,6 +2364,7 @@ async function checkUserPictures(issuer) {
 async function checkAccount(admin) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const encode = (data) => Buffer.from(JSON.stringify(data)).toString('base64url');
+    const origins = [url.replace('127.0.0.1', 'localhost'), url];
     let nonce, issuer;
     const provider = createHttpServer((request, response) => {
         const address = new URL(request.url, issuer);
@@ -2384,7 +2388,8 @@ async function checkAccount(admin) {
                 });
             case '/auth': {
                 nonce = address.searchParams.get('nonce');
-                const callback = new URL(url + '/api/v1/oidc/callback');
+                const callback = new URL(address.searchParams.get('redirect_uri'));
+                assert(origins.some((origin) => callback.href === origin + '/api/v1/oidc/callback'));
                 callback.searchParams.set('state', address.searchParams.get('state'));
                 callback.searchParams.set('code', 'test');
                 response.writeHead(302, { Location: callback.href });
@@ -2447,9 +2452,14 @@ async function checkAccount(admin) {
         assert(
             (await admin.request.put(settingsUrl, { data: settings, headers: { 'X-Lunaris': '1' } })).ok(),
         );
-        await p.goto(url + '/api/v1/oidc');
         const person = p.getByRole('button', { name: 'Account · Alex Taylor' });
-        await person.waitFor();
+        for (const origin of origins) {
+            await p.goto(origin);
+            await p.getByRole('link', { name: 'Sign in with Example ID' }).click();
+            await person.waitFor();
+            assert.equal(new URL(p.url()).origin, origin);
+        }
+        console.log('Verified OIDC callbacks and independent sessions on two hosts');
         const locations = p.getByRole('navigation', { name: 'Locations' });
         await locations.getByRole('button', { name: 'Private files', exact: true }).waitFor();
         await locations.getByRole('link', { name: 'Recent', exact: true }).waitFor();

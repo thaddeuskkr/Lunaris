@@ -18,14 +18,14 @@ func TestFirstSetup(t *testing.T) {
 	t.Setenv("LUNARIS_DATA_DIR", filepath.Join(root, "private"))
 	t.Setenv("LUNARIS_STORAGE_BASE", root)
 	t.Setenv("LUNARIS_PUBLIC_URL", "")
-	f := fixture{T: t}
+	f := fixture{T: t, origin: "http://127.0.0.1:9876"}
 	f.restart()
 	defer func() { f.s.Close() }()
-	if f.s.Config.URL != "http://127.0.0.1:9876" {
-		t.Fatal(f.s.Config.URL)
-	}
 	key := f.s.SetupToken()
 	info := f.call("GET", "me", nil, 200).Body.String()
+	if !strings.Contains(info, `"callback":"`+f.origin+`/api/v1/oidc/callback"`) {
+		t.Fatal("setup callback does not match the request")
+	}
 	if key == "" || strings.Contains(info, key) || !strings.Contains(info, `"setup":true`) {
 		t.Fatal("setup disclosure")
 	}
@@ -199,9 +199,17 @@ func TestLiveIdentityChanges(t *testing.T) {
 	}
 }
 func TestInvalidEnvironment(t *testing.T) {
-	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example/path")
-	if _, e := New(fstest.MapFS{}); e == nil {
-		t.Fatal("invalid public origin accepted")
+	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
+	for _, value := range []string{
+		"https://files.example/path", "https://files.example,", "https://user@files.example",
+		"https://files.example:0", "https://files.example?query", "https://files.example#",
+		"https://files.example,https://FILES.example:443", "http://[::1]:65536",
+	} {
+		t.Setenv("LUNARIS_PUBLIC_URL", value)
+		if s, e := New(fstest.MapFS{}); e == nil {
+			s.Close()
+			t.Errorf("accepted invalid public origin %q", value)
+		}
 	}
 }
 

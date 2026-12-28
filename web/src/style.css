@@ -35,17 +35,17 @@
     --tile-height: 11rem;
 
     --base: light-dark(#fff, #191c25);
-    --rail: light-dark(#f5f5fd, #15171f);
+    --rail: light-dark(#f7f5fd, #15181f);
     --field: light-dark(#f7f8fb, #222632);
-    --accent: #4752d6;
+    --accent: #7447dc;
     --on-accent: white;
-    --accent-hover: #404ac1;
-    --control: var(--accent);
-    --link: light-dark(#3e48bc, #bdc1f0);
+    --accent-hover: #6840c6;
+    --control: light-dark(#7447dc, #8a64e2);
+    --link: light-dark(#643fc1, #cdbdf2);
     --muted: light-dark(#566078, #b1bbd0);
     --error: light-dark(#af1835, #ffadb5);
-    --focus-solid: light-dark(#ebecfa, #282d5e);
-    --folder: #4752d6;
+    --focus-solid: light-dark(#f0ebfb, #362a60);
+    --folder: light-dark(#7447dc, #845de0);
     --font: 'Inter Variable';
     --heading-font: 'Inter Variable';
     --blur: 22px;

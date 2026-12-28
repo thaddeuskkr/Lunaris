@@ -18,26 +18,6 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
-// Check the immediate transport before issuing any Basic challenge.
-// A forwarded client IP never establishes trust in the terminating proxy.
-func (s *Server) basicTransport(r *http.Request) bool {
-	if r.TLS != nil {
-		return true
-	}
-	peer := s.Config.peer(r)
-	ip := net.ParseIP(peer)
-	if strings.HasPrefix(s.Config.URL, "https://") {
-		proto := r.Header.Values("X-Forwarded-Proto")
-		if peer == "" || len(proto) != 1 || proto[0] != "https" {
-			return false
-		}
-		return peer == "unix" || peer == s.Config.TrustedProxy || ip.IsLoopback() || ip.Equal(s.protocols.proxy)
-	}
-	u := url.URL{Host: r.Host}
-	public, _ := url.Parse(s.Config.URL)
-	return ip.IsLoopback() && loopback(u.Hostname()) && loopback(public.Hostname())
-}
-
 func davName(p string) string {
 	if p == "/dav" {
 		return "/"
@@ -82,7 +62,6 @@ func davConditions(h http.Header, st fs.FileInfo) {
 }
 
 func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
-	require(s.basicTransport(r), 403, "Use HTTPS for WebDAV")
 	s.checkOrigin(r)
 	user, secret, ok := r.BasicAuth()
 	if !ok || user != "lunaris" || s.deviceUser(secret).ID == "" {

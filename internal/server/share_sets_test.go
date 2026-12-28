@@ -16,7 +16,7 @@ func (f *fixture) selectionLink(ids []string, password string) (string, string) 
 	f.Helper()
 	var link struct{ ID, URL string }
 	check(json.Unmarshal(f.call("POST", "shares", object{"ids": ids, "password": password, "label": "private label", "permissions": 3, "ttl": 3600}, 200).Body.Bytes(), &link))
-	return link.ID, "public/" + strings.TrimPrefix(link.URL, f.s.Config.URL+"/s/")
+	return link.ID, "public/" + strings.TrimPrefix(link.URL, f.origin+"/s/")
 }
 
 func TestShareSelection(t *testing.T) {

@@ -62,7 +62,7 @@ func newBackend(t *testing.T) *backend {
 	b.admin = func(method, name string, payload any) []byte {
 		body, err := json.Marshal(payload)
 		must(t, err)
-		r := httptest.NewRequest(method, "/api/v1/"+name, bytes.NewReader(body))
+		r := httptest.NewRequest(method, b.endpoint.URL+"/api/v1/"+name, bytes.NewReader(body))
 		r.Header.Set("X-Lunaris", "1")
 		if session != nil {
 			r.AddCookie(session)

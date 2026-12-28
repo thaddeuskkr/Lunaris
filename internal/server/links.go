@@ -167,7 +167,7 @@ func (s *Server) linkRoutes() {
 			saveWatermark(t, id, u.ID, in.ID, in.Watermark, in.FolderWatermark, st.IsDir() && in.IDs == nil)
 		})
 		s.auditFile(v, u.ID, "Create link", p, "")
-		result := object{"id": id, "label": label, "url": s.Config.URL + "/s/" + secret, "expires": expires, "permissions": rights}
+		result := object{"id": id, "label": label, "url": publicOrigin(r) + "/s/" + secret, "expires": expires, "permissions": rights}
 		if len(members) > 0 {
 			result["aliases"] = selectionAliases(members)
 		}
@@ -414,6 +414,6 @@ func (s *Server) unlockLink(w http.ResponseWriter, r *http.Request) {
 	require(len(in.Password) <= 72 && bcrypt.CompareHashAndPassword([]byte(link.hash), []byte(in.Password)) == nil, 403, "Incorrect password")
 	key := token()
 	run(s.db, "INSERT INTO share_sessions VALUES(?,?,?)", digest(key), link.id, now()+3600)
-	http.SetCookie(w, &http.Cookie{Name: "unlocked", Value: key, Path: r.URL.Path, HttpOnly: true, Secure: strings.HasPrefix(s.Config.URL, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 3600})
+	http.SetCookie(w, &http.Cookie{Name: "unlocked", Value: key, Path: r.URL.Path, HttpOnly: true, Secure: secureOrigin(r), SameSite: http.SameSiteLaxMode, MaxAge: 3600})
 	respond(w, true)
 }

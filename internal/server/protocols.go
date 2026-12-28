@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -23,15 +22,17 @@ type protocolConfig struct {
 func (s *Server) startProtocols() {
 	s.protocols.writers = make(chan struct{}, 24)
 	s.protocols.listings = make(chan struct{}, 6)
-	public, _ := url.Parse(s.Config.URL)
+
 	if peer := os.Getenv("LUNARIS_DAV_PROXY"); peer != "" {
 		s.protocols.proxy = net.ParseIP(peer)
-		require(s.protocols.proxy != nil && public.Scheme == "https", 400, "LUNARIS_DAV_PROXY requires a single proxy IP and HTTPS public URL")
+		require(s.protocols.proxy != nil && !s.protocols.proxy.IsUnspecified(), 400, "LUNARIS_DAV_PROXY requires a single proxy IP")
 	}
 	switch os.Getenv("LUNARIS_WEBDAV") {
 	case "", "0":
 	case "1":
-		require(public.Scheme == "https" || loopback(public.Hostname()), 400, "WebDAV requires an HTTPS public URL or loopback")
+		for _, public := range s.Config.origins {
+			require(public.Scheme == "https" || loopback(public.Hostname()), 400, "WebDAV requires an HTTPS public URL or loopback")
+		}
 		s.protocols.dav = true
 	default:
 		fail(400, "Set LUNARIS_WEBDAV to 0 or 1")

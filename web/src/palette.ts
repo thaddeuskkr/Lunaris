@@ -14,6 +14,7 @@ export function colourKey(scheme: Scheme, role: ColourRole): ColourKey {
     return scheme === 'dark' ? `Dark${role}` : role;
 }
 
+export const defaultColours = { light: ['#ffffff', '#7447dc'], dark: ['#191c25', '#7447dc'] } as const;
 export const hexColour = /^#[0-9a-f]{6}$/i;
 const black = '#000000',
     white = '#ffffff';
@@ -67,8 +68,8 @@ export function palette(a: Profile['appearance'], scheme: Scheme) {
     // Leave more headroom for text when the wallpaper can show through.
     const surface = (colour: string) =>
         limit(colour, paper, dark ? 0.07 - (1 - opacity) * 0.1 : 0.69 + (1 - opacity) * 0.2);
-    const Base = surface(get('Base', dark ? '#191c25' : white));
-    const Accent = get('Accent', '#4752d6');
+    const Base = surface(get('Base', defaultColours[scheme][0]));
+    const Accent = get('Accent', defaultColours[scheme][1]);
     const tint = limit(Accent, ink, dark ? 0.12 : 0.42);
     const Sidebar = surface(get('Sidebar', dark ? mix(Base, black, 0.16) : mix(Base, tint, 0.055)));
     const Surface = surface(get('Surface', mix(Base, dark ? '#b3c5ff' : '#566bab', dark ? 0.06 : 0.05)));

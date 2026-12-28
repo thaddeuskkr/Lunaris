@@ -18,7 +18,7 @@ import (
 	"syscall"
 )
 
-// Media helpers are an operator choice. Do not let a volume, upload or API
+// Discover helpers only on the server's PATH. Do not let a volume, upload or API
 // setting select an executable, its arguments or its working directory.
 type mediaService struct {
 	ffmpeg, ffprobe, exiftool string
@@ -50,7 +50,8 @@ func (s *Server) mediaRoutes() {
 	s.route("GET /api/v1/admin/thumbnail-cache", s.thumbnailCacheStatus)
 	s.storageRoute("POST /api/v1/admin/thumbnail-cache", s.thumbnailJob)
 	s.route("DELETE /api/v1/admin/thumbnail-cache", s.clearThumbnailCache)
-	if os.Getenv("LUNARIS_MEDIA_TOOLS") == "1" {
+	tools, set := os.LookupEnv("LUNARIS_MEDIA_TOOLS")
+	if !set || tools == "1" || strings.EqualFold(tools, "true") {
 		for name, tool := range map[string]*string{"ffmpeg": &m.ffmpeg, "ffprobe": &m.ffprobe, "exiftool": &m.exiftool} {
 			if p, err := exec.LookPath(name); err == nil && filepath.IsAbs(p) {
 				*tool = p

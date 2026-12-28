@@ -2,6 +2,10 @@
 
 See go.mod, go.sum and web/package-lock.json for dependency versions. The original transfer protocol is informed by Copyparty as described in [the API guide](docs/API.md).
 
+## Docker image
+
+The Docker image includes [FFmpeg and FFprobe](https://ffmpeg.org/) and [ExifTool](https://exiftool.org/) as separate Alpine Linux packages. Run `apk info -v` inside the image for installed package versions and `apk info --license ffmpeg exiftool perl-image-exiftool` for their license identifiers. Alpine publishes the build recipes and source links for [FFmpeg](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.25-stable/community/ffmpeg) and [ExifTool](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.25-stable/community/perl-image-exiftool).
+
 ## Pocket ID
 
 [Static logo](https://github.com/pocket-id/pocket-id/blob/d41e9e82b3a6398999597711834a89b971739352/frontend/static/img/static-logo.svg) bundled in `web/public/pocket-id.svg` with explicit image dimensions and the upstream BSD 2-Clause notice.

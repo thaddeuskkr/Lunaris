@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -99,19 +100,84 @@ func removeStaleSocket(path string) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) && removeSocket(path, info)
 }
 
-// Derive the immediate peer from the transport alone. Unix client addresses
+type proxyRange struct{ first, last netip.Addr }
+
+type proxyTrust struct {
+	unix     bool
+	networks []netip.Prefix
+	ranges   []proxyRange
+}
+
+// Parse the entire list at startup. Never continue with a partial trust list.
+func parseTrustedProxies(raw string, listen ListenAddress) proxyTrust {
+	var trust proxyTrust
+	if raw == "" {
+		return trust
+	}
+	if listen.Socket != "" {
+		require(raw == "unix", 400, "Set LUNARIS_TRUSTED_PROXIES to unix for a Unix socket listener")
+		return proxyTrust{unix: true}
+	}
+	for entry := range strings.SplitSeq(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if strings.Contains(entry, "/") {
+			prefix, err := netip.ParsePrefix(entry)
+			require(err == nil, 400, "Invalid CIDR in LUNARIS_TRUSTED_PROXIES")
+			// Match IPv4-mapped networks against the same unmapped peers as IPv4.
+			if prefix.Addr().Is4In6() {
+				require(prefix.Bits() >= 96, 400, "Invalid IPv4-mapped CIDR in LUNARIS_TRUSTED_PROXIES")
+				prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+			}
+			require(prefix.Bits() > 0 && !prefix.Addr().IsUnspecified(), 400, "Specify a proxy network in LUNARIS_TRUSTED_PROXIES")
+			trust.networks = append(trust.networks, prefix.Masked())
+			continue
+		}
+		first, last, interval := strings.Cut(entry, "-")
+		start := proxyIP(first)
+		end := start
+		if interval {
+			end = proxyIP(last)
+			require(start.BitLen() == end.BitLen() && !end.Less(start), 400, "Invalid IP range in LUNARIS_TRUSTED_PROXIES")
+		}
+		trust.ranges = append(trust.ranges, proxyRange{start, end})
+	}
+	return trust
+}
+
+func proxyIP(value string) netip.Addr {
+	ip, err := netip.ParseAddr(strings.TrimSpace(value))
+	require(err == nil && ip.Zone() == "" && !ip.Unmap().IsUnspecified(), 400, "LUNARIS_TRUSTED_PROXIES requires proxy IPs, CIDRs or IP ranges for a TCP listener")
+	return ip.Unmap()
+}
+
+func (p proxyTrust) contains(ip netip.Addr) bool {
+	for _, network := range p.networks {
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	for _, interval := range p.ranges {
+		if !ip.Less(interval.first) && !interval.last.Less(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// Derive the immediate peer and its trust from the transport alone. Unix client addresses
 // can be empty or caller-chosen, so check the actual local endpoint.
-func (c Config) peer(r *http.Request) string {
+func (c Config) peer(r *http.Request) (string, bool) {
 	if c.Listen.Socket != "" {
 		local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr)
 		if ok && local.Net == "unix" && local.Name == c.Listen.Socket {
-			return "unix"
+			return "unix", c.trustedProxies.unix
 		}
-		return ""
+		return "", false
 	}
-	host, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil || peer.Addr().Zone() != "" {
+		return "", false
 	}
-	return ""
+	ip := peer.Addr().Unmap()
+	return ip.String(), c.trustedProxies.contains(ip)
 }

@@ -127,7 +127,7 @@ function CallbackURL({ callback }: { callback: string }) {
     }
     return (
         <div className="callback-url">
-            <p>Register this callback URL with your provider.</p>
+            <p>Register this URL with your provider. Each domain has its own callback URL.</p>
             <code ref={code} tabIndex={0}>
                 {callback}
             </code>

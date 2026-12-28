@@ -26,18 +26,18 @@ type signInTest struct {
 func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 	var mu sync.Mutex
 	pending := make(map[string]signInTest)
-	begin := func(w http.ResponseWriter, policy Identity, revision int64, browser string) {
+	begin := func(w http.ResponseWriter, r *http.Request, policy Identity, revision int64, browser string) {
 		draft := defaults()
 		draft.OIDC = policy
 		validate(&draft)
 		require(draft.OIDC.Issuer != "", 400, "Enter an issuer URL.")
-		provider := s.discover(draft.OIDC)
+		provider := s.discover(draft.OIDC).forRequest(r)
 		issuer, err := url.Parse(draft.OIDC.Issuer)
 		check(err)
 		endpoint, err := url.Parse(provider.config.Endpoint.AuthURL)
 		require(err == nil && endpoint.Hostname() != "" && endpoint.User == nil && (endpoint.Scheme == "https" || endpoint.Scheme == "http" && issuer.Scheme == "http" && endpoint.Hostname() == issuer.Hostname()), 400, "Check the provider authorization URL.")
 		state, nonce, verifier := "test-"+token(), token(), oauth2.GenerateVerifier()
-		key := digest(browser + state)
+		key := flowKey(r, browser+state)
 		mu.Lock()
 		defer mu.Unlock()
 		require(len(pending) < 32, 429, "Too many pending tests. Try again in ten minutes.")
@@ -59,7 +59,7 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 		current := s.settings.Load()
 		require(current.Revision == in.Revision, 409, "Settings changed. Review the latest settings and test again.")
 		in.OIDC.retainSecret(current.OIDC)
-		begin(w, in.OIDC, in.Revision, session(r))
+		begin(w, r, in.OIDC, in.Revision, session(r))
 	})
 	s.entryRoute("POST /api/v1/setup/oidc-test", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -75,8 +75,8 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 		// Bind a setup callback to this browser without retaining the setup
 		// token or creating any kind of account session.
 		browser := token()
-		s.cookie(w, "setup_test", browser, 600)
-		begin(w, in.OIDC, 0, digest(browser))
+		setCookie(w, r, "setup_test", browser, 600)
+		begin(w, r, in.OIDC, 0, digest(browser))
 	})
 	s.entryRoute("GET /api/v1/oidc/callback", func(w http.ResponseWriter, r *http.Request) {
 		state := r.URL.Query().Get("state")
@@ -91,7 +91,7 @@ func (s *Server) oidcTestRoutes(login http.HandlerFunc) {
 			require(key != "", 403, "This sign-in test expired. Start a new test.")
 			browser = digest(key)
 		}
-		key := digest(browser + state)
+		key := flowKey(r, browser+state)
 		mu.Lock()
 		test, found := pending[key]
 		delete(pending, key)

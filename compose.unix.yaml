@@ -4,8 +4,6 @@ services:
     ports: !reset []
     environment:
       LUNARIS_LISTEN: unix:/run/lunaris/lunaris.sock
-      LUNARIS_PUBLIC_URL: "${LUNARIS_PUBLIC_URL:?Set the public origin used by Caddy}"
-      LUNARIS_TRUSTED_PROXY: "${LUNARIS_TRUSTED_PROXY:-}"
     volumes:
       - type: bind
         source: "${LUNARIS_SOCKET_DIR:-/run/lunaris}"

@@ -1,6 +1,8 @@
 # Lunaris HTTP API v1
 
-API paths are relative to `/api/v1` except for the two health probes. Use the server origin, a cookie jar and UTF-8 JSON. Include `X-Lunaris: 1` on every POST, PUT and DELETE. Chunk, icon and wallpaper PUTs send raw bytes. Browser mutations must come from the configured origin. There is no cross-origin API. The web client rejects API redirects. Send one mutation marker and at most one nonempty Authorization header. A supplied Origin must match the configured public origin. For mutations, Sec-Fetch-Site may be omitted or set to `same-origin` or `none`. Duplicate authentication cookies with the same name do not establish an identity. Only the dedicated public share endpoints accept a sharing token. The [CLI](CLI.md) uses these identifiers, access checks and transfer manifests. Native OIDC handoff and Files provider change tracking are future work.
+API paths are relative to `/api/v1` except for the two health probes. Use the server origin, a cookie jar and UTF-8 JSON. Include `X-Lunaris: 1` on every POST, PUT and DELETE. Chunk, icon and wallpaper PUTs send raw bytes. There is no cross-origin API. The web client rejects API redirects. Send one mutation marker and at most one nonempty Authorization header. On mutations, a supplied Origin must exactly match the [public origin](../README.md#public-origins) resolved for that request, even when both domains point to the same server. For mutations, Sec-Fetch-Site may be omitted or set to `same-origin` or `none`. Duplicate authentication cookies with the same name do not establish an identity. Only the dedicated public share endpoints accept a sharing token. The [CLI](CLI.md) uses these identifiers, access checks and transfer manifests. Native OIDC handoff and Files provider change tracking are future work.
+
+OIDC callbacks and new public share URLs use the resolved origin. Sessions and sign-in cookies are host-only and carry `Secure` on HTTPS. A login or sign-in test must return to the same scheme, host and port that started it. Register each exact callback with the provider.
 
 Successful commands normally return HTTP 200 with JSON `true` or an object. JSON errors before streaming have an `error` string. Browser download errors and OIDC test results can return HTML as described below. Expect 400 for malformed input, 401 for expired sessions or invalid credentials, 403 for denied operations, 404 for missing or private resources, 409 for conflicts, 413 for insufficient quota, 422 for bad chunks and 429 for throttling. Use HTTP status for control flow. Ordinary request bodies are limited to 1 MiB and manifests to 18 MiB.
 
@@ -64,7 +66,7 @@ Use the `OIDC` object under Runtime settings. The two entry points use the norma
 | POST /setup/oidc-test | Before installation, send `{token, OIDC}` with the valid setup token. Retain the `setup_test` cookie. Testing leaves the setup token valid. |
 | POST /admin/oidc-test | An administrator sends `{Revision, OIDC}` with the current settings revision. An unchanged issuer and client can reuse the saved secret. |
 
-Both return `{url}`. Open the URL in a new tab in the same browser and complete provider sign-in using the registered callback at `/api/v1/oidc/callback`. The server keeps each test in memory for up to ten minutes. The state is bound to the initiating browser and can be used once. A stale revision can return 409. At most 32 tests can be pending at once. Further starts return 429.
+Both return `{url}`. Open the URL in a new tab in the same browser and complete provider sign-in using the registered callback at `/api/v1/oidc/callback`. The server keeps each test in memory for up to ten minutes. The state is bound to the initiating browser and origin and can be used once. A stale revision can return 409. At most 32 tests can be pending at once. Further starts return 429.
 
 The callback shows an HTML result with matching allowed and administrator groups and the projected outcome for that identity (disabled, denied, standard or administrator). The test leaves accounts, memberships, sessions, normal login flows and settings unchanged.
 
@@ -474,13 +476,13 @@ After an upgrade, fetch a fresh settings snapshot before saving. PUT rejects unk
     "ProviderIcon": "",
     "DarkProviderIcon": "",
     "Base": "#ffffff",
-    "Accent": "#4752d6",
+    "Accent": "#7447dc",
     "Sidebar": "",
     "Surface": "",
     "Selection": "",
     "Folder": "",
     "DarkBase": "#191c25",
-    "DarkAccent": "#4752d6",
+    "DarkAccent": "#7447dc",
     "DarkSidebar": "",
     "DarkSurface": "",
     "DarkSelection": "",

@@ -12,5 +12,6 @@ export default defineConfig({
             },
         },
     },
-    server: { proxy: { '/api': 'http://127.0.0.1:8080' } },
+    // Keep the browser's host and port for OIDC callbacks and origin checks.
+    server: { proxy: { '/api': { target: 'http://127.0.0.1:8080', changeOrigin: false } } },
 });

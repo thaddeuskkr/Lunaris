@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -188,6 +189,31 @@ func TestCameraIcons(t *testing.T) {
 	binary.LittleEndian.PutUint32(photoProfile(src)[194:], uint32(len(icon)/2))
 	check(os.WriteFile(f.file("camera.jpg"), src, 0600))
 	checkImage(file+"/thumbnail?small=1", 96, 128, false)
+}
+
+func TestMediaToolDiscovery(t *testing.T) {
+	// Isolate discovery from installed tools. ExifTool needs no startup probe.
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("LUNARIS_MEDIA_TOOLS", "")
+	check(os.Unsetenv("LUNARIS_MEDIA_TOOLS"))
+	f := setup(t)
+	if m := &f.s.media; m.exiftool != "" || m.ffmpeg != "" || m.ffprobe != "" || m.conversion {
+		t.Fatal("media tools available on an empty PATH")
+	}
+	tool := filepath.Join(dir, "exiftool")
+	check(os.WriteFile(tool, []byte("#!/bin/sh\nexit 0\n"), 0700))
+	f.restart()
+	if m := &f.s.media; m.exiftool != tool || m.ffmpeg != "" || m.ffprobe != "" || m.conversion {
+		t.Fatal("unset LUNARIS_MEDIA_TOOLS should discover only the installed tool")
+	}
+	for value, want := range map[string]string{"": "", "0": "", "false": "", "1": tool, "true": tool} {
+		t.Setenv("LUNARIS_MEDIA_TOOLS", value)
+		f.restart()
+		if got := f.s.media.exiftool; got != want {
+			t.Errorf("LUNARIS_MEDIA_TOOLS=%q: got %q, want %q", value, got, want)
+		}
+	}
 }
 
 func TestMediaOptionalTools(t *testing.T) {

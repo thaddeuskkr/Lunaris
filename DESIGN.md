@@ -2,12 +2,12 @@
 name: Lunaris
 description: A directory-first file manager with the measured spacing of a photographic contact sheet.
 colors:
-  accent: "#4752d6"
-  link: "#3e48bc"
-  focus: "#ebecfa"
+  accent: "#7447dc"
+  link: "#643fc1"
+  focus: "#f0ebfb"
   danger: "#bd334c"
   base: "#ffffff"
-  rail: "#f5f5fd"
+  rail: "#f7f5fd"
   paper: "#ffffff"
   surface: "#f7f8fb"
   ink: "#1a2033"
@@ -16,8 +16,8 @@ colors:
   stroke: "#cdd3e1"
   tint: "#edf0f7"
   hover: "#e8ecf6"
-  folder-tab: "#454cc6"
-  folder-sheet: "#cedaff"
+  folder-tab: "#6b41ca"
+  folder-sheet: "#ded3f7"
 typography:
   login:
     fontFamily: "Inter Variable, serif"
@@ -152,7 +152,7 @@ components:
 
 <!-- impeccable:design-map -->
 Name: Lunaris
-Colors: primary: accent #4752d6; secondary: folder-tab #454cc6; neutral: base #ffffff; error: danger #bd334c; primary: link #3e48bc; primary: focus #ebecfa; secondary: folder-sheet #cedaff (+9 more in the sidecar)
+Colors: primary: accent #7447dc; secondary: folder-tab #6b41ca; neutral: base #ffffff; error: danger #bd334c; primary: link #643fc1; primary: focus #f0ebfb; secondary: folder-sheet #ded3f7 (+9 more in the sidecar)
 Fonts: Inter Variable (login, heading, section, body, field, label, caption, filename, metadata, action, column)
 Type sizes: login 2.3rem, heading 1.875rem, section 1.0625rem, body 1rem, field 1rem, label 0.9375rem, caption 0.875rem, filename 1rem, metadata 0.9375rem, action 0.9375rem, column 0.875rem
 Spacing: control-height 2.875rem, compact-height 2.25rem, field-gap 1rem, label-gap 0.5rem, row-height 3.65rem, tile-height 11rem, grid-gap 0.75rem, gutter 2rem

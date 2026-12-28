@@ -63,7 +63,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Println("Lunaris listening on", listener.Addr(), "at", s.Config.URL)
+	log.Println("Lunaris listening on", listener.Addr())
 	if key := s.SetupToken(); key != "" {
 		log.Println("One-time setup token:", key)
 	}
@@ -90,8 +90,8 @@ func serve(ctx context.Context, h *http.Server, listener net.Listener) error {
 	}
 }
 
-// The scratch image has no shell or HTTP client. Probe the internal HTTP
-// listener directly without opening SQLite, creating data or using a proxy.
+// Probe the internal HTTP listener directly without opening SQLite,
+// creating data or using a proxy.
 func healthcheck(addr string) error {
 	a, err := server.ParseListen(addr)
 	if err != nil {

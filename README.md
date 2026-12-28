@@ -45,8 +45,8 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | Variable               | Default                               | Purpose                                                                                                                                                                                        |
 | ---------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LUNARIS_LISTEN`       | `127.0.0.1:8080`                      | HTTP listener. Use `host:port` or `unix:/absolute/path.sock`. See [Caddy](#reverse-proxy-with-caddy). |
-| `LUNARIS_PUBLIC_URL`   | HTTP origin derived from the TCP listener | Exact browser origin for request checks, cookies and OIDC callbacks. Wildcard listeners default to 127.0.0.1 with the listening port. Required for Unix sockets. Set explicitly for a proxy, HTTPS or remote access. |
-| `LUNARIS_TRUSTED_PROXY` | Unset | One immediate proxy IP for TCP, or `unix` for the configured socket. Enables per-client password limits from a single forwarded IP and accepts forwarded HTTPS for WebDAV. |
+| `LUNARIS_PUBLIC_URL`   | Request origin | Optional fixed origin or comma-separated list of [public origins](#public-origins). Leave unset for automatic domain selection. |
+| `LUNARIS_TRUSTED_PROXIES` | Unset | Comma-separated IPv4 or IPv6 addresses, CIDRs and inclusive ranges for TCP, or `unix` for the configured socket. See [Trusted proxies](#trusted-proxies). |
 | `LUNARIS_DATA_DIR`     | `./data`                              | Private directory containing lunaris.db and its SQLite sidecars.                                                                                                                               |
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
 | `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
@@ -54,18 +54,37 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_WEBDAV` | Off | Set to `1` to serve [WebDAV](docs/PROTOCOLS.md) under `/dav/`. |
 | `LUNARIS_DAV_PROXY` | Unset | One additional trusted proxy IP for forwarded HTTPS with WebDAV. |
 | `LUNARIS_SFTP_LISTEN` | Unset | Explicit SFTP listener address and port. Preserve the private host key in the data directory. |
-| `LUNARIS_MEDIA_TOOLS` | Off | Set to `1` to allow [external media tools](docs/MEDIA.md) found on the executable path. |
+| `LUNARIS_MEDIA_TOOLS` | On when installed | Leave unset or use `1` or `true` to detect [FFmpeg, FFprobe and ExifTool](docs/MEDIA.md#optional-media-tools). Set to `0` or `false` to disable them. An explicitly empty value also disables them. |
 | `LUNARIS_EVENT_HOOK` | Unset | Absolute path to a trusted [shared-drive event handler](docs/HOOKS.md). |
 
 **Treat administrators as trusted operators.** Without a storage boundary, they can connect accessible directories outside the data directory. Limit the service account’s filesystem permissions. Use a dedicated storage boundary or container mounts when other people administer the service. The database contains the OIDC client secret and password hashes. Restrict access to it and its backups.
 
-### Reverse proxy with Caddy
+### Public origins
 
-For Caddy and Lunaris on the same host, start with loopback TCP. Set the public URL to the exact HTTPS origin, including a nonstandard port if used. Serve Lunaris at the site root.
+Leave `LUNARIS_PUBLIC_URL` unset to use the domain and port you opened. Lunaris uses that origin for OIDC callbacks, public links, cookie security and browser request checks. Each domain has its own browser session. To switch an existing deployment to automatic selection, remove the old value and restart Lunaris.
+
+- **Behind an HTTPS proxy**, set [trusted proxies](#trusted-proxies) and route only your own hostnames to Lunaris. Preserve the original `Host` including any port and overwrite `X-Forwarded-Proto` with the client scheme. Lunaris accepts a single `https` value from a trusted proxy and ignores `Forwarded` and `X-Forwarded-Host`.
+- **Direct HTTP** accepts `localhost`, IP addresses and the configured listener hostname. Use HTTPS for remote access.
+- **Explicit configuration** works when you cannot trust forwarding headers. A single `LUNARIS_PUBLIC_URL=https://files.example.com` keeps the fixed origin even if the proxy rewrites Host. For several sites, set `LUNARIS_PUBLIC_URL=https://files.example.com,https://drive.example.net:8443` and preserve Host. Lunaris uses the matching entry and rejects unknown hosts. Give each host and port one scheme. Serve each site at its root.
+
+### Trusted proxies
+
+Set `LUNARIS_TRUSTED_PROXIES` to the addresses of the proxies that connect directly to Lunaris. For TCP, you can mix single addresses, CIDR networks and inclusive ranges in one list.
 
 ```sh
-LUNARIS_PUBLIC_URL=https://files.example.com \
-LUNARIS_TRUSTED_PROXY=127.0.0.1 \
+export LUNARIS_TRUSTED_PROXIES="127.0.0.1,10.20.0.0/28,10.30.0.10-10.30.0.15,2001:db8:10::/64"
+```
+
+Use the narrowest ranges reserved for your proxies. Every address in the list can report HTTPS and the client IP. Each proxy must overwrite client-supplied forwarding headers. A range needs two full addresses of the same family, lowest first. Empty entries, invalid addresses and `/0` networks prevent startup. For a Unix socket, use `unix` alone and restrict socket access to trusted processes.
+
+For password rate limits, Lunaris uses the client IP only when a trusted peer sends exactly one valid `X-Forwarded-For` address. Otherwise it applies the limit to the connecting peer. `LUNARIS_DAV_PROXY` separately grants WebDAV transport trust to one IP.
+
+### Reverse proxy with Caddy
+
+For Caddy and Lunaris on the same host, start with loopback TCP. Replace the [site addresses](https://caddyserver.com/docs/caddyfile/concepts#addresses) with the domains you serve.
+
+```sh
+LUNARIS_TRUSTED_PROXIES=127.0.0.1 \
 LUNARIS_DATA_DIR=/var/lib/lunaris \
 LUNARIS_STORAGE_BASE=/srv/files ./lunaris
 ```
@@ -73,7 +92,7 @@ LUNARIS_STORAGE_BASE=/srv/files ./lunaris
 Use this Caddyfile. The upstream keepalive is shorter than Lunaris’s 90-second idle timeout so Caddy can retire idle connections first.
 
 ```caddyfile
-files.example.com {
+files.example.com, drive.example.net {
     reverse_proxy 127.0.0.1:8080 {
         header_up Host {hostport}
         transport http {
@@ -90,15 +109,14 @@ Create the runtime directory before startup, outside the data and storage trees.
 
 ```sh
 LUNARIS_LISTEN=unix:/run/lunaris/lunaris.sock \
-LUNARIS_PUBLIC_URL=https://files.example.com \
-LUNARIS_TRUSTED_PROXY=unix \
+LUNARIS_TRUSTED_PROXIES=unix \
 LUNARIS_DATA_DIR=/var/lib/lunaris \
 LUNARIS_STORAGE_BASE=/srv/files ./lunaris
 ```
 
 Lunaris sets the socket mode to `0660`, removes it on shutdown and can reclaim a socket owned by the same user after a crash if the connection is refused. Run `LUNARIS_LISTEN=unix:/run/lunaris/lunaris.sock ./lunaris healthcheck` as the service user to test readiness.
 
-**Proxy trust.** Set `LUNARIS_TRUSTED_PROXY` only when you control the immediate proxy, it overwrites client-supplied forwarding headers and only trusted processes can reach the listener from that address. For a single internet-facing Caddy instance, its [default forwarding headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) suffice. Lunaris uses a single valid `X-Forwarded-For` IP from that peer for password attempts. Missing, repeated, invalid or comma-separated values share the peer’s limit. Without this setting all clients of the same proxy share the limit. Forwarded headers never change the public origin. Keep `LUNARIS_DAV_PROXY` for WebDAV-only trust.
+For a single internet-facing Caddy instance, its [default forwarding headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) suffice. Only trust loopback if you control the processes that can connect from that address.
 
 **Upload speed**
 
@@ -121,6 +139,8 @@ Back up your data first. Set the data directory to your existing SQLite director
 
 The supplied [Compose deployment](compose.yaml) publishes port 8080 on host loopback and restricts roots to `/app/storage`. It builds the executable inside the image.
 
+The image includes [FFmpeg, FFprobe and ExifTool](docs/MEDIA.md#optional-media-tools) for video thumbnails, playback conversion and additional metadata. They run by default. To disable them, add `LUNARIS_MEDIA_TOOLS=0` or `LUNARIS_MEDIA_TOOLS=false` to the `.env` file beside `compose.yaml` and run `docker compose up -d`.
+
 Keep SQLite and the served directories on mounted storage. Uploads stage and sync on the destination filesystem. Fast local storage for `/app/data` helps with frequent chunk acknowledgements. The Dockerfile caches npm downloads and Go compilation across local BuildKit builds. On memory-constrained builders, use `docker compose build --build-arg GOMAXPROCS=1` to compile one package at a time. This build argument has no effect on the running server.
 
 ```sh
@@ -131,18 +151,18 @@ docker compose up -d --build
 docker compose logs lunaris
 ```
 
-Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. Set `LUNARIS_PUBLIC_URL` in the Compose environment for a different external origin.
+Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. The Compose file passes through both [public origin settings](#public-origins).
 
 ### Docker Compose with Caddy on Linux
 
 For a local Caddy instance, [compose.unix.yaml](compose.unix.yaml) replaces the published TCP port with a shared socket directory. Use a Compose version that supports [`!reset`](https://docs.docker.com/reference/compose-file/merge/#reset-value). Create the data and storage directories and set the UID and GID as above. Create `/run/lunaris` at boot, owned by the numeric Lunaris UID and Caddy’s group with mode `2750`. The override requires the directory to exist. For a different host directory, set `LUNARIS_SOCKET_DIR`.
 
 ```sh
-export LUNARIS_PUBLIC_URL=https://files.example.com
+export LUNARIS_TRUSTED_PROXIES=unix
 docker compose -f compose.yaml -f compose.unix.yaml up -d --build
 ```
 
-Use `unix//run/lunaris/lunaris.sock` in the [Caddyfile](#reverse-proxy-with-caddy). If Caddy also runs in a container, mount the same directory there read-only and give Caddy access to its numeric group. Set `LUNARIS_TRUSTED_PROXY=unix` only when all clients with socket access are trusted proxies. For TCP, the peer inside a container may be a bridge address. Only trust an address exclusive to the proxy.
+Use `unix//run/lunaris/lunaris.sock` in the [Caddyfile](#reverse-proxy-with-caddy). If Caddy also runs in a container, mount the same directory there read-only and give Caddy access to its numeric group. Set `LUNARIS_TRUSTED_PROXIES=unix` only when all clients with socket access are trusted proxies. For TCP, the peer inside a container may be a bridge address. Trust a subnet only if every container that can connect from it is a trusted proxy.
 
 ### Published container images
 
@@ -228,7 +248,7 @@ The link symbol in Files and **Details** reflects your own active links, includi
 
 Under **Settings → Sharing → Public links**, choose **Revoke link** to stop new access. Disabling the creator, disabling a volume or removing a required permission blocks the affected actions while that restriction applies. Restoring access can make an unexpired link work again. Revocation cannot recall an existing copy or stop a response already streaming.
 
-Set `LUNARIS_PUBLIC_URL` to the HTTPS origin recipients can reach. Keep public link URLs private and redact `/s/` and `/api/v1/public/` paths from access logs. A public link does not make a server on localhost accessible from the internet.
+Create links on the HTTPS domain recipients can reach. Check the address before sharing a link created on a private network. Keep public link URLs private and redact `/s/` and `/api/v1/public/` paths from access logs. A public link does not make a server on localhost accessible from the internet.
 
 ### Storage limits
 
@@ -282,7 +302,7 @@ Under **Administration → Server → [Thumbnails](docs/MEDIA.md#thumbnail-cache
 
 ### Pocket ID and other OpenID Connect providers
 
-1. Set `LUNARIS_PUBLIC_URL` to the external origin before starting Lunaris. Register a confidential authorization code client using the callback shown in the wizard or **Administration → Sign-in**.
+1. Register a confidential authorization code client. Add the [exact callback URL](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest) for **each** public origin to that same client, for example `https://files.example.com/api/v1/oidc/callback` and `https://drive.example.net/api/v1/oidc/callback`. The wizard and **Administration → Sign-in** show the callback for the current origin. Include any nonstandard port. Sign-in must finish on the same origin where it started.
 2. Configure your provider to supply an array of group names in the ID token or UserInfo. See [Pocket ID’s scopes and claims guide](https://pocket-id.org/docs/guides/scopes-and-claims).
 3. Enter the issuer URL, client ID, client secret and group names. The default scopes are `openid profile email groups` and the default group claim is `groups`. Use HTTPS for the issuer. HTTP is accepted only for a loopback provider. A blank secret keeps the existing one for the same issuer and client.
 4. Choose **Test sign-in** in setup or Sign-in settings. In a new tab, complete sign-in and check the allowed and administrator group results. This tests the draft without creating a Lunaris user, starting a session or changing memberships. Verify administrator membership before switching to OIDC-only mode. Discovery cannot validate a client secret or prove that the provider releases the right claims. OIDC-only requires at least one administrator group. To re-enable local login, first ensure an enabled local administrator exists. Synced groups appear after sign-in. Grant them volume rights under Volumes.
@@ -396,6 +416,8 @@ Only administrators can change colours, fonts, background, wallpaper, blur and o
 
 ### Workspace colours
 
+New installations use violet (`#7447dc`) as the accent in both themes. Upgrades keep your saved colours.
+
 Choose **Light** or **Dark** beside the workspace preview. This edits that theme without switching your own colour mode. Start with Pine, Clay, Plum or Slate, or use the swatches and six-digit hex fields. **Reset** restores the selected theme’s default colours. **Save** publishes the draft to everyone.
 
 - **Base** fills the workspace, including the file browser, settings and sign-in panel. **Accent** colours primary actions and checkboxes.
@@ -412,14 +434,14 @@ Use **Preview** beside the wallpaper and font controls to check either theme bef
 
 ## Deployment and limits
 
-- Terminate TLS at a [trusted reverse proxy](#reverse-proxy-with-caddy), set the public HTTPS origin in `LUNARIS_PUBLIC_URL` and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the original Origin, Sec-Fetch-Site and Range headers. Forward API calls directly to Lunaris without redirecting them. Do not append extra Authorization or X-Lunaris headers. Allow 32 MiB chunks and long requests, and disable request buffering for streaming. Apply login rate limits at the edge.
+- Terminate TLS at a [trusted reverse proxy](#reverse-proxy-with-caddy), configure [public origins](#public-origins) and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the original Origin, Sec-Fetch-Site and Range headers. Forward API calls directly to Lunaris without redirecting them. Do not append extra Authorization or X-Lunaris headers. Allow 32 MiB chunks and long requests, and disable request buffering for streaming. Apply login rate limits at the edge.
 - On SIGINT or SIGTERM, Lunaris stops accepting HTTP connections and gives active requests up to eight seconds to finish before exit. Pause long transfers before planned restarts.
 - Run one instance with a private local SQLite directory. Keep configuration, credentials, database, logs and backups outside every root. Follow [Backup and restore](#backup-and-restore) before moving data to another filesystem. Protect the backups as carefully as the live data.
 - Use disjoint, trusted directories on ordinary filesystems with hard links and atomic rename. Avoid nested mounts, device files, external hard links to private files, or untrusted programs that can change the directory topology. The API rejects symlinks, special files, traversal and reserved `.lunaris*` components. Go's [rooted filesystem operations](https://go.dev/blog/osroot) provide an additional boundary. They do not isolate bind mounts or aliases that already exist on the host.
 - Optional drive retention keeps deleted items and replaced versions on the source drive. Include the hidden history directory in backups. Directory deletion removes all contents, including hidden entries. Batch operations execute sequentially and stop on error. Earlier items can already have changed. Filesystem changes and SQLite metadata cannot commit as one transaction. Lunaris journals upload publication and confirmed replacements. At startup and during maintenance it reconciles unfinished replacements and removes interrupted copy staging recorded in SQLite. Untracked staging from older versions is left untouched. Recovery does not undo a whole batch.
 - IDs persist across restarts and moves through Lunaris. An external rename can get a new ID and an external replacement at the same path can inherit its prior ID. Directory pages use bounded selection memory and rescan the directory. Advanced search results can lag filesystem changes until the next index pass. Live changes may affect paging. ZIP generation streams data and holds entry metadata for the central directory.
 - File size limit is 8 TiB with at most 262,144 chunks. Browser, storage and proxy limits also apply. Unfinished uploads persist until completion, cancellation or the configured inactivity limit. History shows up to 500 entries per volume with active jobs first.
-- Web previews depend on browser codecs. External media tools are optional and are absent from the stock scratch image. Active content is served as plain text or as an attachment.
+- Web previews depend on browser codecs. [Optional media tools](docs/MEDIA.md#optional-media-tools) enable server-side conversion. Active content is served as plain text or as an attachment.
 
 ## Development and verification
 
@@ -435,7 +457,7 @@ npm test
 TRANSFER_MB=512 npm test
 ```
 
-Build the frontend before plain `go build` or testing the root package. Run `go test ./internal/...` for backend-only work. For live development keep the API listening on 127.0.0.1:8080, run `LUNARIS_PUBLIC_URL=http://127.0.0.1:5173 go run .` after the first build, and run `npm run dev -- --host 127.0.0.1` inside `web` in a second terminal. Use the Vite origin in the browser. Restore the production URL before deployment.
+Build the frontend before plain `go build` or testing the root package. Run `go test ./internal/...` for backend-only work. For live development keep the API listening on 127.0.0.1:8080, leave `LUNARIS_PUBLIC_URL` unset, run `go run .` after the first build, and run `npm run dev -- --host 127.0.0.1` inside `web` in a second terminal. Use the Vite origin in the browser. Its proxy preserves the browser host and port.
 
 The Playwright suite starts a disposable server, completes setup, tests live appearance and directory changes, interrupts an upload by killing it, relaunches Chromium with the saved session, corrupts one request and checks retransmission, file integrity and timestamps. It exercises the browser download manager and uses browser storage to simulate the save picker for managed resume. Set `CHROME` to an existing Chromium executable or `SHOTS` to an existing directory for screenshots.
 

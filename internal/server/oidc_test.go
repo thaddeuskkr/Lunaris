@@ -7,15 +7,15 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"golang.org/x/oauth2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-
 	"sync"
 	"testing"
 	"testing/fstest"
+
+	"golang.org/x/oauth2"
 )
 
 // Signed local provider exercises real discovery, authorization redirect, PKCE,
@@ -43,6 +43,9 @@ func TestOIDCFlow(t *testing.T) {
 		if r.FormValue("code") != "demo" || oauth2.S256ChallengeFromVerifier(r.FormValue("code_verifier")) != auth.Get("code_challenge") {
 			t.Error("PKCE failed")
 		}
+		if r.FormValue("redirect_uri") != auth.Get("redirect_uri") {
+			t.Error("token exchange changed the redirect URL")
+		}
 		signed := segment(object{"alg": "RS256", "kid": "local"}) + "." + segment(object{"iss": issuer, "sub": "abc", "aud": "lunaris", "iat": now(), "exp": now() + 60, "nonce": auth.Get("nonce"), "groups": []string{"operators"}, "preferred_username": "operator", "picture": "https://images.example/operator.jpg"})
 		sum := sha256.Sum256([]byte(signed))
 		sig, e := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
@@ -51,12 +54,12 @@ func TestOIDCFlow(t *testing.T) {
 	})
 	dir := t.TempDir()
 	t.Setenv("LUNARIS_DATA_DIR", dir+"/db")
-	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example")
+	t.Setenv("LUNARIS_PUBLIC_URL", "")
 	t.Setenv("LUNARIS_STORAGE_BASE", "")
 	s, e := New(fstest.MapFS{"index.html": {Data: []byte("<title>Lunaris</title>")}})
 	check(e)
 	defer s.Close()
-	f := fixture{T: t, s: s}
+	f := fixture{T: t, s: s, origin: "https://files.example"}
 	testPolicy := defaults().OIDC
 	testPolicy.Issuer, testPolicy.Client, testPolicy.Only = issuer, "lunaris", true
 	testPolicy.Admin = []string{"operators"}
@@ -70,29 +73,58 @@ func TestOIDCFlow(t *testing.T) {
 	f.call("POST", "setup", object{"token": s.SetupToken(), "volumes": []rootInput{{"Home", t.TempDir()}}, "oidc": object{"issuer": issuer, "client": "lunaris", "secret": "demo", "only": true, "admin": []string{"operators"}, "allowed": []string{"operators"}}}, 200)
 	f.call("POST", "login", object{}, 403)
 	dest := "/item/" + token()
-	w := f.call("GET", "oidc?return="+url.QueryEscape(dest), nil, 302)
-	location, e := url.Parse(w.Header().Get("Location"))
-	check(e)
-	mu.Lock()
-	auth = location.Query()
-	mu.Unlock()
-	if auth.Get("nonce") == "" || auth.Get("code_challenge_method") != "S256" {
-		t.Fatal("bad authorization request")
-	}
-	r := f.request("GET", "oidc/callback?code=demo&state="+auth.Get("state"), nil)
-	for _, cookie := range w.Result().Cookies() {
-		r.AddCookie(cookie)
-	}
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	if w.Code != 303 || w.Header().Get("Location") != dest {
-		t.Fatal(w.Code, w.Body.String())
-	}
-	for _, c := range w.Result().Cookies() {
-		if c.Name == "lunaris" && c.Secure {
-			f.cookie = c.Value
+	// Keep two logins pending at once against the same cached provider.
+	start := func(browser fixture) func() {
+		w := browser.call("GET", "oidc?return="+url.QueryEscape(dest), nil, 302)
+		location, err := url.Parse(w.Header().Get("Location"))
+		check(err)
+		q := location.Query()
+		if q.Get("redirect_uri") != browser.origin+"/api/v1/oidc/callback" || q.Get("nonce") == "" || q.Get("code_challenge_method") != "S256" {
+			t.Fatal("bad authorization request")
+		}
+		r := browser.request("GET", "oidc/callback?code=demo&state="+q.Get("state"), nil)
+		for _, cookie := range w.Result().Cookies() {
+			if !cookie.Secure || cookie.Domain != "" {
+				t.Fatal("expected secure host-only flow cookies")
+			}
+			r.AddCookie(cookie)
+		}
+		return func() {
+			setAuth(q)
+			wrong := r.Clone(r.Context())
+			wrong.Host = "other.example"
+			denied := httptest.NewRecorder()
+			s.ServeHTTP(denied, wrong)
+			if denied.Code != 403 || len(denied.Result().Cookies()) != 0 {
+				t.Fatal("wrong domain accepted or consumed the login")
+			}
+			out := httptest.NewRecorder()
+			s.ServeHTTP(out, r)
+			if out.Code != 303 || out.Header().Get("Location") != dest {
+				t.Fatal(out.Code, out.Body.String())
+			}
+			f.cookie = ""
+			for _, c := range out.Result().Cookies() {
+				if c.Name == "lunaris" && c.Secure && c.Domain == "" {
+					f.cookie = c.Value
+				}
+			}
+			if f.cookie == "" {
+				t.Fatal("missing secure host-only session")
+			}
+			replay := httptest.NewRecorder()
+			s.ServeHTTP(replay, r)
+			if replay.Code != 403 {
+				t.Fatal("state reused")
+			}
 		}
 	}
+	first := start(f)
+	secondBrowser := f
+	secondBrowser.origin = "https://drive.example.net:8443"
+	second := start(secondBrowser)
+	second()
+	first()
 	u := s.current(f.request("GET", "me", nil))
 	if !u.Admin || u.Name != "operator" {
 		t.Fatalf("wrong account %+v", u)
@@ -100,7 +132,7 @@ func TestOIDCFlow(t *testing.T) {
 	// The authenticated document can load the viewer's image. The same
 	// route without a session must not retain the user's origin.
 	for _, signedIn := range []bool{true, false} {
-		req := httptest.NewRequest("GET", "/", nil)
+		req := httptest.NewRequest("GET", f.origin+"/", nil)
 		if signedIn {
 			req.AddCookie(&http.Cookie{Name: "lunaris", Value: f.cookie})
 		}
@@ -145,10 +177,5 @@ func TestOIDCFlow(t *testing.T) {
 	check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &public))
 	if public.ProviderName != "Pocket ID" {
 		t.Fatal("missing provider name")
-	}
-	w = httptest.NewRecorder()
-	s.ServeHTTP(w, r)
-	if w.Code < 400 {
-		t.Fatal("state reused")
 	}
 }

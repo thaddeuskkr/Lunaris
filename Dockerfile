@@ -21,11 +21,19 @@ ARG GOMAXPROCS
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /lunaris .
 
-FROM scratch
-COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=backend /lunaris /lunaris
+FROM alpine:3.25
+# The ffmpeg package includes ffprobe.
+RUN apk add --no-cache ca-certificates exiftool ffmpeg
 WORKDIR /app
 USER 1000:1000
+# Exercise seekable input and all three encoders on each target platform.
+RUN ffmpeg -v error -f lavfi -i color=s=64x64 -f lavfi -i anullsrc \
+        -t 0.1 -c:v libx264 -c:a aac /tmp/check.mp4 \
+    && ffprobe -v error -i fd: < /tmp/check.mp4 \
+    && ffmpeg -v error -i fd: -vn -c:a libmp3lame -f mp3 pipe:1 < /tmp/check.mp4 > /dev/null \
+    && exiftool -config "" -FileType - < /tmp/check.mp4 \
+    && rm /tmp/check.mp4
+COPY --from=backend /lunaris /lunaris
 ENV LUNARIS_LISTEN=0.0.0.0:8080
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["/lunaris", "healthcheck"]

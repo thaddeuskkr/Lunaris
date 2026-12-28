@@ -25,9 +25,10 @@ import (
 )
 
 type Config struct {
-	Listen                 ListenAddress
-	Data, URL, StorageBase string
-	TrustedProxy           string
+	Listen            ListenAddress
+	Data, StorageBase string
+	origins           []url.URL
+	trustedProxies    proxyTrust
 }
 type Server struct {
 	tasks                      taskQueue
@@ -379,7 +380,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				h.Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(f.Code)
 				fmt.Fprintf(w, `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Download unavailable</title><style>html{color-scheme:light dark}body{font:1rem/1.6 system-ui;margin:16vh auto;padding:1.5rem;max-width:32rem}h1{letter-spacing:-.03em}a{color:light-dark(#404bd3,#aab5ff)}</style>
+<title>Download unavailable</title><style>html{color-scheme:light dark}body{font:1rem/1.6 system-ui;margin:16vh auto;padding:1.5rem;max-width:32rem}h1{letter-spacing:-.03em}a{color:light-dark(#643fc1,#cdbdf2)}</style>
 <main><h1>Download unavailable</h1><p>Try again or ask the sender for an updated link.</p><a href="%s">%s</a></main></html>`, html.EscapeString(href), label)
 				return
 			}
@@ -392,7 +393,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// for the API and WebDAV, even across different proxy stacks.
 	auth := r.Header.Values("Authorization")
 	require(len(auth) == 0 || len(auth) == 1 && strings.TrimSpace(auth[0]) != "", 400, "Invalid authorization header")
-	if s.protocols.dav && (r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/")) {
+	// Internal probes use the listener address, including on Unix sockets.
+	if (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/healthz" || r.URL.Path == "/readyz") {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+	dav := s.protocols.dav && (r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/"))
+	r = s.withOrigin(r, dav)
+	if dav {
 		s.serveDAV(w, r)
 		return
 	}
@@ -412,7 +420,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // both. Never infer the public origin from client-supplied proxy headers.
 func (s *Server) checkOrigin(r *http.Request) {
 	if origin := r.Header.Values("Origin"); len(origin) != 0 {
-		require(len(origin) == 1 && origin[0] == s.Config.URL, 403, "Origin does not match LUNARIS_PUBLIC_URL")
+		require(len(origin) == 1 && origin[0] == publicOrigin(r), 403, "Origin does not match the request URL")
 	}
 	if site := r.Header.Values("Sec-Fetch-Site"); len(site) != 0 {
 		require(len(site) == 1 && (site[0] == "same-origin" || site[0] == "none"), 403, "Invalid origin")

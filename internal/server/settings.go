@@ -66,13 +66,15 @@ type Settings struct {
 	Appearance           Appearance
 }
 
+const defaultAccent = "#7447dc"
+
 func defaults() Settings {
 	return Settings{SessionHours: 168, UploadInactivityDays: 7, ThumbnailCacheMB: 512,
 		RAWPreviews: RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
 		Browsing:    BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
 		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
-			Base: "#ffffff", Accent: "#4752d6", Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
-			Palette: Palette{DarkBase: "#191c25", DarkAccent: "#4752d6"},
+			Base: "#ffffff", Accent: defaultAccent, Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
+			Palette: Palette{DarkBase: "#191c25", DarkAccent: defaultAccent},
 		}}}
 }
 func canonical(p string) string {
@@ -85,27 +87,8 @@ func canonical(p string) string {
 func environment() Config {
 	addr, e := ParseListen(os.Getenv("LUNARIS_LISTEN"))
 	check(e)
-	c := Config{Listen: addr, Data: os.Getenv("LUNARIS_DATA_DIR"), URL: strings.TrimRight(os.Getenv("LUNARIS_PUBLIC_URL"), "/"), StorageBase: os.Getenv("LUNARIS_STORAGE_BASE")}
-	if proxy := os.Getenv("LUNARIS_TRUSTED_PROXY"); proxy != "" {
-		if addr.Socket != "" {
-			require(proxy == "unix", 400, "Set LUNARIS_TRUSTED_PROXY to unix for a Unix socket listener")
-			c.TrustedProxy = proxy
-		} else {
-			ip := net.ParseIP(proxy)
-			require(ip != nil && !ip.IsUnspecified(), 400, "LUNARIS_TRUSTED_PROXY requires a single proxy IP for a TCP listener")
-			c.TrustedProxy = ip.String()
-		}
-	}
-	if c.URL == "" {
-		require(addr.Socket == "", 400, "Set LUNARIS_PUBLIC_URL when listening on a Unix socket")
-		host := addr.Host
-		if host == "" || net.ParseIP(host).IsUnspecified() {
-			host = "127.0.0.1"
-		}
-		c.URL = "http://" + net.JoinHostPort(host, addr.Port)
-	}
-	u, e := url.Parse(c.URL)
-	require(e == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery, 400, "LUNARIS_PUBLIC_URL must be an HTTP(S) origin")
+	c := Config{Listen: addr, Data: os.Getenv("LUNARIS_DATA_DIR"), origins: publicOrigins(os.Getenv("LUNARIS_PUBLIC_URL")), StorageBase: os.Getenv("LUNARIS_STORAGE_BASE")}
+	c.trustedProxies = parseTrustedProxies(os.Getenv("LUNARIS_TRUSTED_PROXIES"), addr)
 	if c.Data == "" {
 		c.Data = "./data"
 	}
@@ -160,11 +143,11 @@ func persist(t *sql.Tx, c Settings) {
 		run(t, "UPDATE settings SET value=? WHERE key='runtime'", encoded)
 	}
 }
-func (s *Server) settingsView() object {
+func (s *Server) settingsView(r *http.Request) object {
 	c := *s.settings.Load()
 	hasSecret := c.OIDC.Secret != ""
 	c.OIDC.Secret = ""
-	return object{"settings": c, "hasSecret": hasSecret, "callback": s.Config.URL + "/api/v1/oidc/callback", "storageBase": s.Config.StorageBase, "personalBase": s.personalBase()}
+	return object{"settings": c, "hasSecret": hasSecret, "callback": callbackURL(r), "storageBase": s.Config.StorageBase, "personalBase": s.personalBase()}
 }
 
 var color = regexp.MustCompile(`^#[a-fA-F0-9]{6}$`)
@@ -395,7 +378,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 		signalIndex(s.media.disk.rescan)
 	}
 	s.audit(u.ID, "Change server settings", "")
-	respond(w, s.settingsView())
+	respond(w, s.settingsView(r))
 }
 func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kind string) {
 	require(u.Admin, 403, "Administrator required")
@@ -449,13 +432,13 @@ func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kin
 	})
 	s.settings.Store(&c)
 	s.audit(u.ID, "Change server image", kind)
-	respond(w, s.settingsView())
+	respond(w, s.settingsView(r))
 }
 func (s *Server) settingsRoutes() {
 	s.entryRoute("POST /api/v1/setup", s.setup)
 	s.route("GET /api/v1/admin/settings", func(w http.ResponseWriter, r *http.Request, u user) {
 		require(u.Admin, 403, "Administrator required")
-		respond(w, s.settingsView())
+		respond(w, s.settingsView(r))
 	})
 	s.route("PUT /api/v1/admin/settings", s.saveSettings)
 	for _, kind := range []string{"wallpaper", "icon", "dark-icon", "favicon", "dark-provider-icon", "provider-icon"} {

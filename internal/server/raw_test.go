@@ -79,7 +79,7 @@ func TestProtectedGuestImage(t *testing.T) {
 		in["permissions"] = guestRead
 		var l struct{ URL string }
 		check(json.Unmarshal(f.call("POST", "shares", in, 200).Body.Bytes(), &l))
-		return "public/" + strings.TrimPrefix(l.URL, f.s.Config.URL+"/s/")
+		return "public/" + strings.TrimPrefix(l.URL, f.origin+"/s/")
 	}
 	folder := link(object{"id": dir})
 	selection := link(object{"ids": []string{jpg, raw}})
@@ -147,7 +147,7 @@ func TestPhotoWatermarks(t *testing.T) {
 		obj["permissions"] = guestRead
 		var l link
 		check(json.Unmarshal(f.call("POST", "shares", obj, 200).Body.Bytes(), &l))
-		l.URL = "public/" + strings.TrimPrefix(l.URL, f.s.Config.URL+"/s/") + "/preview"
+		l.URL = "public/" + strings.TrimPrefix(l.URL, f.origin+"/s/") + "/preview"
 		return l
 	}
 	first := publish(object{"id": file})
@@ -301,7 +301,7 @@ func TestDevelopedRawCache(t *testing.T) {
 	check(json.Unmarshal(f.call("POST", "shares", object{"id": strings.TrimPrefix(photo, "files/"), "permissions": guestRead}, 200).Body.Bytes(), &link))
 	cookie := f.cookie
 	f.cookie = ""
-	guest := f.call("GET", "public/"+strings.TrimPrefix(link.URL, f.s.Config.URL+"/s/")+"/preview", nil, 200).Body.Bytes()
+	guest := f.call("GET", "public/"+strings.TrimPrefix(link.URL, f.origin+"/s/")+"/preview", nil, 200).Body.Bytes()
 	f.cookie = cookie
 	checkImage(guest, 320, 480)
 	if bytes.Equal(guest, clean) || !bytes.Equal(m.disk.read(large), clean) {

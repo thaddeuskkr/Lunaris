@@ -2,13 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -81,10 +81,7 @@ func TestUnixHTTP(t *testing.T) {
 	t.Setenv("LUNARIS_DATA_DIR", filepath.Join(dir, "data"))
 	t.Setenv("LUNARIS_STORAGE_BASE", "")
 	t.Setenv("LUNARIS_WEBDAV", "1")
-	if _, err := server.New(assets); err == nil || !strings.Contains(err.Error(), "LUNARIS_PUBLIC_URL") {
-		t.Fatalf("missing origin: %v", err)
-	}
-	t.Setenv("LUNARIS_PUBLIC_URL", "https://files.example.com")
+	t.Setenv("LUNARIS_TRUSTED_PROXIES", "unix")
 	s, err := server.New(assets)
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +107,23 @@ func TestUnixHTTP(t *testing.T) {
 		},
 	}}
 	defer cl.CloseIdleConnections()
+	for _, host := range []string{"files.example.com", "drive.example.net:8443"} {
+		req, err := http.NewRequest("GET", "http://"+host+"/api/v1/me", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Forwarded-Proto", "https")
+		res, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info struct{ Callback string }
+		err = json.NewDecoder(res.Body).Decode(&info)
+		res.Body.Close()
+		if err != nil || info.Callback != "https://"+host+"/api/v1/oidc/callback" {
+			t.Fatalf("Unix callback %q: %v", info.Callback, err)
+		}
+	}
 	for _, tc := range []struct {
 		proto []string
 		want  int

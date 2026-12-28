@@ -18,7 +18,7 @@ func (f *fixture) shareLink(fid, password string) (string, string) {
 		Expires int64
 	}
 	check(json.Unmarshal(f.call("POST", "shares", object{"id": fid, "password": password, "ttl": 3600}, 200).Body.Bytes(), &link))
-	secret := strings.TrimPrefix(link.URL, f.s.Config.URL+"/s/")
+	secret := strings.TrimPrefix(link.URL, f.origin+"/s/")
 	if len(secret) != 48 || link.Expires <= now() || link.ID == secret {
 		f.Fatal("wrong link response")
 	}
@@ -171,7 +171,7 @@ func TestShareLabelsAndPreview(t *testing.T) {
 		if link.Label != label {
 			t.Fatal("missing link label")
 		}
-		return link.ID, "public/" + strings.TrimPrefix(link.URL, f.s.Config.URL+"/s/")
+		return link.ID, "public/" + strings.TrimPrefix(link.URL, f.origin+"/s/")
 	}
 	first, firstURL := create(pdf, "Customer", guestGet)
 	second, secondURL := create(pdf, "Colleague", guestGet)
