@@ -269,6 +269,52 @@ func TestAuthorization(t *testing.T) {
 		t.Fatal("CSRF")
 	}
 }
+func TestParallelUploadVerification(t *testing.T) {
+	s := &Server{verifySlots: make(chan struct{}, 3)}
+	j := job{Size: 32<<20 + 37, Chunk: 2 << 20}
+	f, err := os.CreateTemp(t.TempDir(), "stage")
+	check(err)
+	defer f.Close()
+	check(f.Truncate(j.Size))
+	hashes := strings.Repeat(digest(strings.Repeat("\x00", int(j.Chunk))), j.count()-1) + digest(strings.Repeat("\x00", 37))
+	verify := func(want ...int) {
+		t.Helper()
+		if got := s.verifyUpload(t.Context(), j, f, hashes); !slices.Equal(got, want) {
+			t.Errorf("bad chunks %v, want %v", got, want)
+		}
+	}
+	verify()
+	for _, n := range []int{0, 4, 7, 9, 15} {
+		_, err := f.WriteAt([]byte{1}, int64(n)*j.Chunk)
+		check(err)
+	}
+	check(f.Truncate(j.Size - 1))
+	// Include errors across worker boundaries and the truncated final chunk.
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() { verify(0, 4, 7, 9, 15, 16) })
+	}
+	group.Wait()
+	if len(s.verifySlots) != 0 {
+		t.Fatal("verification kept a worker slot")
+	}
+	for range cap(s.verifySlots) {
+		s.verifySlots <- struct{}{}
+	}
+	verify(0, 4, 7, 9, 15, 16)
+	for range cap(s.verifySlots) {
+		<-s.verifySlots
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	defer func() {
+		if got := recover(); got != context.Canceled || len(s.verifySlots) != 0 {
+			t.Fatalf("cancel returned %v with %d busy workers", got, len(s.verifySlots))
+		}
+	}()
+	s.verifyUpload(ctx, j, f, hashes)
+}
+
 func TestLargeOffsetsAndParallel(t *testing.T) {
 	f := setup(t)
 	const huge = int64(5) << 30

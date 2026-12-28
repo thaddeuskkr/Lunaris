@@ -97,12 +97,26 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, id, localH
 	s.cookie(w, "lunaris", key, life)
 	s.audit(id, "Sign in", "")
 }
+
+// Only a single, explicitly trusted hop can supply the password limiter's
+// client IP. Ambiguous chains fall back to the shared peer budget.
+func (c Config) passwordPeer(r *http.Request) string {
+	peer := c.peer(r)
+	if peer != "" && peer == c.TrustedProxy {
+		if values := r.Header.Values("X-Forwarded-For"); len(values) == 1 {
+			if ip := net.ParseIP(strings.TrimSpace(values[0])); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return peer
+}
+
 func (s *Server) passwordGate(r *http.Request, purpose string) func() {
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	key := struct {
 		IP     string
 		Window int64
-	}{purpose + ":" + ip, now() / 60}
+	}{purpose + ":" + s.Config.passwordPeer(r), now() / 60}
 	attempts, _ := s.attempts.LoadOrStore(key, new(atomic.Int32))
 	require(attempts.(*atomic.Int32).Add(1) <= 20, 429, "Too many attempts. Try again in a minute.")
 	select {

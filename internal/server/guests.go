@@ -259,11 +259,8 @@ func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarg
 		run(s.db, `INSERT INTO uploads(id,uid,vid,path,size,mtime,chunk,hashes,key,policy,ttl,state,created)
    VALUES(?,?,?,?,?,0,1048576,'','','guest',0,'guest',?)`, j.ID, j.UID, j.Volume, target, size, now())
 	}()
-	defer func() {
-		v.Root.Remove(j.part())
-		run(s.db, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
-	}()
 	f, err := v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	defer s.cleanupTransient(v.Root, j, err == nil)
 	check(err)
 	defer f.Close()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Hour))
@@ -280,7 +277,7 @@ func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarg
 		require(g.drive.ID == v.ID && g.destination(r) == target, 409, "Shared folder moved. Retry the upload.")
 		s.admitUpload(r.Context(), g.link.owner, g.drive, size, j.ID)
 		s.publishGuest(g.drive, j, g.drive.organized(target, now()), st, "guest")
-		s.recordVisit(g.link.id, 0, 0, 1)
+		recordVisit(s.db, g.link.id, 0, 0, 1)
 	})
 	respond(w, true)
 }

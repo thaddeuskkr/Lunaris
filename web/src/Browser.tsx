@@ -1183,6 +1183,9 @@ export default function Browser({
         };
     }, [refreshHistory]);
     useEffect(() => {
+        void engine.recoverCancellation(profile.user.ID).catch(error);
+    }, [profile.user.ID, error]);
+    useEffect(() => {
         engine.update = () => render((n) => n + 1);
         engine.idle = (failed) => notifyTransfers(profile.user.ID, profile.appearance.AppName, failed);
         engine.uploadFailed = (file, reason, key) =>

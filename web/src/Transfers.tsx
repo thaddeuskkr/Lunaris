@@ -472,8 +472,9 @@ const HistoryRow = memo(function HistoryRow({
                     cancel={done ? 'Cancel' : 'Keep transfer'}
                     onCancel={close}
                     confirm={async () => {
+                        if (!done) return engine.cancel([h]);
                         try {
-                            await api('/uploads/' + h.id + (done ? '' : '?cancel'), undefined, 'DELETE');
+                            await api('/uploads/' + h.id, undefined, 'DELETE');
                         } finally {
                             refresh();
                         }

@@ -1,0 +1,21 @@
+files.example.com {
+	@uploads {
+		method PUT
+		path /api/v1/uploads/* /api/v1/public/*
+	}
+	reverse_proxy @uploads unix//run/lunaris/lunaris.sock {
+		header_up Host {hostport}
+		transport http {
+			keepalive 60s
+			read_buffer 256KiB
+			write_buffer 128KiB
+		}
+	}
+	reverse_proxy unix//run/lunaris/lunaris.sock {
+		header_up Host {hostport}
+		transport http {
+			keepalive 60s
+			read_buffer 256KiB
+		}
+	}
+}

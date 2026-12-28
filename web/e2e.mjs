@@ -1589,11 +1589,15 @@ async function checkGuestAccess(p) {
             assert(heading.width > 40 && heading.y + heading.height <= upload.y);
         }
         const { promise, resolve: release } = Promise.withResolvers();
-        await visitor.route('**/file?*', async (route) => {
+        await visitor.route('**/uploads?*', async (route) => {
             if (route.request().url().includes('first.txt')) await promise;
             return route.continue();
         });
-        await visitor.route('**/file?*second.txt', (route) => route.abort(), { times: 1 });
+        await visitor.route(
+            '**/uploads?*second.txt',
+            (route) => route.fulfill({ status: 403, json: { error: 'Interrupted test' } }),
+            { times: 1 },
+        );
         await visitor.locator('input[type=file]').setInputFiles(
             ['first.txt', 'second.txt', 'third.txt'].map((name) => ({
                 name,
@@ -1604,7 +1608,7 @@ async function checkGuestAccess(p) {
         try {
             await visitor.getByLabel('Up a folder').click();
             await visitor.getByRole('link', { name: 'Reports', exact: true }).waitFor();
-            await visitor.getByText('Uploading', { exact: true }).waitFor();
+            await visitor.getByRole('button', { name: 'Cancel upload of first.txt' }).waitFor();
         } finally {
             release();
         }
@@ -1842,8 +1846,14 @@ async function checkBulkTransfers(p) {
     await button('Keep transfers').click();
     assert.equal((await uploads()).length, 2);
     await p.route(
-        '**/uploads/*?cancel',
-        (route) => route.fulfill({ status: 403, json: { error: 'Try again' } }),
+        '**/uploads/cancel',
+        async (route) => {
+            const { ids } = route.request().postDataJSON();
+            assert.equal(ids.length, 2);
+            const response = await route.fetch({ postData: { ids: [ids[0]] } });
+            assert(response.ok());
+            await route.fulfill({ json: { failed: { [ids[1]]: 'Try again' } } });
+        },
         { times: 1 },
     );
     await button('Cancel 2').click();
@@ -2927,10 +2937,10 @@ try {
     await openTransfers(p);
     await cancelUpload.click();
     const cancelled = p.waitForResponse(
-        (r) => r.request().method() === 'DELETE' && r.url().endsWith('?cancel'),
+        (r) => r.request().method() === 'POST' && r.url().endsWith('/uploads/cancel'),
     );
     await p.locator('.confirmation .danger').click();
-    assert.equal((await cancelled).status(), 409);
+    assert.deepEqual(await (await cancelled).json(), { failed: {} });
     await p.getByRole('button', { name: 'Delete file', exact: true }).waitFor();
     assert.equal(await hash(path), original);
     assert(Math.abs((await stat(file)).mtimeMs - (await stat(path)).mtimeMs) < 2);

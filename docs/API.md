@@ -81,7 +81,7 @@ The former PUT /preferences/appearance endpoint returns 404 for signed-in client
 
 Bandwidth settings are integer KiB/s from 32 to 1,048,576 per direction. Zero or omitted means unlimited. Saving changes affects running HTTP file, archive and upload chunk streams across the account. This personal budget excludes public guests, previews, media streams and mounted protocols. Separate administrator caps also cover those transfers. `GET /me` reports these caps as `bandwidth: {upload,download}` in KiB/s. The lower nonzero limit applies to personal transfers.
 
-`GET /transfers/stats` returns account totals for today and the preceding 29 UTC dates. Fields are `sent` (upload request bytes consumed, including retries), `received` (download response bytes written), `verified` (logical bytes published after verification), `reused` (published bytes minus accepted chunk bytes per job, floored at zero), `sendMS` and `receiveMS` (summed request durations). Concurrent streams contribute separately. Request totals update at request completion. An identical file skipped before creation does not count as a verified upload.
+`GET /transfers/stats` returns account totals for today and the preceding 29 UTC dates. Fields are `sent` (upload request bytes consumed, including retries), `received` (download response bytes written), `verified` (logical bytes published after verification), `reused` (published bytes minus accepted chunk bytes per job, floored at zero), `sendMS` and `receiveMS` (summed request durations). Concurrent streams contribute separately. Successful chunk PUTs record usage with the chunk acknowledgement. Their duration ends just before that transaction commits. Failed attempts still count bytes consumed. An identical file skipped before creation does not count as a verified upload.
 
 ## Files
 
@@ -299,7 +299,7 @@ The URL returned on creation opens the public page at `/s/{token}`. These API re
 | PUT /public/{token}/file?name=…&path=… | Write. Send a raw file body with Content-Length and a single filename. The optional directory path requires Read. A conflict keeps both copies. Returns true without revealing existing names. |
 | DELETE /public/{token}/file?path=… | Delete. Removes one file. Rejects directories. |
 
-Use an empty path for the shared item itself. File links reject all nonempty paths. Locked operations return 403. Missing, expired or revoked links return 404. Guest upload reservations count toward the creator’s account and volume quota. Single-request PUT supports up to 8 TiB with a two-hour read deadline. Authorization and quota are checked again before publication.
+Use an empty path for the shared item itself. File links reject all nonempty paths. Locked operations return 403. Missing, expired or revoked links return 404. Guest upload reservations count toward the creator’s account and volume quota. Single-request PUT supports up to 8 TiB with a two-hour read deadline. Authorization and quota are checked again before publication. Retrying a single-request PUT after losing the reply can create a second copy. Use resumable uploads for safe retries at any file size.
 
 ### Resumable guest uploads
 
@@ -307,9 +307,11 @@ Use the same token, unlock cookie if required, `?path=…&name=…`, mutation he
 
 1. `POST /public/{token}/uploads` with only `{size,chunk,hashes}` using the browser chunk size below. Repeat to resume. The secret is bound to the link, destination and manifest.
 2. Send raw bytes to `PUT /public/{token}/uploads/{id}/{index}` for missing indices.
-3. `POST /public/{token}/uploads/{id}/finish` and retry missing indices until state is done. The final name stays private. Cancel with `DELETE /public/{token}/uploads/{id}`.
+3. `POST /public/{token}/uploads/{id}/finish` and retry missing indices until state is done. The final name stays private. Repeating the start or finish after publication returns `state: done` while the receipt is valid.
 
-A link permits up to 100 unfinished guest transfers. Inactive jobs and completion receipts expire after 24 hours.
+To cancel, send `DELETE /public/{token}/uploads` with the same query and secret, even if the start response never arrived. A response of `{"state":"cancelled"}` confirms the cancellation. Starting again with this secret returns 409. Use a fresh secret for a new submission. If publication finished first, the response is `{"state":"done"}` and the file is kept. The original `DELETE /public/{token}/uploads/{id}` also checks the ID, returns `true` for a cancelled upload and returns 409 for a completed one.
+
+Each link permits up to 100 unfinished transfers. It can also remember up to 100 cancellations that arrived before the start request. Exceeding either limit returns 429 for new entries of that kind. Inactive jobs, cancellation records and completion receipts expire after 24 hours.
 
 ## Account storage
 
@@ -353,12 +355,28 @@ Policies are `skip` (skip verified identical files, otherwise keep both), `renam
 
 | Method and path             | Result                                                                                                                                                                        |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET /uploads                | Own active and recent uploads on writable volumes. Includes id, vid, path, target, destination, size, chunk, mtime, state, created, finished, ttl and received. Use the saved chunk size in bytes when rehashing a reselected source. Created and finished use seconds. |
-| GET /uploads/{id}           | Same status shape as start and finish, with id, missing, state and target.                                                                                                    |
+| GET /uploads                | Own active and recent uploads on writable volumes. Includes id, vid, path, target, destination, size, chunk, mtime, state, created, finished, ttl, version and received. Use the saved chunk size in bytes when rehashing a reselected source. Created and finished use seconds. |
+| GET /uploads/{id}           | Same status shape as start and finish, with id, missing, state, target and the active upload version.                                                                                                    |
+| POST /uploads/{id}/touch    | Renew an active upload during local source checks. Requires an interactive session, ownership and Write. Returns `{version}`. |
+| POST /uploads/cancel        | Cancel selected unfinished uploads with an interactive session. See below for request IDs and retry behaviour.                                                                |
 | DELETE /uploads/{id}?cancel | Discard an active job. Reject already published jobs.                                                                                                                         |
 | DELETE /uploads/{id}        | Cancel an active upload or undo a recent unchanged publication with Delete permission.                                                                                        |
 
-The server verifies each chunk while writing to a private reserved name, syncs bytes before recording the index and scans the full manifest at completion. It resets bad indices. The publication intent includes the target and file stamp. On restart the service reconciles a completed filesystem operation or returns the job to active. The data path streams fixed-size buffers. Metadata is bounded by the manifest limits. Reuse checks the owner’s uploads and accessible indexed files without another owner in this volume. The server verifies the source before applying the drive’s deduplication rule. All modes can acknowledge reused chunks without network transfer. Hard links require a matching owner, access rules and modification time. The server rechecks eligibility at publication and never writes through a linked part. A content hash alone never authorizes a read.
+The server verifies each chunk while writing to a private reserved name, syncs bytes before recording the index and scans the full manifest at completion. It resets bad indices. The publication intent includes the target and file stamp. On restart the service checks whether publication succeeded. Unpublished resumable jobs return to active. Unpublished text edits and mounted writes are discarded because the original save conditions no longer apply. The data path streams fixed-size buffers. Metadata is bounded by the manifest limits. Reuse checks the owner’s uploads and accessible indexed files without another owner in this volume. The server verifies the source before applying the drive’s deduplication rule. All modes can acknowledge reused chunks without network transfer. Hard links require a matching owner, access rules and modification time. The server rechecks eligibility at publication and never writes through a linked part. A content hash alone never authorizes a read.
+
+### Inactive uploads
+
+`UploadInactivityDays` in [runtime settings](#runtime-settings) controls cleanup of signed-in resumable uploads. The server checks at startup and during periodic maintenance. Registration, resume, chunk activity, verification and explicit renewal refresh the timer. The web client renews a saved upload before hashing the original file and every five minutes while hashing. Listing uploads, polling status and reading incoming files do not keep a paused upload alive.
+
+The server rechecks the current setting, job state and last activity under lock. A busy upload is skipped. Expiration releases the reservation before removing the staging file. Cleanup retries on failure. This setting has no effect on guest uploads, mounted writes or the separate `ttl` for published files.
+
+### Cancelling uploads
+
+Send `POST /uploads/cancel` with `{"ids":["…"],"starts":["…"]}`. Either array may be omitted. Supply 1–1,000 entries in total. Use upload IDs whenever available. For a start whose response may be lost, send a fresh random 48-character hex value in `X-Lunaris-Start` on `POST /uploads`, reuse it on retries of that request and include it in `starts` to cancel. Keys are scoped to the account and normally expire after 24 hours. The latest start binding remains available while its upload awaits further activity, so the browser can cancel after a longer absence. Publication renews an existing key for 24 hours. Replaying a bound key or `?resume={id}` for the same manifest resolves the original job, even if another upload of the same file has begun. For a completed job the server checks the published file stamp and returns its target. A conflicting manifest, missing file or changed stamp returns 409. If cancellation arrives first, a late start using that key returns 409. Use a new key to start again.
+
+When replaying an unconfirmed cancellation on a later visit, include `versions` in the same request, for example `{"ids":["abc"],"versions":{"abc":4}}`. Send the versions known **at confirmation time**. Use the `version` returned by start, status, history, touch or an incomplete finish. A successful signed-in chunk PUT returns its version in `X-Lunaris-Upload-Version`. Keep the highest version for parallel responses. For a registration with no response, include its key in `starts` and supply `"versions":{}` if there are no known IDs. The server skips busy jobs, mismatched versions and superseded registrations and reports them in `failed`. Omitting `versions` requests immediate cancellation, which can interrupt other clients.
+
+The server checks ownership and Write access to the original path, destination and any publication target. A 200 response contains `{"failed":{}}` on success. For partial failures, `failed` maps the affected IDs and start keys to error messages. Missing, already completed and other users’ uploads are ignored. Retrying the same selection is safe. An incomplete or invalid request cannot cancel a subset. The server commits eligible cancellations together before removing staging files. This releases their reservations even if cleanup must wait for a busy writer or a restart. Cancellation never undoes publication.
 
 ### Incoming transfers and activity
 
@@ -418,6 +436,8 @@ Replacing or detaching a shared volume clears old file IDs, grants and history. 
 
 GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the default parent directory of `.lunaris-homes`) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.DarkIcon, Appearance.ProviderIcon, Appearance.DarkProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
 
+Set `UploadInactivityDays` to a whole number from 1 to 3,650 days, or 0 to disable inactive upload cleanup. The default is 7. Omitting the field on update preserves the saved value. Uploads without activity records receive a full inactivity window at upgrade. Reducing the setting applies to existing unfinished uploads on the next maintenance pass.
+
 After an upgrade, fetch a fresh settings snapshot before saving. PUT rejects unknown fields with 400, including settings removed since the previous version.
 
 ```json
@@ -425,6 +445,7 @@ After an upgrade, fetch a fresh settings snapshot before saving. PUT rejects unk
   "Revision": 1,
   "SessionHours": 168,
   "DefaultStorageLimit": 0,
+  "UploadInactivityDays": 7,
   "ThumbnailCacheMB": 512,
   "RAWPreviews": {
     "MaxFileMiB": 128,

@@ -9,8 +9,15 @@ import {
     type TransferPreferences,
     type Item,
 } from './api';
+import {
+    cancellationKeys,
+    clearCancellation,
+    readCancellation,
+    saveCancellation,
+} from './cancellationStorage';
 
 export type History = {
+    version: number;
     id: string;
     vid: string;
     path: string;
@@ -25,6 +32,7 @@ export type History = {
     created: number;
 };
 type Status = {
+    version?: number;
     id: string;
     state: string;
     missing: number[];
@@ -41,6 +49,9 @@ export type Task = {
     size: number;
     file?: File;
     id?: string;
+    version?: number;
+    start?: string;
+    registering?: AbortController;
     save?: Handle;
     source?: string;
     archive?: string[];
@@ -129,7 +140,11 @@ export function uploadParts(file: File, chunk: number) {
 
 class LocalSaveError extends Error {}
 
-export async function retry<T>(fn: () => Promise<T>, signal: AbortSignal, mode?: 'guest'): Promise<T> {
+export async function retry<T>(
+    fn: () => Promise<T>,
+    signal: AbortSignal,
+    mode?: 'guest' | 'cancel',
+): Promise<T> {
     const guest = mode === 'guest';
     for (let i = 0; ; i++) {
         signal.throwIfAborted();
@@ -139,7 +154,7 @@ export async function retry<T>(fn: () => Promise<T>, signal: AbortSignal, mode?:
             if (
                 signal.aborted ||
                 e instanceof LocalSaveError ||
-                i >= (guest ? 4 : 6) ||
+                i >= (mode === 'cancel' ? 2 : guest ? 4 : 6) ||
                 (e instanceof ApiError &&
                     e.status < 500 &&
                     e.status !== 408 &&
@@ -162,13 +177,16 @@ export async function retry<T>(fn: () => Promise<T>, signal: AbortSignal, mode?:
 export type Upload = {
     file: File;
     path: string;
-    saved?: Pick<History, 'id' | 'received' | 'chunk'>;
+    saved?: Pick<History, 'id' | 'received' | 'chunk' | 'version'>;
     policy?: string;
     ttl?: number;
     review?: string;
 };
 
+type Cancellation = { ids: string[]; starts: string[]; versions: Record<string, number>; expires?: number };
+
 class Engine {
+    private cancellationKey = '';
     tasks: Task[] = [];
     private settings: TransferPreferences = { parallel: 2, chunks: 3, policy: 'skip', ttl: 0 };
     idle = (_failed: boolean) => {};
@@ -236,6 +254,7 @@ class Engine {
                 volume,
                 path,
                 id: saved?.id,
+                version: saved?.version,
                 uploaded: saved?.received ?? 0,
                 chunk: saved?.chunk,
                 size: file.size,
@@ -326,41 +345,116 @@ class Engine {
         this.retain((x) => x !== t);
         this.notify(true);
     }
+    // Recover only this account's explicit selections. Never infer an
+    // intention to cancel from the list of unfinished uploads.
+    async recoverCancellation(uid: string) {
+        this.cancellationKey = 'lunaris-cancel:' + uid + ':';
+        let failed = false;
+        for (const key of cancellationKeys(this.cancellationKey)) {
+            const raw = readCancellation(key);
+            if (!raw) continue;
+            let saved: Cancellation;
+            try {
+                saved = JSON.parse(raw);
+                if (
+                    (saved.expires !== undefined && !(saved.expires > Date.now())) ||
+                    ![saved.ids, saved.starts].every(
+                        (a) => Array.isArray(a) && a.every((id) => typeof id === 'string'),
+                    )
+                ) {
+                    clearCancellation(key, raw);
+                    continue;
+                }
+            } catch {
+                clearCancellation(key, raw);
+                continue;
+            }
+            const errors = await this.cancelUploads(saved, { key, raw });
+            this.changed();
+            failed ||= errors.size > 0;
+        }
+        if (failed) throw new Error('Could not finish cancelling uploads. Check Unfinished uploads.');
+    }
+    private async cancelUploads(selection: Cancellation, saved?: { key: string; raw: string }) {
+        const errors = new Map<string, string>();
+        const { ids, starts, versions } = selection;
+        if (!ids.length && !starts.length) return errors;
+        const key = saved?.key ?? this.cancellationKey + hexBytes(crypto.getRandomValues(new Uint8Array(12)));
+        const snapshot = saved?.raw ?? JSON.stringify(selection);
+        if (!saved) saveCancellation(key, snapshot);
+
+        // Sending one batch at a time keeps large selections within the
+        // browser's shared keepalive limit. Replays include a version per ID.
+        const limit = saved ? 450 : 1000;
+        const leaving = new AbortController();
+        const stop = (event: PageTransitionEvent) => {
+            if (!event.persisted) leaving.abort();
+        };
+        window.addEventListener('pagehide', stop);
+        let unconfirmed = false;
+        try {
+            while (!leaving.signal.aborted && (ids.length || starts.length)) {
+                const registering = starts.splice(0, limit);
+                const batch = { starts: registering, ids: ids.splice(0, limit - registering.length) };
+                const keys = [...batch.ids, ...batch.starts];
+                const body = saved
+                    ? {
+                          ...batch,
+                          versions: Object.fromEntries(batch.ids.map((id) => [id, versions?.[id] ?? 0])),
+                      }
+                    : batch;
+                try {
+                    const { failed } = await retry(
+                        () => api<{ failed: Record<string, string> }>('/uploads/cancel', body),
+                        leaving.signal,
+                        'cancel',
+                    );
+                    for (const id of keys) if (failed[id]) errors.set(id, failed[id]);
+                } catch (e) {
+                    // No acknowledgement means the next visit should retry.
+                    // A definite rejection needs a new user confirmation.
+                    if (!(e instanceof ApiError) || e.status >= 500 || [401, 408, 429].includes(e.status))
+                        unconfirmed = true;
+                    for (const id of keys) errors.set(id, message(e));
+                }
+            }
+        } finally {
+            window.removeEventListener('pagehide', stop);
+        }
+        if (!unconfirmed && !leaving.signal.aborted) clearCancellation(key, snapshot);
+        return errors;
+    }
     async cancel(targets: (Task | History)[]) {
         // Stop the whole selection before freeing any slots for queued jobs.
         const live = new Set(this.tasks);
         const tasks = targets.filter((t): t is Task => 'key' in t && live.has(t) && t.state !== 'Completed');
         this.pause(tasks);
-        await Promise.all(tasks.map((t) => t.settled));
-
         const ids = new Set<string>();
+        const starts = new Set<string>();
         for (const t of targets) {
             if (!('key' in t) && t.state !== 'done') ids.add(t.id);
         }
+        const requested = new Map<Task, string>();
         for (const t of tasks) {
-            if (t.state === 'Completed') continue;
-            if (t.output) await t.output.abort().catch(() => {});
+            requested.set(t, t.id || t.start || '');
             if (t.id) ids.add(t.id);
+            else if (t.start) starts.add(t.start);
+            t.registering?.abort();
         }
-
-        // Bound concurrent requests even when cancelling a large folder.
-        const pending = Array.from(ids);
-        const errors = new Map<string, string>();
-        const worker = async () => {
-            while (pending.length) {
-                const id = pending.pop()!;
-                try {
-                    await api('/uploads/' + id + '?cancel', undefined, 'DELETE');
-                } catch (e) {
-                    if (e instanceof ApiError && e.status === 404) continue;
-                    // A completed upload must never be retried as an undo.
-                    const status = await api<Status>('/uploads/' + id).catch(() => undefined);
-                    if (status?.state !== 'done') errors.set(id, message(e));
-                }
-            }
-        };
-        await Promise.all(Array.from({ length: Math.min(4, ids.size) }, worker));
-        const removed = new Set(tasks.filter((t) => !t.id || !errors.has(t.id)));
+        // Save and submit before awaiting local downloads or in-flight requests.
+        const pending = this.cancelUploads({
+            ids: [...ids],
+            starts: [...starts],
+            versions: Object.fromEntries(
+                targets.filter((t) => t.id && ids.has(t.id)).map((t) => [t.id!, t.version ?? 0]),
+            ),
+        });
+        await Promise.all(tasks.map((t) => t.settled));
+        for (const t of tasks) {
+            if (t.output) await t.output.abort().catch(() => {});
+        }
+        const errors = await pending;
+        const removed = new Set(tasks.filter((t) => !errors.has(requested.get(t)!)));
         this.retain((t) => !removed.has(t));
         this.changed();
         this.notify(true);
@@ -381,6 +475,7 @@ class Engine {
             t.settled = this.run(t).finally(() => {
                 this.running--;
                 t.controller = undefined;
+                t.registering = undefined;
                 t.settled = undefined;
                 // Resume may have raced with this attempt's abort.
                 if (t.state === 'Queued') this.nextQueued = 0;
@@ -487,7 +582,22 @@ class Engine {
                 // The original client may have used different boundaries.
                 const chunk = t.chunk ?? uploadChunk(file.size);
                 const parts = uploadParts(file, chunk);
-                const hashes = await parts.hashes(signal, meter);
+                // Protect a saved job during a long local hash pass before
+                // the resume manifest can reach the server.
+                const touch = async () => {
+                    const result = await api<{ version: number }>(
+                        '/uploads/' + t.id + '/touch',
+                        {},
+                        'POST',
+                        signal,
+                    );
+                    t.version = Math.max(t.version ?? 0, result.version);
+                };
+                if (t.id) await touch().catch(() => signal.throwIfAborted());
+                const renewal = t.id
+                    ? window.setInterval(() => void touch().catch(() => {}), 5 * 60_000)
+                    : undefined;
+                const hashes = await parts.hashes(signal, meter).finally(() => window.clearInterval(renewal));
                 const manifest = {
                     volume: t.volume,
                     path: t.path,
@@ -499,14 +609,21 @@ class Engine {
                     chunk,
                     hashes,
                 };
-                // Let an in-flight creation return its ID so cancellation can release its reservation.
+                // Pause lets creation return its ID. Cancellation can also
+                // address a registration whose response has not arrived.
+                signal.throwIfAborted();
+                if (!t.id) {
+                    t.start ??= hexBytes(crypto.getRandomValues(new Uint8Array(24)));
+                    t.registering = new AbortController();
+                }
                 let status = await retry(
                     () =>
                         api<Status>(
                             '/uploads' + (t.id ? '?resume=' + t.id : ''),
                             manifest,
                             'POST',
-                            t.id ? signal : undefined,
+                            t.registering?.signal ?? signal,
+                            t.start ? { 'X-Lunaris-Start': t.start } : undefined,
                         ),
                     signal,
                 );
@@ -518,6 +635,9 @@ class Engine {
                 )
                     t.resumed = true;
                 t.id = status.id;
+                t.version = status.version;
+                t.start = undefined;
+                t.registering = undefined;
                 signal.throwIfAborted();
                 for (let attempt = 0; status.state !== 'done'; attempt++) {
                     if (attempt >= 4) throw new Error('File verification failed');
@@ -533,7 +653,19 @@ class Engine {
                         while (next < missing.length) {
                             const n = missing[next++],
                                 blob = parts.part(n);
-                            await retry(() => api('/uploads/' + t.id + '/' + n, blob, 'PUT', signal), signal);
+                            await retry(async () => {
+                                const response = await request(
+                                    '/uploads/' + t.id + '/' + n,
+                                    blob,
+                                    'PUT',
+                                    signal,
+                                );
+                                await response.json();
+                                t.version = Math.max(
+                                    t.version ?? 0,
+                                    Number(response.headers.get('X-Lunaris-Upload-Version')),
+                                );
+                            }, signal);
                             t.sent = (t.sent ?? 0) + blob.size;
                             meter(blob.size);
                         }
@@ -548,6 +680,7 @@ class Engine {
                         () => api<Status>('/uploads/' + t.id + '/finish', {}, 'POST', signal),
                         signal,
                     );
+                    if (status.version) t.version = status.version;
                 }
                 t.path = status.target;
                 t.uploaded = t.size;

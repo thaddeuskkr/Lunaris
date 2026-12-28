@@ -23,7 +23,7 @@ Build the standalone client with `make cli`. Create an app password under **Sett
 
 ## First start
 
-With a prebuilt executable, run `./lunaris` in the directory where you want to keep your data. To build from source on macOS or Linux, use Go 1.27+ and Node.js 24+.
+With a prebuilt executable, run `./lunaris` in the directory where you want to keep your data. To build the Linux server from source, use Go 1.27+ and Node.js 24+.
 
 ```sh
 make build
@@ -44,8 +44,9 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 
 | Variable               | Default                               | Purpose                                                                                                                                                                                        |
 | ---------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LUNARIS_LISTEN`       | `127.0.0.1:8080`                      | HTTP listener, including port.                                                                                                                                                                 |
-| `LUNARIS_PUBLIC_URL`   | HTTP origin derived from the listener | Exact browser origin for request checks, cookies and OIDC callbacks. Wildcard listeners default to 127.0.0.1 with the listening port. Set this explicitly for a proxy, HTTPS or remote access. |
+| `LUNARIS_LISTEN`       | `127.0.0.1:8080`                      | HTTP listener. Use `host:port` or `unix:/absolute/path.sock`. See [Caddy](#reverse-proxy-with-caddy). |
+| `LUNARIS_PUBLIC_URL`   | HTTP origin derived from the TCP listener | Exact browser origin for request checks, cookies and OIDC callbacks. Wildcard listeners default to 127.0.0.1 with the listening port. Required for Unix sockets. Set explicitly for a proxy, HTTPS or remote access. |
+| `LUNARIS_TRUSTED_PROXY` | Unset | One immediate proxy IP for TCP, or `unix` for the configured socket. Enables per-client password limits from a single forwarded IP and accepts forwarded HTTPS for WebDAV. |
 | `LUNARIS_DATA_DIR`     | `./data`                              | Private directory containing lunaris.db and its SQLite sidecars.                                                                                                                               |
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
 | `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
@@ -56,15 +57,61 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_MEDIA_TOOLS` | Off | Set to `1` to allow [external media tools](docs/MEDIA.md) found on the executable path. |
 | `LUNARIS_EVENT_HOOK` | Unset | Absolute path to a trusted [shared-drive event handler](docs/HOOKS.md). |
 
-For example, behind a local TLS reverse proxy, run the following.
+**Treat administrators as trusted operators.** Without a storage boundary, they can connect accessible directories outside the data directory. Limit the service account’s filesystem permissions. Use a dedicated storage boundary or container mounts when other people administer the service. The database contains the OIDC client secret and password hashes. Restrict access to it and its backups.
+
+### Reverse proxy with Caddy
+
+For Caddy and Lunaris on the same host, start with loopback TCP. Set the public URL to the exact HTTPS origin, including a nonstandard port if used. Serve Lunaris at the site root.
 
 ```sh
 LUNARIS_PUBLIC_URL=https://files.example.com \
+LUNARIS_TRUSTED_PROXY=127.0.0.1 \
 LUNARIS_DATA_DIR=/var/lib/lunaris \
 LUNARIS_STORAGE_BASE=/srv/files ./lunaris
 ```
 
-**Treat administrators as trusted operators.** Without a storage boundary, they can connect accessible directories outside the data directory. Limit the service account’s filesystem permissions. Use a dedicated storage boundary or container mounts when other people administer the service. The database contains the OIDC client secret and password hashes. Restrict access to it and its backups.
+Use this Caddyfile. The upstream keepalive is shorter than Lunaris’s 90-second idle timeout so Caddy can retire idle connections first.
+
+```caddyfile
+files.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        header_up Host {hostport}
+        transport http {
+            keepalive 60s
+            read_buffer 256KiB
+        }
+    }
+}
+```
+
+**Unix socket.** To serve HTTP without opening a TCP port, replace `127.0.0.1:8080` in the Caddyfile with `unix//run/lunaris/lunaris.sock`. The two slashes in Caddy’s [Unix address](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#upstreams) are intentional.
+
+Create the runtime directory before startup, outside the data and storage trees. On Linux, for service accounts named `lunaris` and `caddy`, run `install -d -o lunaris -g caddy -m 2750 /run/lunaris` as root at boot. The socket inherits the directory’s group. Only Lunaris should be able to write in that directory. Restrict group access to the proxy. Start Lunaris as its service user.
+
+```sh
+LUNARIS_LISTEN=unix:/run/lunaris/lunaris.sock \
+LUNARIS_PUBLIC_URL=https://files.example.com \
+LUNARIS_TRUSTED_PROXY=unix \
+LUNARIS_DATA_DIR=/var/lib/lunaris \
+LUNARIS_STORAGE_BASE=/srv/files ./lunaris
+```
+
+Lunaris sets the socket mode to `0660`, removes it on shutdown and can reclaim a socket owned by the same user after a crash if the connection is refused. Run `LUNARIS_LISTEN=unix:/run/lunaris/lunaris.sock ./lunaris healthcheck` as the service user to test readiness.
+
+**Proxy trust.** Set `LUNARIS_TRUSTED_PROXY` only when you control the immediate proxy, it overwrites client-supplied forwarding headers and only trusted processes can reach the listener from that address. For a single internet-facing Caddy instance, its [default forwarding headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults) suffice. Lunaris uses a single valid `X-Forwarded-For` IP from that peer for password attempts. Missing, repeated, invalid or comma-separated values share the peer’s limit. Without this setting all clients of the same proxy share the limit. Forwarded headers never change the public origin. Keep `LUNARIS_DAV_PROXY` for WebDAV-only trust.
+
+**Upload speed**
+
+- For Unix sockets, [Caddyfile.unix](Caddyfile.unix) is an optional alternative to the single proxy above. Replace `files.example.com` with your site name and use the same socket in both blocks. It sets `write_buffer 128KiB` only for signed-in and public upload PUTs. Downloads, upload completion and WebDAV keep the original transport settings. Measure both directions before adopting it.
+- Leave [`request_buffers`](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming) unset so Lunaris can write while the upload is arriving. `flush_interval` controls responses. Allow each PUT up to 32 MiB and enough time for slow connections. WebDAV sends entire files in one PUT.
+- For Unix socket uploads, Lunaris groups short reads into larger writes before syncing each verified chunk. Up to eight simultaneous chunk requests can reuse buffers of 512 KiB each. Small chunks and additional requests use at most 128 KiB each and never wait for a pooled buffer.
+- Starting at 16 MiB, signed-in and guest uploads can verify separate ranges of chunks in parallel before publication. The server shares up to three extra workers across uploads, with at most four workers per file. Each chunk still gets a SHA-256 check.
+- For a large file on a high-latency connection, try **Settings → Transfer settings → Advanced transfer settings → Chunks per file** at 4, then 6, starting from 3. Check both personal and administrator upload limits. Reduce concurrency if throughput falls or requests stall.
+- Compare files of the same size with different contents to avoid reuse. Time the upload through final verification separately from browser hashing. Test TCP and Unix sockets on the target host before choosing for speed. See the [Linux measurements](#reference-checks).
+
+**Download speed**
+
+The example gives Caddy a [256 KiB read buffer](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#the-http-transport) per upstream connection. This helped large downloads on Linux. For many simultaneous clients, compare the memory cost against the default on your host. Leave [`response_buffers`](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming) unset. Preserve `Range` and `If-Range` headers for resume and check personal and administrator bandwidth limits.
 
 ### Upgrading from the YAML prototype
 
@@ -73,6 +120,8 @@ Back up your data first. Set the data directory to your existing SQLite director
 ## Docker Compose
 
 The supplied [Compose deployment](compose.yaml) publishes port 8080 on host loopback and restricts roots to `/app/storage`. It builds the executable inside the image.
+
+Keep SQLite and the served directories on mounted storage. Uploads stage and sync on the destination filesystem. Fast local storage for `/app/data` helps with frequent chunk acknowledgements. The Dockerfile caches npm downloads and Go compilation across local BuildKit builds. On memory-constrained builders, use `docker compose build --build-arg GOMAXPROCS=1` to compile one package at a time. This build argument has no effect on the running server.
 
 ```sh
 mkdir -p data storage
@@ -83,6 +132,17 @@ docker compose logs lunaris
 ```
 
 Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. Set `LUNARIS_PUBLIC_URL` in the Compose environment for a different external origin.
+
+### Docker Compose with Caddy on Linux
+
+For a local Caddy instance, [compose.unix.yaml](compose.unix.yaml) replaces the published TCP port with a shared socket directory. Use a Compose version that supports [`!reset`](https://docs.docker.com/reference/compose-file/merge/#reset-value). Create the data and storage directories and set the UID and GID as above. Create `/run/lunaris` at boot, owned by the numeric Lunaris UID and Caddy’s group with mode `2750`. The override requires the directory to exist. For a different host directory, set `LUNARIS_SOCKET_DIR`.
+
+```sh
+export LUNARIS_PUBLIC_URL=https://files.example.com
+docker compose -f compose.yaml -f compose.unix.yaml up -d --build
+```
+
+Use `unix//run/lunaris/lunaris.sock` in the [Caddyfile](#reverse-proxy-with-caddy). If Caddy also runs in a container, mount the same directory there read-only and give Caddy access to its numeric group. Set `LUNARIS_TRUSTED_PROXY=unix` only when all clients with socket access are trusted proxies. For TCP, the peer inside a container may be a bridge address. Only trust an address exclusive to the proxy.
 
 ### Published container images
 
@@ -158,7 +218,9 @@ New links for folders start with **Browse and preview** and **Download**. For in
 | **Upload new files** | Upload new files into a shared folder. A name conflict keeps both files. This permission alone hides submissions through this link. People with other access to the folder can still see them. |
 | **Delete files** or **Delete this file** | Delete individual files, including files that were already there. Guests cannot delete folders. |
 
-Uploading and deleting require the corresponding volume permissions on the sharer’s account. Guests who can browse may upload into subfolders. Without browsing, uploads go directly into the shared folder. Guest uploads count against the sharer’s account limit and the volume quota. Files larger than one chunk can resume in the same browser by selecting the same file and destination again. The browser stores a separate resume key. Unfinished guest uploads and receipts expire after 24 hours of inactivity. Small single-request uploads start over on retry.
+Uploading and deleting require the corresponding volume permissions on the sharer’s account. Guests who can browse may upload into subfolders. Without browsing, uploads go directly into the shared folder. Guest uploads count against the sharer’s account limit and the volume quota. If a guest upload is interrupted, select the same file and destination in the same browser within 24 hours. The browser keeps a separate resume key for each submission, including small and empty files. If the server finished before the connection dropped, it confirms the original upload without creating a second copy.
+
+Guests can cancel while the server is still registering an upload. If the connection drops before confirmation, reopen the same link in the same browser within 24 hours. After the link is unlocked, Lunaris retries the cancellation. Guest jobs and receipts expire after 24 hours of inactivity. Expiry removes unfinished data and leaves completed files in place.
 
 The link symbol in Files and **Details** reflects your own active links, including applicable links to enclosing folders. Administrators can review and revoke shared-drive links across creators. Personal drive links remain private to their owners.
 
@@ -213,6 +275,8 @@ Open **Administration → Volumes** to add, edit, disable or detach a directory.
 To change the directory, review the current and proposed paths, acknowledge the reset, choose **Replace volume** and confirm the paths in the dialog. To disconnect it permanently, confirm **Detach volume** beneath its permissions. The underlying files remain on disk. The old grants, file IDs and upload history are removed. A replacement receives a new volume ID and starts with administrator access only. Finish or cancel pending uploads and resolve scheduled expirations before changing the directory. Retry after active file requests finish if the server reports that storage is busy.
 
 Open **Administration → Server → General** to adjust the default storage limit or session lifetime for new sign-ins (1–8760 hours, default 168). Use **Administration → Appearance** for the shared style. The active browser refreshes after a save. Other open tabs check every 15 seconds while visible and when returning to the tab.
+
+**Inactive upload cleanup (days)** under **Administration → Server → General** controls how long signed-in users can resume unfinished uploads. The default is **7 days** since the last upload activity. Enter a whole number from 1 to 3,650, or 0 to disable cleanup. Shortening this period can make older paused uploads eligible on the next maintenance pass. Existing uploads without activity records get a full grace period when you upgrade. Guest uploads keep their separate 24-hour limit.
 
 Under **Administration → Server → [Thumbnails](docs/MEDIA.md#thumbnail-cache)**, check disk usage and the counts of thumbnails and RAW previews. Change the limit (default 512 MB) and choose **Save** to apply it immediately. Set it to **0** to pause background generation and disk caching while keeping existing files. Choose **Clear cache** and confirm to free that space across all accounts. This leaves original files and unsaved settings untouched.
 
@@ -271,6 +335,12 @@ Uploads and managed downloads run in the background. Open **Transfers** at the t
 Use **Search transfers** to filter by file name, path or drive. Managed downloads also match the local name you chose when saving. Press / or Ctrl+K (⌘K on Mac) to focus search and Escape to clear it. Search covers this tab’s active transfers and completed downloads, plus resumable uploads and recent upload history (up to 500 upload records per writable volume). Filtering keeps transfers running.
 
 With multiple active transfers, **Pause all** pauses running and queued files, **Resume all** continues paused files and **Retry all** retries failed files that still have a source. **Cancel all** asks before discarding unfinished transfers in this tab. Under **Unfinished uploads**, use **Cancel upload** beside **Resume** for one file. To cancel several, open the section’s actions menu and choose **Cancel waiting uploads**. This separately discards saved chunks for uploads waiting for their original files, which may be in use on another device. When you search, bulk actions show how many matching transfers they affect. Completed files are kept.
+
+If you close the tab or lose the connection during cancellation, reopen Lunaris in the same browser and sign in to the same account. Lunaris retries unconfirmed cancellations across visits, even after a browser restart. A delayed retry skips uploads that have resumed or are busy. Check **Transfers → Unfinished uploads** if a cancellation still needs attention. This recovery depends on browser storage. Clearing site data or using a different browser loses any requests that never reached the server. Opening Lunaris without a pending cancellation leaves resumable uploads alone.
+
+The server records up to 1,000 cancellations at a time and releases their storage reservations immediately. It retries cleanup of busy files during maintenance or after a restart. Files that finished before cancellation are kept.
+
+Lunaris checks for inactive uploads on startup and about once a minute. Resuming, uploading chunks and requesting verification renew the activity timer. The browser also renews a saved upload while checking the original file. Opening the history has no effect on the timer. Cleanup skips active writes, verification and publication. It releases reserved storage and removes only the partial upload. Completed files follow their own expiry settings.
 
 Choose **Settings → Transfer settings** under your name. Set name conflicts and expiry for your account. Expand **Advanced transfer settings** to change or reset file and chunk concurrency. New accounts transfer two files at a time with three chunks per file, skip identical files, keep both when different and never expire uploads. You can also choose to replace only newer or different files and opt into completion notifications and sound on this browser. If the browser has different settings from an earlier version, use **Load previous browser settings** to review them before saving. Changes to conflict handling and expiry apply to newly queued uploads.
 
@@ -342,13 +412,13 @@ Use **Preview** beside the wallpaper and font controls to check either theme bef
 
 ## Deployment and limits
 
-- Terminate TLS at a trusted reverse proxy, set the public HTTPS origin in `LUNARIS_PUBLIC_URL` and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the original Origin, Sec-Fetch-Site and Range headers. Forward API calls directly to Lunaris without redirecting them. Do not append extra Authorization or X-Lunaris headers. Allow 32 MiB chunks and long requests, and disable proxy buffering for streaming. Apply login rate limits at the edge. The built-in limiter sees the immediate peer IP.
+- Terminate TLS at a [trusted reverse proxy](#reverse-proxy-with-caddy), set the public HTTPS origin in `LUNARIS_PUBLIC_URL` and restrict direct access to the listener. HTTPS enables secure session cookies. Preserve the original Origin, Sec-Fetch-Site and Range headers. Forward API calls directly to Lunaris without redirecting them. Do not append extra Authorization or X-Lunaris headers. Allow 32 MiB chunks and long requests, and disable request buffering for streaming. Apply login rate limits at the edge.
 - On SIGINT or SIGTERM, Lunaris stops accepting HTTP connections and gives active requests up to eight seconds to finish before exit. Pause long transfers before planned restarts.
 - Run one instance with a private local SQLite directory. Keep configuration, credentials, database, logs and backups outside every root. Follow [Backup and restore](#backup-and-restore) before moving data to another filesystem. Protect the backups as carefully as the live data.
 - Use disjoint, trusted directories on ordinary filesystems with hard links and atomic rename. Avoid nested mounts, device files, external hard links to private files, or untrusted programs that can change the directory topology. The API rejects symlinks, special files, traversal and reserved `.lunaris*` components. Go's [rooted filesystem operations](https://go.dev/blog/osroot) provide an additional boundary. They do not isolate bind mounts or aliases that already exist on the host.
 - Optional drive retention keeps deleted items and replaced versions on the source drive. Include the hidden history directory in backups. Directory deletion removes all contents, including hidden entries. Batch operations execute sequentially and stop on error. Earlier items can already have changed. Filesystem changes and SQLite metadata cannot commit as one transaction. Lunaris journals upload publication and confirmed replacements. At startup and during maintenance it reconciles unfinished replacements and removes interrupted copy staging recorded in SQLite. Untracked staging from older versions is left untouched. Recovery does not undo a whole batch.
 - IDs persist across restarts and moves through Lunaris. An external rename can get a new ID and an external replacement at the same path can inherit its prior ID. Directory pages use bounded selection memory and rescan the directory. Advanced search results can lag filesystem changes until the next index pass. Live changes may affect paging. ZIP generation streams data and holds entry metadata for the central directory.
-- File size limit is 8 TiB with at most 262,144 chunks. Browser, storage and proxy limits also apply. Active upload state persists until completion or cancellation. History shows up to 500 entries per volume with active jobs first.
+- File size limit is 8 TiB with at most 262,144 chunks. Browser, storage and proxy limits also apply. Unfinished uploads persist until completion, cancellation or the configured inactivity limit. History shows up to 500 entries per volume with active jobs first.
 - Web previews depend on browser codecs. External media tools are optional and are absent from the stock scratch image. Active content is served as plain text or as an attachment.
 
 ## Development and verification
@@ -373,6 +443,17 @@ See [API and transfer design](docs/API.md), [feature verification](docs/VERIFICA
 
 ### Reference checks
 
-A local macOS arm64 run returned the first 200 sorted entries from 20,000 empty files in 61 ms. On the same loopback server a separate API client sent 512 copies of a random 2 MiB block over four workers to create a full 1 GiB file. PUTs and final verification took 3.0 seconds. SHA-256 matched after reading the published file from disk. Server RSS sampled every 50 ms rose from 18.4 MiB before transfer to a sampled peak of 23.4 MiB. This measures one run, excludes client memory and does not predict network throughput.
+The client, Caddy 2.11.9 and Lunaris ran in one network-isolated Docker container on a four-vCPU Linux amd64 cloud VM. The client used HTTPS with HTTP/2. Caddy used the [settings above](#reverse-proxy-with-caddy) and connected to Lunaris over loopback TCP or a Unix socket. Both the database and file contents were on the indicated filesystem.
 
-The browser suite also passed an interrupted 512 MiB random-file upload in Chromium. The Go suite checks sparse writes and range reads at a 5 GiB offset. These checks do not exercise the 8 TiB ceiling. The OIDC integration test uses a local signed provider. The Dockerfile was built and smoke-tested with the Apple container runtime. Compose was validated separately.
+| Storage | TCP upload | Unix upload | TCP download | Unix download |
+| --- | ---: | ---: | ---: | ---: |
+| tmpfs | 101.4 MiB/s | 95.6 MiB/s | 205.1 MiB/s | 150.4 MiB/s |
+| Cloud disk | 59.5 MiB/s | 48.2 MiB/s | 202.3 MiB/s | 187.8 MiB/s |
+
+These are medians from one comparison with a warmup and rotating order. Each 128 MiB upload used random content and three concurrent 2 MiB PUTs. Timing covered the first PUT through final verification, excluding client hashing and manifest creation. There were 21 rounds of uploads and 15 rounds of cached downloads. The client checked SHA-256 after each transfer.
+
+Host contention was high. Follow-up runs recorded roughly one third of CPU time as steal time, when the VM was waiting for physical CPU access. Absolute speeds varied considerably. A receiver that discarded uploads also needed more reads over the Unix socket, so storage alone did not explain the gap. Doubling the Unix upload buffer to 1 MiB did not improve median disk throughput.
+
+Two further disk runs compared [upload-only buffering](Caddyfile.unix) with the single proxy. Each run started fresh processes and rotated the order over 12 measured rounds. The upload-only setting beat the single Unix proxy in 17 of 24 uploads including verification, with a median improvement of 19.1% within matched rounds. It beat TCP in 14 of 24. Downloads used the same settings on both Unix routes but varied widely, with a median paired change of −5.6%. These runs do not establish download parity.
+
+The browser suite also passed an interrupted 512 MiB random-file upload in Chromium. The Go suite checks sparse writes and range reads at a 5 GiB offset. These checks do not exercise the 8 TiB ceiling. The OIDC integration test uses a local signed provider.

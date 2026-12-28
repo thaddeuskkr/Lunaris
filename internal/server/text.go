@@ -141,7 +141,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 	check(e)
 	require(len(data) <= textLimit, 413, "Editing is limited to 1 MiB.")
 	require(validText(data), 415, "Save a UTF-8 text file.")
-	j := job{ID: token(), UID: u.ID, Volume: v.ID, Path: p, Policy: "replace", Size: int64(len(data)), Chunk: indexChunk(int64(len(data)))}
+	j := job{ID: token(), UID: u.ID, Volume: v.ID, Path: p, Policy: "replace", State: "guest", Size: int64(len(data)), Chunk: indexChunk(int64(len(data)))}
 	lock := s.lockFor(j.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -163,7 +163,6 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 	if len(data) > 0 {
 		hashes = digest(string(data))
 	}
-	key := manifestKey(j.Size, j.Chunk, hashes)
 	j.Mtime = time.Now().UnixMilli()
 	// The non-resumable 'guest' state is also used by mounted writes.
 	// Reserve before creating the file so even a crash during Sync leaves
@@ -174,15 +173,13 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 		current := revalidate()
 		s.admitUpload(r.Context(), current, v, j.Size, "")
 		s.tx(func(t *sql.Tx) {
-			insertManifest(t, j.ID, u.ID, v.ID, manifest{Path: p, Size: j.Size, Chunk: j.Chunk, Mtime: j.Mtime, Policy: j.Policy}, hashes, key)
-			run(t, "UPDATE uploads SET state='guest' WHERE id=?", j.ID)
+			insertTransient(t, j, hashes)
 		})
 	}()
-	defer s.db.Exec("DELETE FROM uploads WHERE id=? AND state IN ('guest','active')", j.ID)
 	f, e := v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	defer s.cleanupTransient(v.Root, j, e == nil)
 	check(e)
 	defer f.Close()
-	defer v.Root.Remove(j.part())
 	_, e = f.Write(data)
 	check(e)
 	check(f.Sync())

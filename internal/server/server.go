@@ -24,7 +24,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Config struct{ Listen, Data, URL, StorageBase string }
+type Config struct {
+	Listen                 ListenAddress
+	Data, URL, StorageBase string
+	TrustedProxy           string
+}
 type Server struct {
 	tasks                      taskQueue
 	started                    time.Time
@@ -55,6 +59,8 @@ type Server struct {
 	moving                     atomic.Pointer[homeChange]
 	gates                      chan struct{}
 	liveSlots                  chan struct{}
+	uploadBuffers              [8]uploadBuffer
+	verifySlots                chan struct{}
 	locks                      [256]sync.Mutex
 	jobs                       [256]sync.RWMutex
 	index                      fileIndex
@@ -231,6 +237,12 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	s.backupManifest(true)
 	// Links created before guest permissions only allowed downloads.
 	run(s.db, "INSERT OR IGNORE INTO share_permissions(share,rights) SELECT id,? FROM shares", guestGet)
+	// Older installations only know when a transfer started. Give each
+	// existing upload a full inactivity window once, without resetting it
+	// on subsequent restarts.
+	run(s.db, `INSERT OR IGNORE INTO upload_activity(id,touched)
+ SELECT id,? FROM uploads WHERE state IN ('active','publishing') AND policy NOT IN ('guest','extract')
+ AND NOT EXISTS (SELECT 1 FROM transient_uploads WHERE id=uploads.id)`, now())
 	// Abandon interrupted single-request PUTs. Chunked guest uploads use active jobs.
 	run(s.db, "UPDATE uploads SET state='abandoned' WHERE state='guest'")
 	// Retire personal styling on upgrade. Keep the account's colour mode and transfer settings.

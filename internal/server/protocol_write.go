@@ -48,7 +48,7 @@ func (m mount) newWriter(ctx context.Context, name string, o mountWriteOptions) 
 	vid, p := mountPath(name)
 	require(p != "" && !strings.HasSuffix(name, "/"), 403, "Select a file")
 	require(o.size >= -1 && o.size <= 8<<40, 413, "File is too large")
-	w := &mountWriter{mount: m, ctx: ctx, mountWriteOptions: o, job: job{ID: token(), Path: p, Volume: vid, Policy: "fail"}, rights: Write, incoming: sha256.New(), pending: map[int64][]byte{}}
+	w := &mountWriter{mount: m, ctx: ctx, mountWriteOptions: o, job: job{ID: token(), Path: p, Volume: vid, Policy: "fail", State: "guest"}, rights: Write, incoming: sha256.New(), pending: map[int64][]byte{}}
 	if o.readable {
 		w.rights |= Read
 	}
@@ -122,13 +122,11 @@ func (w *mountWriter) cleanup() {
 	defer func() { <-w.s.protocols.writers }()
 	if w.file != nil {
 		_ = w.file.Close()
-		_ = w.root.Remove(w.job.part())
 	}
+	w.s.cleanupTransient(w.root, w.job, w.file != nil)
 	if w.root != nil {
 		_ = w.root.Close()
 	}
-	// A publishing row must survive a crash between rename and completion.
-	_, _ = w.s.db.Exec("DELETE FROM uploads WHERE id=? AND state IN ('guest','active')", w.job.ID)
 }
 
 func (w *mountWriter) reserve(total int64) {
@@ -230,7 +228,6 @@ func (w *mountWriter) publish() os.FileInfo {
 		hashes.WriteString(hex.EncodeToString(h.Sum(nil)))
 	}
 	require(subtle.ConstantTimeCompare(sum.Sum(nil), w.incoming.Sum(nil)) == 1, 422, "Staging file failed verification")
-	key := manifestKey(j.Size, j.Chunk, hashes.String())
 	lock := w.s.lockFor(j.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -245,7 +242,7 @@ func (w *mountWriter) publish() os.FileInfo {
 		j.Mtime = time.Now().UnixMilli()
 		w.s.tx(func(t *sql.Tx) {
 			run(t, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
-			insertManifest(t, j.ID, j.UID, j.Volume, manifest{Path: j.Path, Size: j.Size, Chunk: j.Chunk, Mtime: j.Mtime, Policy: j.Policy}, hashes.String(), key)
+			insertTransient(t, j, hashes.String())
 		})
 		w.s.publishVerified(w.ctx, u, v, j, w.file, info, "")
 		info, e = w.file.Stat()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,10 +84,16 @@ func (s *Server) load(id string) job {
 }
 func (s *Server) owned(u user, id string, rights int) (job, volume) {
 	j := s.load(id)
-	require(j.UID == u.ID && j.Policy != "guest" && j.Policy != "extract", 404, "Not found")
+	require(j.UID == u.ID && j.Policy != "guest" && j.Policy != "extract" && j.State != "guest", 404, "Not found")
+	if j.State == "publishing" {
+		require(!s.exists("SELECT 1 FROM transient_uploads WHERE id=?", id), 404, "Not found")
+	}
 	v := s.access(u, j.Volume, rights)
-	require(v.permits(j.Path, rights) && v.permits(j.Destination, rights) && (j.Target == "" || v.permits(j.Target, rights)), 403, "Folder permission denied")
+	j.checkAccess(v, rights)
 	return j, v
+}
+func (j job) checkAccess(v volume, rights int) {
+	require(v.permits(j.Path, rights) && v.permits(j.Destination, rights) && (j.Target == "" || v.permits(j.Target, rights)), 403, "Folder permission denied")
 }
 
 // Striped job locks let unrelated writes proceed during network reads and integrity scans.
@@ -94,8 +102,10 @@ func (s *Server) lockFor(id string) *sync.RWMutex {
 	return &s.jobs[b[0]]
 }
 func (s *Server) transferRoutes() {
+	s.verifySlots = make(chan struct{}, 3)
 	s.route("GET /api/v1/transfers/stats", s.transferStats)
 	s.storageRoute("POST /api/v1/uploads/plan", s.planUploads)
+	s.storageRoute("POST /api/v1/uploads/cancel", s.cancelUploads)
 	s.storageRoute("POST /api/v1/uploads", s.start)
 	s.storageRoute("GET /api/v1/uploads", func(w http.ResponseWriter, r *http.Request, u user) {
 		out := []object{}
@@ -104,8 +114,10 @@ func (s *Server) transferRoutes() {
 				continue
 			}
 			for _, row := range s.rows(`SELECT id,vid,path,target,size,chunk,mtime,state,finished,ttl,coalesce((SELECT destination FROM upload_routes WHERE id=uploads.id),path) destination,
-    coalesce((SELECT sum(min(chunk,size-n*chunk)) FROM parts p WHERE p.id=uploads.id),0) AS received,created
-    FROM uploads WHERE uid=? AND vid=? AND policy<>'guest' AND state IN ('active','done','publishing') ORDER BY state,created DESC LIMIT 500`, u.ID, v.ID) {
+    coalesce((SELECT sum(min(chunk,size-n*chunk)) FROM parts p WHERE p.id=uploads.id),0) AS received,created,
+    coalesce((SELECT version FROM upload_activity WHERE id=uploads.id),0) AS version
+    FROM uploads WHERE uid=? AND vid=? AND policy<>'guest' AND state IN ('active','done','publishing')
+    AND NOT EXISTS (SELECT 1 FROM transient_uploads WHERE id=uploads.id) ORDER BY state,created DESC LIMIT 500`, u.ID, v.ID) {
 				if v.permits(row["path"].(string), Write) && v.permits(row["target"].(string), Write) && v.permits(row["destination"].(string), Write) {
 					out = append(out, row)
 				}
@@ -119,6 +131,7 @@ func (s *Server) transferRoutes() {
 	})
 	s.storageRoute("PUT /api/v1/uploads/{id}/{index}", s.put)
 	s.storageRoute("POST /api/v1/uploads/{id}/finish", s.finish)
+	s.storageRoute("POST /api/v1/uploads/{id}/touch", s.touchUpload)
 	s.storageRoute("DELETE /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		lock := s.lockFor(r.PathValue("id"))
 		lock.Lock()
@@ -128,6 +141,7 @@ func (s *Server) transferRoutes() {
 		j, v := s.owned(u, r.PathValue("id"), Write)
 		switch j.State {
 		case "active":
+			run(s.db, "UPDATE uploads SET state='abandoned' WHERE id=?", j.ID)
 			removePart(v, j)
 			run(s.db, "DELETE FROM uploads WHERE id=?", j.ID)
 		case "done":
@@ -141,13 +155,33 @@ func (s *Server) transferRoutes() {
 		respond(w, true)
 	})
 }
-func removePart(v volume, j job) {
+func removeStage(root *os.Root, j job) error {
 	if j.Policy == "extract" {
-		check(v.Root.RemoveAll(j.part()))
-		return
+		return root.RemoveAll(j.part())
 	}
-	if e := v.Root.Remove(j.part()); !errors.Is(e, fs.ErrNotExist) {
-		check(e)
+	if err := root.Remove(j.part()); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func removePart(v volume, j job) {
+	check(removeStage(v.Root, j))
+}
+
+// Only discard stages this operation created. If unlink fails, retain the
+// path for maintenance without holding quota. A publishing row must survive
+// until recovery has compared the destination against the journal.
+func (s *Server) cleanupTransient(root *os.Root, j job, created bool) {
+	query := "DELETE FROM uploads WHERE id=? AND state='guest'"
+	if created {
+		if err := removeStage(root, j); err != nil {
+			log.Println("staging cleanup:", err)
+			query = "UPDATE uploads SET state='abandoned' WHERE id=? AND state='guest'"
+		}
+	}
+	if _, err := s.db.Exec(query, j.ID); err != nil {
+		log.Println("staging reservation cleanup:", err)
 	}
 }
 
@@ -183,9 +217,25 @@ func (s *Server) status(j job) object {
 	if j.State == "active" {
 		missing = s.missingChunks(j)
 	}
-	return object{"id": j.ID, "missing": missing, "state": j.State, "target": j.Target}
+	out := object{"id": j.ID, "missing": missing, "state": j.State, "target": j.Target}
+	if j.State == "active" && j.Policy != "guest" {
+		var version int64
+		check(s.db.QueryRow("SELECT coalesce((SELECT version FROM upload_activity WHERE id=?),0)", j.ID).Scan(&version))
+		out["version"] = version
+	}
+	return out
 }
 func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
+	expected := r.URL.Query().Get("resume")
+	if expected != "" {
+		lock := s.lockFor(expected)
+		lock.RLock()
+		defer lock.RUnlock()
+	}
+	start := r.Header.Get("X-Lunaris-Start")
+	if start != "" {
+		validateStart(start)
+	}
 	var in manifest
 	decodeJSON(r, &in, 18<<20, "Invalid manifest")
 	valid(in.Path)
@@ -208,15 +258,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 	current.home = u.home
 	v := s.access(current, in.Volume, Write)
 	require(v.rules.Revision == initial.rules.Revision && v.permits(in.Path, Write), 403, "Drive access changed")
-	s.checkReview(v, candidate.Path, in.Policy, in.Review)
-	existing := v.inspect(candidate.Path, true)
-	var id string
-	err := s.db.QueryRow("SELECT id FROM uploads WHERE uid=? AND vid=? AND path=? AND key=? AND policy<>'guest' AND state IN ('active','publishing')", u.ID, v.ID, in.Path, key).Scan(&id)
-	if expected := r.URL.Query().Get("resume"); expected != "" {
-		require(id == expected, 409, "Choose the same file to resume this upload")
-	}
-	if err == nil {
+	id := s.resolveStart(u.ID, in, key, expected, start)
+	if id != "" {
 		j := s.load(id)
+		j.checkAccess(v, Write)
 		if r.URL.Query().Get("strict") == "1" || in.Review != "" {
 			require(j.Policy == in.Policy && j.TTL == in.TTL && j.Destination == candidate.Path, 409, "Existing upload has different conflict or expiry settings")
 		}
@@ -224,17 +269,25 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 			s.recoverOne(v, j)
 			j = s.load(id)
 		}
-		if j.State == "active" {
-			require(v.permits(j.Destination, Write), 403, "Folder permission denied")
+		if j.State == "done" {
+			// The old review describes the file before publication. Check
+			// the result instead when replaying a lost response.
+			st := v.inspect(j.Target, true)
+			require(st != nil && st.Mode().IsRegular() && stamp(st) == j.Stamp, 409, "Published file missing or changed")
+		} else {
+			s.checkReview(v, candidate.Path, in.Policy, in.Review)
 			s.admitUpload(r.Context(), current, v, j.Size, j.ID)
 			s.ensurePart(v, j)
+			s.tx(func(t *sql.Tx) {
+				rememberStart(t, u.ID, start, id)
+				advanceUpload(t, id, start)
+			})
 		}
 		respond(w, s.status(j))
 		return
 	}
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	s.checkReview(v, candidate.Path, in.Policy, in.Review)
+	existing := v.inspect(candidate.Path, true)
 	require(!replaces(in.Policy) && in.TTL == 0 || v.permits(candidate.Path, Delete), 403, "Delete access required for replace or expiration")
 	if in.Policy == "newer" || in.Policy == "different" {
 		require(v.permits(candidate.Path, List|Read), 403, "List and Read access required to compare files")
@@ -248,10 +301,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	s.admitUpload(r.Context(), current, v, in.Size, "")
 	id = token()
+	registered := now()
 	// Cap random verification lookups at 16 KiB per request even for multi-TiB files.
 	s.tx(func(t *sql.Tx) {
 		insertManifest(t, id, u.ID, v.ID, in, hashes, key)
 		run(t, "INSERT INTO transfer_jobs(id) VALUES(?)", id)
+		run(t, "INSERT INTO upload_activity(id,touched,request) VALUES(?,?,?)", id, registered, start)
+		rememberStart(t, u.ID, start, id)
 		if in.Review != "" {
 			run(t, "INSERT INTO upload_reviews VALUES(?,?)", id, in.Review)
 		}
@@ -267,6 +323,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 		s.reuse(r.Context(), v, j, key, hashes)
 	}
 	s.ensurePart(v, j)
+	// Verifying a large reuse source can take most of an idle window.
+	if now() > registered {
+		run(s.db, "UPDATE upload_activity SET touched=? WHERE id=?", now(), id)
+	}
 	respond(w, s.status(j))
 }
 func (s *Server) ensurePart(v volume, j job) {
@@ -330,6 +390,20 @@ func (s *Server) reuse(ctx context.Context, v volume, j job, key, hashes string)
 }
 
 func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
+	b := s.limits(u.ID).up.upload(w, r)
+	defer b.up.streams.Add(-1)
+	start := time.Now()
+	record := func(db executor) {
+		transferUsage(db, u.ID, b.bytes, 0, max(1, time.Since(start).Milliseconds()), 0, 0, 0)
+	}
+	// Successful PUTs record usage in the chunk transaction. Count bytes
+	// consumed by failed attempts too, including a rolled-back transaction.
+	committed := false
+	defer func() {
+		if !committed && b.bytes > 0 {
+			record(s.db)
+		}
+	}()
 	id := r.PathValue("id")
 	n, err := strconv.Atoi(r.PathValue("index"))
 	require(err == nil, 400, "Invalid chunk")
@@ -339,6 +413,13 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
 	j, v := s.owned(u, id, Write)
 	require(j.State == "active" && n >= 0 && n < j.count(), 409, "Unexpected chunk")
 	s.checkReservation(r.Context(), u, v, j)
+	var version int64
+	defer func() {
+		// Interrupted attempts should still renew the inactivity window.
+		if !committed {
+			run(s.db, "UPDATE upload_activity SET touched=? WHERE id=?", now(), id)
+		}
+	}()
 	s.writeChunk(w, r, v, j, n, func() {
 		current := s.current(r)
 		require(current.ID == u.ID, 401, "Session expired")
@@ -346,9 +427,57 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
 		v = s.access(current, j.Volume, Write)
 		require(v.permits(j.Destination, Write) && v.permits(j.Path, Write), 403, "Folder permission denied")
 		s.checkReservation(r.Context(), current, v, j)
+	}, func(t *sql.Tx) {
+		record(t)
+		version = advanceUpload(t, id, "")
 	})
+	committed = true
+	if version == 0 {
+		// Repeated PUT of an already acknowledged chunk.
+		version = advanceUpload(s.db, id, "")
+	}
+	w.Header().Set("X-Lunaris-Upload-Version", strconv.FormatInt(version, 10))
+	respond(w, true)
 }
-func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j job, n int, reauthorize func()) {
+
+type uploadBuffer struct {
+	mu  sync.Mutex
+	out *bufio.Writer
+}
+
+// Batch short reads from the proxy into larger writes and hashes.
+// Borrow a larger buffer only when free, never queue uploads behind it.
+func (s *Server) copyChunk(dst io.Writer, src io.Reader, size int64) (int64, error) {
+	const block = 512 << 10
+	var out *bufio.Writer
+	if s.Config.Listen.Socket != "" && size >= block {
+		for i := range s.uploadBuffers {
+			b := &s.uploadBuffers[i]
+			if !b.mu.TryLock() {
+				continue
+			}
+			defer b.mu.Unlock()
+			if b.out == nil {
+				b.out = bufio.NewWriterSize(dst, block)
+			} else {
+				b.out.Reset(dst)
+			}
+			out = b.out
+			defer out.Reset(io.Discard)
+			break
+		}
+	}
+	if out == nil {
+		out = bufio.NewWriterSize(dst, int(min(size, 128<<10)))
+	}
+	n, err := out.ReadFrom(io.LimitReader(src, size))
+	if err == nil {
+		err = out.Flush()
+	}
+	return n, err
+}
+
+func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j job, n int, reauthorize func(), record func(*sql.Tx)) {
 	id := j.ID
 	l := &s.locks[(int(id[0])+n)%len(s.locks)]
 	l.Lock()
@@ -357,7 +486,6 @@ func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j 
 	var done bool
 	check(s.db.QueryRow("SELECT substr(CAST(hashes AS BLOB),?,64),EXISTS(SELECT 1 FROM parts WHERE id=? AND n=?) FROM hashpages WHERE id=? AND page=?", (n%256)*64+1, id, n, id, n/256).Scan(&want, &done))
 	if done {
-		respond(w, true)
 		return
 	}
 	st, e := v.Root.Lstat(j.part())
@@ -370,33 +498,91 @@ func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j 
 	h := sha256.New()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute))
 	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	copied, e := io.Copy(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), io.LimitReader(r.Body, size))
+	copied, e := s.copyChunk(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), r.Body, size)
 	var tail [1]byte
 	_, end := r.Body.Read(tail[:])
 	require(e == nil && copied == size && end == io.EOF && hex.EncodeToString(h.Sum(nil)) == want, 422, "Corrupt chunk. Retry transfer.")
 	check(f.Sync())
 	reauthorize()
 	s.tx(func(t *sql.Tx) {
-		run(t, "INSERT INTO parts VALUES(?,?)", id, n)
+		// A bulk cancellation may have committed during the network read.
+		res := run(t, "INSERT INTO parts SELECT id,? FROM uploads WHERE id=? AND state='active'", n, id)
+		count, err := res.RowsAffected()
+		check(err)
+		require(count == 1, 409, "Upload unavailable")
 		run(t, "UPDATE transfer_jobs SET sent=sent+? WHERE id=?", size, id)
+		record(t)
 	})
-	respond(w, true)
 }
 func (j job) verify(ctx context.Context, f *os.File, hashes string) []int {
+	bad, err := j.verifyRange(ctx, f, hashes, 0, j.count())
+	check(err)
+	return bad
+}
+
+// Split only the final scan of a large upload. Each worker reads a contiguous
+// range of chunks. Concurrent finishes share a bounded set of extra workers
+// and can always make progress on the request goroutine alone.
+func (s *Server) verifyUpload(ctx context.Context, j job, f *os.File, hashes string) []int {
+	count := j.count()
+	require(len(hashes) == count*64, 500, "Invalid upload hashes")
+	limit := min(runtime.GOMAXPROCS(0), count, int(j.Size/(8<<20)))
+	workers := 1
+reserve:
+	for workers < limit {
+		select {
+		case s.verifySlots <- struct{}{}:
+			workers++
+		default:
+			break reserve
+		}
+	}
+	if workers == 1 {
+		return j.verify(ctx, f, hashes)
+	}
+
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	parts := make([][]int, workers)
+	scan := func(i int) {
+		bad, err := j.verifyRange(ctx, f, hashes, i*count/workers, (i+1)*count/workers)
+		if err != nil {
+			cancel(err)
+		}
+		parts[i] = bad
+	}
+	var group sync.WaitGroup
+	for i := 1; i < workers; i++ {
+		group.Go(func() {
+			defer func() { <-s.verifySlots }()
+			scan(i)
+		})
+	}
+	scan(0)
+	group.Wait()
+	check(context.Cause(ctx))
+	return slices.Concat(parts...)
+}
+
+func (j job) verifyRange(ctx context.Context, f *os.File, hashes string, first, end int) ([]int, error) {
 	bad := []int{}
 	buf := make([]byte, min(j.Size, 256<<10))
 	h := sha256.New()
-	for n := range j.count() {
-		check(ctx.Err())
+	for n := first; n < end; n++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		h.Reset()
 		size := j.length(n)
 		got, e := io.CopyBuffer(h, io.NewSectionReader(f, int64(n)*j.Chunk, size), buf)
-		check(e)
+		if e != nil {
+			return nil, e
+		}
 		if got != size || hex.EncodeToString(h.Sum(nil)) != hashes[n*64:n*64+64] {
 			bad = append(bad, n)
 		}
 	}
-	return bad
+	return bad, nil
 }
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 	lock := s.lockFor(r.PathValue("id"))
@@ -420,6 +606,13 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	require(j.State == "active", 409, "Upload unavailable")
 	require(!replaces(j.Policy) && j.TTL == 0 || v.permits(j.Destination, Delete), 403, "Delete permission required")
+	advanceUpload(s.db, j.ID, "")
+	verificationStarted := now()
+	defer func() {
+		if now()-verificationStarted >= 60 {
+			run(s.db, "UPDATE upload_activity SET touched=? WHERE id=?", now(), j.ID)
+		}
+	}()
 	st := s.status(j)
 	missing := st["missing"].([]int)
 	if len(missing) > 0 && len(missing) == j.count() {
@@ -441,12 +634,15 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 	info, e := f.Stat()
 	check(e)
 	require(os.SameFile(info, stageInfo), 409, "Staging file changed")
-	bad := j.verify(r.Context(), f, hashes)
+	bad := s.verifyUpload(r.Context(), j, f, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	current := s.current(r)
 	require(current.ID == u.ID, 401, "Session expired")
 	current.home = u.home
+	// Bulk cancellation takes mu without waiting for verification. Only
+	// the winner of this lock can commit a cancellation or publication.
+	require(s.exists("SELECT 1 FROM uploads WHERE id=? AND state='active'", j.ID), 409, "Upload unavailable")
 	v = s.access(current, j.Volume, Write)
 	require(!replaces(j.Policy) && j.TTL == 0 || v.permits(j.Destination, Delete), 403, "Delete permission required")
 	if j.Policy == "different" || j.Policy == "newer" {
@@ -550,7 +746,7 @@ func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f
 	}
 	if e != nil {
 		s.abortVersion(v, j.ID)
-		run(s.db, "UPDATE uploads SET state='active' WHERE id=?", j.ID)
+		run(s.db, "UPDATE uploads SET state=? WHERE id=?", j.State, j.ID)
 		check(e)
 	}
 	if overwriting {
@@ -582,16 +778,26 @@ func (s *Server) complete(v volume, j job) {
 		// Guest uploads use the publication journal but have no resumable
 		// transfer or undo action in the link owner's queue.
 		if j.Policy == "guest" {
-			run(t, "UPDATE guest_jobs SET done=1,touched=? WHERE id=?", now(), id)
+			// A resumable submission must count once even when recovery,
+			// rather than the original finish handler, records publication.
+			var share string
+			err := t.QueryRow("UPDATE guest_jobs SET done=?,touched=? WHERE id=? RETURNING share", guestPublished, now(), id).Scan(&share)
+			if err != sql.ErrNoRows {
+				check(err)
+				recordVisit(t, share, 0, 0, 1)
+			}
 			run(t, "DELETE FROM uploads WHERE id=?", id)
 			return
 		}
+		run(t, "DELETE FROM transient_uploads WHERE id=?", id)
+		run(t, "DELETE FROM upload_activity WHERE id=?", id)
 		var sent int64
 		err := t.QueryRow("SELECT sent FROM transfer_jobs WHERE id=?", id).Scan(&sent)
 		if err != sql.ErrNoRows {
 			check(err)
 			transferUsage(t, uid, 0, 0, 0, 0, size, max(0, size-sent))
 			run(t, "DELETE FROM transfer_jobs WHERE id=?", id)
+			run(t, "UPDATE upload_starts SET expires=? WHERE id=?", now()+86400, id)
 			run(t, "DELETE FROM upload_reviews WHERE id=?", id)
 		}
 		rememberItems(t, uid, fileID(t, v.ID, target))
@@ -617,13 +823,20 @@ func (s *Server) recoverOne(v volume, j job) {
 		return
 	}
 	s.abortVersion(v, j.ID)
-	if j.Policy == "guest" && !s.exists("SELECT 1 FROM guest_jobs WHERE id=?", j.ID) {
+	// A mounted write or text edit cannot be resumed without the original
+	// destination precondition. Only resumable transfers can return to active.
+	if (j.Policy == "guest" && !s.exists("SELECT 1 FROM guest_jobs WHERE id=?", j.ID)) ||
+		s.exists("SELECT 1 FROM transient_uploads WHERE id=?", j.ID) {
+		run(s.db, "UPDATE uploads SET state='abandoned' WHERE id=?", j.ID)
 		removePart(v, j)
 		run(s.db, "DELETE FROM uploads WHERE id=?", j.ID)
 		return
 	}
 	s.ensurePart(v, j)
-	run(s.db, "UPDATE uploads SET state='active' WHERE id=?", j.ID)
+	s.tx(func(t *sql.Tx) {
+		run(t, "UPDATE uploads SET state='active' WHERE id=?", j.ID)
+		advanceUpload(t, j.ID, "")
+	})
 }
 func (s *Server) erase(v volume, j job, expired bool) {
 	st := v.inspect(j.Target, true)
@@ -671,12 +884,15 @@ func (s *Server) sweep() {
 	run(s.db, "DELETE FROM audit_log WHERE at<? OR id<=(SELECT max(id)-100000 FROM audit_log)", now()-90*86400)
 	run(s.db, "DELETE FROM transfer_usage WHERE day<?", transferDay()-29)
 	s.expireGuestJobs()
+	s.expireIdleUploads()
 	run(s.db, "DELETE FROM recent_uploads WHERE finished<?", now()-30*86400)
 	run(s.db, "DELETE FROM live_jobs WHERE touched<? AND id IN (SELECT id FROM uploads WHERE state<>'active')", now()-86400)
 	s.recoverFileChanges()
 	s.sweepHistory()
 	run(s.db, "DELETE FROM undo_steps WHERE expires<=?", now())
 	run(s.db, "DELETE FROM admissions WHERE created<=?", now()-3600)
+	run(s.db, `DELETE FROM upload_starts WHERE expires<=? AND NOT EXISTS
+ (SELECT 1 FROM upload_activity a WHERE a.id=upload_starts.id AND a.request=upload_starts.request)`, now())
 	run(s.db, "DELETE FROM app_passwords WHERE expires>0 AND expires<=?", now())
 	run(s.db, "DELETE FROM shares WHERE expires>0 AND expires<=?", now())
 	run(s.db, "DELETE FROM share_sessions WHERE expires<=?", now())
@@ -692,6 +908,11 @@ func (s *Server) sweep() {
 			}
 			v := s.access(owner, j.Volume, All)
 			if j.State == "abandoned" {
+				lock := s.lockFor(j.ID)
+				if !lock.TryLock() {
+					return // A chunk or verification still owns the part.
+				}
+				defer lock.Unlock()
 				removePart(v, j)
 				run(s.db, "DELETE FROM uploads WHERE id=?", j.ID)
 			} else if j.State == "publishing" {
@@ -709,4 +930,13 @@ func insertManifest(t *sql.Tx, id, uid, vid string, in manifest, hashes, key str
 	for index := 0; index < len(hashes)/64; index += 256 {
 		run(t, "INSERT INTO hashpages VALUES(?,?,?)", id, index/256, hashes[64*index:64*min(index+256, len(hashes)/64)])
 	}
+}
+
+// Text edits and mounted writes share the publication journal with uploads.
+// Preserve their non-resumable origin across the transition to publishing.
+func insertTransient(t *sql.Tx, j job, hashes string) {
+	in := manifest{Path: j.Path, Size: j.Size, Chunk: j.Chunk, Mtime: j.Mtime, Policy: j.Policy}
+	insertManifest(t, j.ID, j.UID, j.Volume, in, hashes, manifestKey(j.Size, j.Chunk, hashes))
+	run(t, "UPDATE uploads SET state='guest' WHERE id=?", j.ID)
+	run(t, "INSERT INTO transient_uploads VALUES(?)", j.ID)
 }

@@ -4,11 +4,102 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
+
+func TestUnixUploadBuffers(t *testing.T) {
+	s := &Server{}
+	body := bytes.Repeat([]byte("a"), mib+73)
+	size := int64(len(body))
+	copyAndCheck := func(data []byte) {
+		// Keep the destination's ReaderFrom method out of the copy path.
+		var dst bytes.Buffer
+		src := bytes.NewReader(append(bytes.Clone(data), 1))
+		n, err := s.copyChunk(io.MultiWriter(&dst), iotest.HalfReader(src), int64(len(data)))
+		if err != nil || n != int64(len(data)) || src.Len() != 1 || !bytes.Equal(dst.Bytes(), data) {
+			t.Errorf("copied %d bytes, remaining %d: %v", n, src.Len(), err)
+		}
+	}
+	copyAndCheck(body)
+	s.Config.Listen.Socket = "/run/lunaris.sock"
+	copyAndCheck(body[:123])
+	if s.uploadBuffers[0].out != nil {
+		t.Fatal("allocated a large buffer for TCP or a small upload")
+	}
+
+	// A failed read can leave buffered bytes, and a failed write sets a
+	// sticky error. Neither may be carried into another user's chunk.
+	interrupted := io.MultiReader(bytes.NewReader([]byte("discard")), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := s.copyChunk(io.MultiWriter(io.Discard), interrupted, size); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	first := s.uploadBuffers[0].out
+	rd, wr := io.Pipe()
+	rd.Close()
+	if _, err := s.copyChunk(wr, bytes.NewReader(body), size); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatal(err)
+	}
+	wr.Close()
+	copyAndCheck(body)
+	if first == nil || first != s.uploadBuffers[0].out || first.Buffered() != 0 {
+		t.Fatal("buffer was not reset and reused")
+	}
+
+	var group sync.WaitGroup
+	for i := range len(s.uploadBuffers) + 2 {
+		group.Go(func() {
+			copyAndCheck(bytes.Repeat([]byte{byte(i)}, len(body)))
+		})
+	}
+	group.Wait()
+
+	// Even if every large buffer is busy, other uploads must make progress.
+	for i := range s.uploadBuffers {
+		s.uploadBuffers[i].mu.Lock()
+		defer s.uploadBuffers[i].mu.Unlock()
+	}
+	copyAndCheck(body)
+}
+
+func TestFragmentedUploadAccounting(t *testing.T) {
+	f := setup(t)
+	data := bytes.Repeat([]byte("chunk"), 60001)
+	id := f.post("uploads", f.upload("fragmented.bin", data))
+	path := "uploads/" + id + "/0"
+	f.call("PUT", path, data[:123], 422)
+	f.call("PUT", path, append(bytes.Clone(data), 1), 422)
+	// A rollback must leave the part missing but still count consumed bytes.
+	run(f.s.db, "CREATE TRIGGER reject_part BEFORE UPDATE ON transfer_jobs BEGIN SELECT RAISE(ABORT,'test rollback'); END")
+	f.call("PUT", path, data, 500)
+	run(f.s.db, "DROP TRIGGER reject_part")
+	if f.s.exists("SELECT 1 FROM parts WHERE id=?", id) {
+		t.Fatal("acknowledged rolled-back chunk")
+	}
+	r := f.request("PUT", path, data)
+	r.Body = io.NopCloser(iotest.HalfReader(bytes.NewReader(data)))
+	w := httptest.NewRecorder()
+	f.s.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	f.call("PUT", path, data, 200) // already acknowledged, body not consumed
+	f.call("POST", "uploads/"+id+"/finish", nil, 200)
+	if got, err := os.ReadFile(f.file("fragmented.bin")); err != nil || !bytes.Equal(data, got) {
+		t.Fatalf("published bytes differ: %v", err)
+	}
+	var stats struct{ Sent, Verified, Reused int }
+	check(json.Unmarshal(f.call("GET", "transfers/stats", nil, 200).Body.Bytes(), &stats))
+	if stats.Sent != 123+3*len(data)+1 || stats.Verified != len(data) || stats.Reused != 0 {
+		t.Fatalf("unexpected totals %+v", stats)
+	}
+}
 
 func TestBandwidth(t *testing.T) {
 	f := setup(t)

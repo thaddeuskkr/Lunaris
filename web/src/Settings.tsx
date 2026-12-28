@@ -66,6 +66,7 @@ type Settings = {
     Revision: number;
     SessionHours: number;
     DefaultStorageLimit: number;
+    UploadInactivityDays: number;
     ThumbnailCacheMB: number;
     RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
     Browsing: Profile['browsing'];
@@ -734,7 +735,8 @@ function serverChanges(initial: Settings, current: Settings) {
     return {
         General:
             Number(initial.SessionHours !== current.SessionHours) +
-            Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit),
+            Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
+            Number(initial.UploadInactivityDays !== current.UploadInactivityDays),
         Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
         'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
         Browsing: changed(initial.Browsing, current.Browsing),
@@ -951,6 +953,13 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             mine.DefaultStorageLimit,
             saved.DefaultStorageLimit,
             (x) => (x ? x + ' bytes' : 'Unlimited'),
+        ),
+        UploadInactivityDays: merge(
+            'Inactive upload cleanup',
+            base.UploadInactivityDays,
+            mine.UploadInactivityDays,
+            saved.UploadInactivityDays,
+            (x) => (x ? x + (x === 1 ? ' day' : ' days') : 'Off'),
         ),
         ThumbnailCacheMB: merge(
             'Thumbnail cache limit',
@@ -1553,6 +1562,12 @@ export function ServerSettings({
             return problem('server', '[name=hours]', 'Session lifetime must be 1–8760 whole hours.');
         if (!Number.isSafeInteger(c.DefaultStorageLimit))
             return problem('server', '[aria-label="Storage amount"]', 'Enter a valid default storage limit.');
+        if (
+            !Number.isInteger(c.UploadInactivityDays) ||
+            c.UploadInactivityDays < 0 ||
+            c.UploadInactivityDays > 3650
+        )
+            return problem('server', '[name=uploadInactivity]', 'Enter a whole number from 0 to 3,650 days.');
         if (!Number.isInteger(c.ThumbnailCacheMB) || c.ThumbnailCacheMB < 0 || c.ThumbnailCacheMB > 1048576)
             return problem('server', '[name=thumbnailCache]', 'Enter a whole number from 0 to 1,048,576 MB.');
         for (const { key, max } of rawFields) {
@@ -1743,6 +1758,38 @@ export function ServerSettings({
                                     <small>
                                         Applies to each account unless a group or user limit overrides it. Set
                                         overrides under Groups and Users.
+                                    </small>
+                                    <label>
+                                        Inactive upload cleanup (days)
+                                        <input
+                                            name="uploadInactivity"
+                                            type="number"
+                                            inputMode="numeric"
+                                            min={0}
+                                            max={3650}
+                                            required
+                                            aria-describedby="upload-inactivity-hint"
+                                            aria-invalid={field === '[name=uploadInactivity]' && !!error}
+                                            value={
+                                                Number.isNaN(c.UploadInactivityDays)
+                                                    ? ''
+                                                    : c.UploadInactivityDays
+                                            }
+                                            onChange={(e) =>
+                                                edit({ UploadInactivityDays: e.target.valueAsNumber })
+                                            }
+                                        />
+                                    </label>
+                                    <small id="upload-inactivity-hint">
+                                        {field === '[name=uploadInactivity]' && error ? (
+                                            <span role="alert">{error}</span>
+                                        ) : (
+                                            <>
+                                                Discard unfinished uploads from signed-in users after this
+                                                many days without activity. Active transfers and completed
+                                                files are kept. Set to 0 to disable cleanup.
+                                            </>
+                                        )}
                                     </small>
                                 </>
                             )}

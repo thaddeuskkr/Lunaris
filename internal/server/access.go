@@ -41,8 +41,8 @@ func (s *Server) accessSummary(w http.ResponseWriter, r *http.Request, u user) {
 
 // Count successful metadata opens, download requests and completed uploads.
 // No IP, user agent, URL, password or visitor identifiers are retained.
-func (s *Server) recordVisit(id string, views, downloads, uploads int) {
-	run(s.db, `INSERT INTO share_activity SELECT id,?,?,?,? FROM shares WHERE id=? ON CONFLICT(share)
+func recordVisit(db executor, id string, views, downloads, uploads int) {
+	run(db, `INSERT INTO share_activity SELECT id,?,?,?,? FROM shares WHERE id=? ON CONFLICT(share)
  DO UPDATE SET views=views+excluded.views,downloads=downloads+excluded.downloads,uploads=uploads+excluded.uploads,last=max(last,excluded.last)`, views, downloads, uploads, now(), id)
 }
 
@@ -70,12 +70,12 @@ func (s *Server) visit(w http.ResponseWriter, r *http.Request, link publicShare,
 	switch action {
 	case "":
 		fn(w)
-		s.recordVisit(link.id, 1, 0, 0)
+		recordVisit(s.db, link.id, 1, 0, 0)
 	case "/download":
 		response := &guestResponse{w, 200}
 		fn(response)
 		if (response.status == 200 || response.status == 206) && r.Context().Err() == nil {
-			s.recordVisit(link.id, 0, 1, 0)
+			recordVisit(s.db, link.id, 0, 1, 0)
 		}
 	default:
 		fn(w)

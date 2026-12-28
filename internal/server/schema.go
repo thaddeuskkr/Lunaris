@@ -119,7 +119,17 @@ CREATE TRIGGER IF NOT EXISTS grow_admission AFTER UPDATE OF size ON uploads BEGI
 END;
 CREATE TABLE IF NOT EXISTS transfer_usage(uid TEXT REFERENCES users ON DELETE CASCADE,day INTEGER,sent INTEGER,received INTEGER,send_ms INTEGER,receive_ms INTEGER,verified INTEGER,reused INTEGER,PRIMARY KEY(uid,day));
 CREATE TABLE IF NOT EXISTS upload_reviews(id TEXT PRIMARY KEY REFERENCES uploads ON DELETE CASCADE,review TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS transient_uploads(id TEXT PRIMARY KEY REFERENCES uploads ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS transfer_jobs(id TEXT PRIMARY KEY REFERENCES uploads ON DELETE CASCADE,sent INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS upload_activity(
+ id TEXT PRIMARY KEY REFERENCES uploads ON DELETE CASCADE,touched INTEGER NOT NULL,
+ version INTEGER NOT NULL DEFAULT 1,request TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idle_uploads ON upload_activity(touched);
+CREATE TABLE IF NOT EXISTS upload_starts(
+ uid TEXT REFERENCES users ON DELETE CASCADE,request TEXT,id TEXT REFERENCES uploads ON DELETE SET NULL,
+ expires INTEGER NOT NULL,PRIMARY KEY(uid,request));
+CREATE INDEX IF NOT EXISTS starts_by_upload ON upload_starts(id);
+CREATE INDEX IF NOT EXISTS starts_by_expiry ON upload_starts(expires);
 CREATE TABLE IF NOT EXISTS upload_routes(id TEXT PRIMARY KEY REFERENCES uploads ON DELETE CASCADE, destination TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS by_content ON uploads(uid,vid,key,state);
 CREATE INDEX IF NOT EXISTS pending_by_user ON uploads(uid) WHERE state IN ('active','publishing','guest');

@@ -187,15 +187,6 @@ func (p *pacing) download(w http.ResponseWriter, r *http.Request) *pacedDownload
 func (s *Server) metered(pattern string, fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, u user) {
 		switch pattern {
-		case "PUT /api/v1/uploads/{id}/{index}":
-			b := s.limits(u.ID).up.upload(w, r)
-			defer b.up.streams.Add(-1)
-			start := time.Now()
-			defer func() {
-				if b.bytes > 0 {
-					transferUsage(s.db, u.ID, b.bytes, 0, max(1, time.Since(start).Milliseconds()), 0, 0, 0)
-				}
-			}()
 		case "GET /api/v1/jobs/{id}/archive", "GET /api/v1/downloads/{id}", "GET /api/v1/files/{id}", "GET /api/v1/archives/{id}", "POST /api/v1/archive":
 			if r.Method != "HEAD" {
 				if pattern == "GET /api/v1/files/{id}" && r.URL.Query().Has("preview") {

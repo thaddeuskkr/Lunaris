@@ -150,7 +150,10 @@ func TestRootReplacement(t *testing.T) {
 	if len(f.s.volumes(user{Admin: true})) != 1 {
 		t.Fatal("lost root")
 	}
-	f.call("POST", "admin/volume", object{"id": next, "remove": true, "confirm": true}, 200)
+	w := f.postWhenStorageIdle("admin/volume", object{"id": next, "remove": true, "confirm": true})
+	if w.Code != 200 {
+		t.Fatalf("detach after restart: %d %s", w.Code, w.Body)
+	}
 	for _, file := range []string{f.file("original"), filepath.Join(dest, "original")} {
 		if _, e := os.Stat(file); e != nil {
 			t.Fatal(e)

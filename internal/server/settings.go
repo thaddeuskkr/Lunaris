@@ -55,18 +55,19 @@ type Palette struct {
 
 // Published snapshots are immutable. The client receives a copy without credentials.
 type Settings struct {
-	Revision            int64
-	SessionHours        int
-	DefaultStorageLimit int64
-	ThumbnailCacheMB    int64
-	RAWPreviews         RawPreviewSettings
-	Browsing            BrowseDefaults
-	OIDC                Identity
-	Appearance          Appearance
+	Revision             int64
+	SessionHours         int
+	DefaultStorageLimit  int64
+	UploadInactivityDays int
+	ThumbnailCacheMB     int64
+	RAWPreviews          RawPreviewSettings
+	Browsing             BrowseDefaults
+	OIDC                 Identity
+	Appearance           Appearance
 }
 
 func defaults() Settings {
-	return Settings{SessionHours: 168, ThumbnailCacheMB: 512,
+	return Settings{SessionHours: 168, UploadInactivityDays: 7, ThumbnailCacheMB: 512,
 		RAWPreviews: RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
 		Browsing:    BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
 		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
@@ -82,19 +83,26 @@ func canonical(p string) string {
 	return real
 }
 func environment() Config {
-	c := Config{Listen: os.Getenv("LUNARIS_LISTEN"), Data: os.Getenv("LUNARIS_DATA_DIR"), URL: strings.TrimRight(os.Getenv("LUNARIS_PUBLIC_URL"), "/"), StorageBase: os.Getenv("LUNARIS_STORAGE_BASE")}
-	if c.Listen == "" {
-		c.Listen = "127.0.0.1:8080"
-	}
-	host, port, e := net.SplitHostPort(c.Listen)
+	addr, e := ParseListen(os.Getenv("LUNARIS_LISTEN"))
 	check(e)
-	n, e := strconv.Atoi(port)
-	require(e == nil && n >= 1 && n <= 65535, 400, "Invalid LUNARIS_LISTEN port")
+	c := Config{Listen: addr, Data: os.Getenv("LUNARIS_DATA_DIR"), URL: strings.TrimRight(os.Getenv("LUNARIS_PUBLIC_URL"), "/"), StorageBase: os.Getenv("LUNARIS_STORAGE_BASE")}
+	if proxy := os.Getenv("LUNARIS_TRUSTED_PROXY"); proxy != "" {
+		if addr.Socket != "" {
+			require(proxy == "unix", 400, "Set LUNARIS_TRUSTED_PROXY to unix for a Unix socket listener")
+			c.TrustedProxy = proxy
+		} else {
+			ip := net.ParseIP(proxy)
+			require(ip != nil && !ip.IsUnspecified(), 400, "LUNARIS_TRUSTED_PROXY requires a single proxy IP for a TCP listener")
+			c.TrustedProxy = ip.String()
+		}
+	}
 	if c.URL == "" {
+		require(addr.Socket == "", 400, "Set LUNARIS_PUBLIC_URL when listening on a Unix socket")
+		host := addr.Host
 		if host == "" || net.ParseIP(host).IsUnspecified() {
 			host = "127.0.0.1"
 		}
-		c.URL = "http://" + net.JoinHostPort(host, port)
+		c.URL = "http://" + net.JoinHostPort(host, addr.Port)
 	}
 	u, e := url.Parse(c.URL)
 	require(e == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" && !u.ForceQuery, 400, "LUNARIS_PUBLIC_URL must be an HTTP(S) origin")
@@ -185,6 +193,7 @@ func validateStyle(a *Style) {
 func validate(c *Settings) {
 	require(c.SessionHours >= 1 && c.SessionHours <= 8760, 400, "Session lifetime must be 1–8760 hours")
 	validateLimit(c.DefaultStorageLimit)
+	require(c.UploadInactivityDays >= 0 && c.UploadInactivityDays <= 3650, 400, "Upload inactivity must be 0–3650 days")
 	require(c.ThumbnailCacheMB >= 0 && c.ThumbnailCacheMB <= 1<<20, 400, "Thumbnail cache limit must be 0–1,048,576 MB")
 	c.RAWPreviews.validate()
 	c.Browsing.validate()
@@ -320,6 +329,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	var in Settings
 	old := s.settings.Load()
 	// Older clients omit these fields from a full settings snapshot.
+	in.UploadInactivityDays = old.UploadInactivityDays
 	in.ThumbnailCacheMB = old.ThumbnailCacheMB
 	in.RAWPreviews = old.RAWPreviews
 	in.Browsing = old.Browsing
@@ -354,7 +364,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()
 	require(s.current(r).Admin, 403, "Administrator required")
-	if in.DefaultStorageLimit != old.DefaultStorageLimit {
+	if in.DefaultStorageLimit != old.DefaultStorageLimit || in.UploadInactivityDays != old.UploadInactivityDays {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}

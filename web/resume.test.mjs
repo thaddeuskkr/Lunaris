@@ -38,8 +38,23 @@ await exercise('resume', async ({ p, api, vid, url, storage, shot }) => {
     await p.getByText(/Could not match this file/).waitFor();
     await p.getByText(/5.3 KB remaining/).waitFor();
     assert.deepEqual(writes, []);
+    // The server finishes, but the client only gets an error. Retrying
+    // must confirm the same publication without another PUT or finish.
+    let finishes = 0;
+    await p.route('**/uploads/*/finish', async (route) => {
+        finishes++;
+        const published = await route.fetch();
+        assert.equal((await published.json()).state, 'done');
+        await route.fulfill({ status: 403, json: { error: 'Lost publication response' } });
+    });
     await picker.setInputFiles({ name: path, mimeType: 'application/octet-stream', buffer });
+    await p.getByRole('button', { name: 'Retry', exact: true }).click();
     await p.getByText('1 upload completed').waitFor();
+    assert.equal(finishes, 1);
+    assert.deepEqual(
+        (await api('uploads')).map((row) => row.id),
+        [id],
+    );
     await p.getByText(/1 resumed/).waitFor();
     assert.equal(await p.getByText(/0 uploaded/).count(), 0);
     assert.deepEqual(writes, [url + '/api/v1/uploads/' + id + '/1']);

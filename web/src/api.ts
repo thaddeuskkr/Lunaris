@@ -172,7 +172,9 @@ export async function request(
         redirect: 'error',
         method,
         signal,
-        keepalive: path === '/recent' && method === 'POST',
+        keepalive:
+            (method === 'POST' && (path === '/recent' || path === '/uploads/cancel')) ||
+            (method === 'DELETE' && path.startsWith('/public/') && path.includes('/uploads?')),
         headers: {
             'X-Lunaris': '1',
             'Content-Type': blob ? 'application/octet-stream' : 'application/json',

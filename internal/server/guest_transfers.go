@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 )
@@ -18,6 +19,14 @@ func guestSecret(r *http.Request) string {
 	require(len(secret) == 48 && e == nil, 400, "Invalid upload key")
 	return digest(secret)
 }
+
+// guest_jobs.done retains its original 0/1 values for pending and
+// published jobs. Keep cancellations until the same receipt expiry.
+const (
+	guestPending = iota
+	guestPublished
+	guestCancelled
+)
 
 func (s *Server) guestTransferRoutes() {
 	const base = "/api/v1/public/{token}/uploads"
@@ -34,6 +43,7 @@ func (s *Server) guestTransferRoutes() {
 	route("POST "+base, s.guestStart)
 	route("PUT "+base+"/{id}/{index}", s.guestPart)
 	route("POST "+base+"/{id}/finish", s.guestFinish)
+	route("DELETE "+base, s.guestCancel)
 	route("DELETE "+base+"/{id}", s.guestCancel)
 }
 func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarget) {
@@ -50,7 +60,7 @@ func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarge
 		in.Path = g.destination(r)
 		key := hashManifest(fmt.Sprintf("%s:%d:", in.Path, in.Size), hashes)
 		var id, stored string
-		var done bool
+		var done int
 		err := s.db.QueryRow("SELECT id,manifest,done FROM guest_jobs WHERE share=? AND secret=?", g.link.id, secret).Scan(&id, &stored, &done)
 		if err == sql.ErrNoRows {
 			// Limit anonymous outstanding work, including zero-byte jobs.
@@ -68,37 +78,52 @@ func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarge
 			})
 		} else {
 			check(err)
+			require(done != guestCancelled, 409, "Upload cancelled")
 			require(stored == key, 409, "Select the original file and destination")
-			if done {
+			if done == guestPublished {
 				respond(w, object{"state": "done", "id": id})
 				return
 			}
 		}
-		j := s.load(id)
-		require(j.Policy == "guest" && j.Volume == g.drive.ID && j.Path == in.Path && j.UID == g.link.owner.ID, 409, "Shared folder changed")
-		if j.State == "publishing" {
-			s.recoverOne(g.drive, j)
-			if s.exists("SELECT 1 FROM guest_jobs WHERE id=? AND done=1", j.ID) {
-				respond(w, object{"state": "done", "id": id})
-				return
-			}
-			j = s.load(id)
+		j, published := s.resumeGuest(g, id, in.Path)
+		if published {
+			respond(w, object{"state": "done", "id": id})
+			return
 		}
-		require(j.State == "active", 409, "Upload no longer available")
 		s.ensurePart(g.drive, j)
 		run(s.db, "UPDATE guest_jobs SET touched=? WHERE id=?", now(), j.ID)
 		respond(w, s.status(j))
 	})
 }
 
+// Call under mu after checking the submission secret. Retry the same
+// publication journal on start, finish or cancellation after interruption.
+func (s *Server) resumeGuest(g guestTarget, id, destination string) (job, bool) {
+	j := s.load(id)
+	require(j.Policy == "guest" && j.Volume == g.drive.ID && j.Path == destination && j.UID == g.link.owner.ID, 409, "Shared folder changed")
+	if j.State == "publishing" {
+		s.recoverOne(g.drive, j)
+		if s.exists("SELECT 1 FROM guest_jobs WHERE id=? AND done=?", id, guestPublished) {
+			return job{}, true
+		}
+		j = s.load(id)
+	}
+	require(j.State == "active", 409, "Upload no longer available")
+	return j, false
+}
+
+func (s *Server) guestReceiptPublished(r *http.Request, g guestTarget) bool {
+	var state int
+	check(s.db.QueryRow("SELECT done FROM guest_jobs WHERE id=? AND share=? AND secret=?", r.PathValue("id"), g.link.id, guestSecret(r)).Scan(&state))
+	require(state != guestCancelled, 409, "Upload cancelled")
+	return state == guestPublished
+}
+
 func (s *Server) guestJob(r *http.Request, g guestTarget) (job, bool) {
-	id := r.PathValue("id")
-	var done bool
-	check(s.db.QueryRow("SELECT done FROM guest_jobs WHERE id=? AND share=? AND secret=?", id, g.link.id, guestSecret(r)).Scan(&done))
-	if done {
+	if s.guestReceiptPublished(r, g) {
 		return job{}, true
 	}
-	j := s.load(id)
+	j := s.load(r.PathValue("id"))
 	require(j.UID == g.link.owner.ID && j.Volume == g.drive.ID && j.Policy == "guest" && j.State == "active", 404, "Upload unavailable")
 	require(g.destination(r) == j.Path, 409, "Shared folder changed. Retry the upload.")
 	return j, false
@@ -122,16 +147,25 @@ func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget
 		s.withGuest(w, r, guestWrite, func(fresh guestTarget) {
 			s.guestJob(r, fresh)
 			s.checkReservation(r.Context(), fresh.link.owner, fresh.drive, j)
-			run(s.db, "UPDATE guest_jobs SET touched=? WHERE id=?", now(), j.ID)
 		})
+	}, func(db *sql.Tx) {
+		run(db, "UPDATE guest_jobs SET touched=? WHERE id=?", now(), j.ID)
 	})
+	respond(w, true)
 }
 
 func (s *Server) guestFinish(w http.ResponseWriter, r *http.Request, g guestTarget) {
 	lock := s.lockFor(r.PathValue("id"))
 	lock.Lock()
 	defer lock.Unlock()
-	j, done := s.guestJob(r, g)
+	j, done := func() (job, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.guestReceiptPublished(r, g) {
+			return job{}, true
+		}
+		return s.resumeGuest(g, r.PathValue("id"), g.destination(r))
+	}()
 	if done {
 		respond(w, object{"state": "done"})
 		return
@@ -149,7 +183,7 @@ func (s *Server) guestFinish(w http.ResponseWriter, r *http.Request, g guestTarg
 	st, e := part.Stat()
 	check(e)
 	require(st.Mode().IsRegular(), 409, "Invalid staging file")
-	bad := j.verify(r.Context(), part, hashes)
+	bad := s.verifyUpload(r.Context(), j, part, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.withGuest(w, r, guestWrite, func(fresh guestTarget) {
@@ -160,25 +194,54 @@ func (s *Server) guestFinish(w http.ResponseWriter, r *http.Request, g guestTarg
 		}
 		s.admitUpload(r.Context(), fresh.link.owner, fresh.drive, j.Size, j.ID)
 		s.publishGuest(fresh.drive, j, j.Destination, st, "active")
-		s.recordVisit(fresh.link.id, 0, 0, 1)
 		respond(w, object{"state": "done"})
 	})
 }
 
-func (s *Server) guestCancel(w http.ResponseWriter, r *http.Request, g guestTarget) {
-	lock := s.lockFor(r.PathValue("id"))
-	lock.Lock()
-	defer lock.Unlock()
+// The browser can lose the entire start response. Cancel by share and
+// secret, including before the start arrives. Legacy callers also supply an ID.
+func (s *Server) guestCancel(w http.ResponseWriter, r *http.Request, _ guestTarget) {
+	secret, expected := guestSecret(r), r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j, done := s.guestJob(r, g)
-	require(!done, 409, "Upload already completed")
-	removePart(g.drive, j)
-	s.tx(func(t *sql.Tx) {
-		run(t, "DELETE FROM uploads WHERE id=?", j.ID)
-		run(t, "DELETE FROM guest_jobs WHERE id=?", j.ID)
+	s.withGuest(w, r, guestWrite, func(g guestTarget) {
+		dest := g.destination(r)
+		var id string
+		var state int
+		err := s.db.QueryRow("SELECT id,done FROM guest_jobs WHERE share=? AND secret=?", g.link.id, secret).Scan(&id, &state)
+		if err == sql.ErrNoRows && expected == "" {
+			// Bound anonymous receipts for starts we have never seen.
+			var count int
+			check(s.db.QueryRow("SELECT count(*) FROM guest_jobs WHERE share=? AND manifest=''", g.link.id).Scan(&count))
+			require(count < 100, 429, "Too many pending cancellations")
+			run(s.db, "INSERT INTO guest_jobs(id,share,secret,manifest,touched,done) VALUES(?,?,?,'',?,?)", token(), g.link.id, secret, now(), guestCancelled)
+			respond(w, object{"state": "cancelled"})
+			return
+		}
+		check(err)
+		require(expected == "" || id == expected, 404, "Upload unavailable")
+		if state == guestPending {
+			if _, published := s.resumeGuest(g, id, dest); published {
+				state = guestPublished
+			} else {
+				s.tx(func(t *sql.Tx) {
+					run(t, "UPDATE uploads SET state='abandoned' WHERE id=?", id)
+					run(t, "UPDATE guest_jobs SET done=?,touched=? WHERE id=?", guestCancelled, now(), id)
+				})
+				s.cleanupAbandoned(map[string]*os.Root{id: g.drive.Root})
+			}
+		}
+		if expected != "" {
+			require(state != guestPublished, 409, "Upload already completed")
+			respond(w, true)
+			return
+		}
+		if state == guestPublished {
+			respond(w, object{"state": "done"})
+			return
+		}
+		respond(w, object{"state": "cancelled"})
 	})
-	respond(w, true)
 }
 
 func (s *Server) expireGuestJobs() {

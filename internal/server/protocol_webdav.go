@@ -18,23 +18,24 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
-// Check the transport before issuing any Basic challenge. A public HTTPS
-// deployment must explicitly trust its terminating proxy's immediate IP.
+// Check the immediate transport before issuing any Basic challenge.
+// A forwarded client IP never establishes trust in the terminating proxy.
 func (s *Server) basicTransport(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	host, _, e := net.SplitHostPort(r.RemoteAddr)
-	if e != nil {
-		return false
-	}
-	peer := net.ParseIP(host)
+	peer := s.Config.peer(r)
+	ip := net.ParseIP(peer)
 	if strings.HasPrefix(s.Config.URL, "https://") {
-		return (peer.IsLoopback() || s.protocols.proxy != nil && peer.Equal(s.protocols.proxy)) && r.Header.Get("X-Forwarded-Proto") == "https"
+		proto := r.Header.Values("X-Forwarded-Proto")
+		if peer == "" || len(proto) != 1 || proto[0] != "https" {
+			return false
+		}
+		return peer == "unix" || peer == s.Config.TrustedProxy || ip.IsLoopback() || ip.Equal(s.protocols.proxy)
 	}
 	u := url.URL{Host: r.Host}
 	public, _ := url.Parse(s.Config.URL)
-	return peer.IsLoopback() && loopback(u.Hostname()) && loopback(public.Hostname())
+	return ip.IsLoopback() && loopback(u.Hostname()) && loopback(public.Hostname())
 }
 
 func davName(p string) string {

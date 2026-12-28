@@ -18,7 +18,7 @@ import { useConfirmation } from './Confirmation';
 import { ActionLink, Button, Icon, LoadError, MoreFiles } from './controls';
 import { fileDate, FileLabel, nameHints, Preview } from './FileViews';
 import { FileIcon } from './ui';
-import { submitGuest } from './guestUpload';
+import { recoverGuestCancellations, submitGuest } from './guestUpload';
 
 export const guest = { read: 1, get: 2, write: 4, delete: 8 };
 export type GuestInfo = {
@@ -54,6 +54,10 @@ type Submission = {
 function useSubmissions(apiPath: string) {
     const [results, set] = useState<Submission[]>([]);
     const [uploading, sending] = useState(false);
+    const [recoveryError, setRecoveryError] = useState(false);
+    useEffect(() => {
+        recoverGuestCancellations(apiPath).catch(() => setRecoveryError(true));
+    }, [apiPath]);
     const [changed, refresh] = useState<{ path: string }>();
     useEffect(() => {
         if (!uploading) return;
@@ -87,21 +91,22 @@ function useSubmissions(apiPath: string) {
                 );
                 completed = true;
             } catch (e) {
-                const error = controller.signal.aborted
-                    ? 'Check the destination before retrying.'
-                    : e instanceof ApiError
-                      ? message(e)
-                      : file.size > 2 * 1024 * 1024
-                        ? 'Connection interrupted. Retry to resume with the same file.'
-                        : 'No confirmation received. Retrying may create a second copy.';
+                const cancelled = controller.signal.aborted && e === controller.signal.reason;
+                const error = cancelled
+                    ? undefined
+                    : controller.signal.aborted
+                      ? 'Could not confirm cancellation. Reload to try again.'
+                      : e instanceof ApiError
+                        ? message(e)
+                        : 'Connection interrupted. Retry to resume with the same file.';
                 set((old) =>
                     old.map((entry) =>
                         entry.controller === controller
                             ? {
                                   ...row,
-                                  status: controller.signal.aborted ? 'Cancelled' : 'Failed',
+                                  status: cancelled ? 'Cancelled' : 'Failed',
                                   error,
-                                  retry: file,
+                                  retry: controller.signal.aborted && !cancelled ? undefined : file,
                               }
                             : entry,
                     ),
@@ -111,7 +116,7 @@ function useSubmissions(apiPath: string) {
         sending(false);
         if (completed) refresh({ path });
     }
-    return { results, uploading, upload, changed, dismiss: () => set([]) };
+    return { results, uploading, upload, changed, recoveryError, dismiss: () => set([]) };
 }
 type Submissions = ReturnType<typeof useSubmissions>;
 
@@ -146,7 +151,7 @@ function UploadResults({ submissions, root }: { submissions: Submissions; root: 
                             {row.progress && <small>{row.progress}</small>}
                             {row.error && <small>{row.error}</small>}
                         </div>
-                        {row.controller && row.progress && (
+                        {row.controller && (
                             <Button
                                 tone="quiet"
                                 compact
@@ -417,12 +422,15 @@ function GuestView({
                         </div>
                         {write && !file && (
                             <small>
-                                Keep this page open. For files over 2 MB, reselect the same file in this
-                                browser within 24 hours to resume.
+                                Keep this page open. If interrupted, reselect the same file in this browser
+                                within 24 hours to resume.
                             </small>
                         )}
                         {get && !file && <small>Interrupted ZIP downloads restart from the beginning.</small>}
                     </>
+                )}
+                {submissions.recoveryError && (
+                    <p role="alert">Could not confirm cancellation. Reload to try again.</p>
                 )}
                 {!read && info.folder && !info.selection && (get || remove) && (
                     <details className="guest-path" open={onlyDelete}>
