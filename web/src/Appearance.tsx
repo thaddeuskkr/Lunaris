@@ -1,6 +1,6 @@
 import { useRef, useState, useLayoutEffect, type CSSProperties } from 'react';
-import { Check, Eye, HardDrive, ImagePlus, Lock, Moon, RotateCcw, Sun, Upload } from 'lucide-react';
-import { Brand } from './Branding';
+import { Check, Eye, HardDrive, ImagePlus, Lock, RotateCcw, Upload } from 'lucide-react';
+import { Brand, SchemePicker, type SchemeProps } from './Branding';
 import { Button, Icon, Slider } from './controls';
 import { fontFamily, FileIcon } from './ui';
 import type { Profile, ColourKey } from './api';
@@ -16,12 +16,6 @@ import {
 } from './palette';
 
 type Appearance = Profile['appearance'];
-export function initialScheme(): Scheme {
-    const theme = document.documentElement.dataset.theme;
-    return theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)
-        ? 'dark'
-        : 'light';
-}
 const schemes = ['light', 'dark'] as const;
 const title = { light: 'Light', dark: 'Dark' };
 export const colourLabels: Partial<Record<ColourKey, string>> = {};
@@ -47,27 +41,12 @@ const previewRows = [
     { Name: 'Sunset.jpg', Dir: false, Size: 4194304, modified: '8 Dec', size: '4 MB' },
 ];
 
-type SchemeProps = { scheme: Scheme; setScheme: (scheme: Scheme) => void };
 function WorkspacePreview({ appearance: a, scheme, setScheme }: { appearance: Appearance } & SchemeProps) {
     return (
         <figure className="workspace-sample">
             <figcaption className="between">
                 Workspace preview
-                <div className="scheme-picker" role="group" aria-label="Preview theme">
-                    {schemes.map((value) => (
-                        <Button
-                            key={value}
-                            tone="quiet"
-                            compact
-                            aria-label={title[value] + ' preview'}
-                            aria-pressed={scheme === value}
-                            onClick={() => setScheme(value)}
-                        >
-                            {value === 'light' ? <Sun /> : <Moon />}
-                            {title[value]}
-                        </Button>
-                    ))}
-                </div>
+                <SchemePicker scheme={scheme} setScheme={setScheme} />
             </figcaption>
             <div
                 className="sample-canvas"
@@ -87,7 +66,7 @@ function WorkspacePreview({ appearance: a, scheme, setScheme }: { appearance: Ap
                 }
             >
                 <div className="sample-rail">
-                    <Brand appearance={a} />
+                    <Brand appearance={a} scheme={scheme} />
                     <div>
                         <HardDrive />
                         <span>Shared storage</span>

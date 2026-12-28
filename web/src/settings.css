@@ -81,10 +81,10 @@
 .preview-action .btn {
     flex-shrink: 0;
 }
-.sample-canvas[data-preview='light'] {
+[data-preview='light'] {
     color-scheme: light;
 }
-.sample-canvas[data-preview='dark'] {
+[data-preview='dark'] {
     color-scheme: dark;
 }
 .sample-canvas {
@@ -241,7 +241,7 @@
     white-space: normal;
 }
 .provider .provider-section,
-.settings .image-publishing,
+.settings .branding-text,
 .type-editor,
 .wallpaper-editor {
     border-top: 1px solid var(--edge);
@@ -288,9 +288,11 @@
     gap: 0.625rem;
     text-align: center;
 }
-.provider .provider-preview figcaption {
-    font-size: var(--caption-size);
-    color: var(--muted);
+.provider-preview[data-preview] {
+    padding: 1.2rem;
+    border-radius: 0.55rem;
+    background: var(--rail);
+    color: var(--ink);
 }
 .provider-preview .login-action {
     max-width: 100%;
@@ -300,9 +302,19 @@
     min-width: 0;
     overflow-wrap: anywhere;
 }
+.brand-heading {
+    flex-wrap: wrap;
+    gap: var(--label-gap);
+    font-size: var(--label-size);
+    font-weight: var(--font-weight-label);
+}
 .settings .brand-preview {
-    background: var(--side);
+    background: var(--rail);
+    color: var(--ink);
     border-radius: 0.55rem;
+}
+.settings .brand-images {
+    align-items: start;
 }
 .settings .brand-picker {
     min-width: 0;
@@ -317,8 +329,18 @@
 }
 .settings .brand-picker > img {
     flex-shrink: 0;
-    width: 2.85rem;
-    height: 2.85rem;
+    width: 3.5rem;
+    height: 3.5rem;
+    object-fit: contain;
+    padding: 0.55rem;
+    border-radius: 0.55rem;
+    background: var(--rail);
+    border: 1px solid var(--edge);
+}
+.confirmation .publish-preview[data-preview] {
+    background: var(--rail);
+    padding: 0.75rem;
+    border: 1px solid var(--edge);
 }
 .confirmation .publish-preview {
     display: block;

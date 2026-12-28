@@ -1,8 +1,8 @@
 import { paletteStyle, wallpaperStyle } from './palette';
-import { LoginHeading, applyMetadata, ProviderLabel } from './Branding';
+import { LoginHeading, applyMetadata, branding, ProviderLabel, SchemeProvider, useScheme } from './Branding';
 import { Button, Icon, ActionLink, LoadError } from './controls';
 import { createRoot } from 'react-dom/client';
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { Eye, EyeOff, ArrowRight, LockKeyhole, UserRound } from 'lucide-react';
 import { Themes, fontFamily } from './ui';
 import { api, ApiError, type Profile, type Item, message, base } from './api';
@@ -24,6 +24,7 @@ function Login({
     profile: Profile;
     refresh: () => void;
 }) {
+    const brand = branding(profile.appearance, useScheme());
     const oidc =
         base +
         '/oidc' +
@@ -42,7 +43,7 @@ function Login({
                 <Themes />
             </div>
             <div className="glass login-card">
-                <LoginHeading appearance={profile.appearance} />
+                <LoginHeading brand={brand} />
                 {initialName !== undefined && (
                     <p role="status" className="setup-complete">
                         Setup complete.
@@ -115,7 +116,7 @@ function Login({
                         className="login-action"
                         tone={profile.only ? 'primary' : 'secondary'}
                     >
-                        <ProviderLabel name={profile.providerName} icon={profile.appearance.ProviderIcon} />
+                        <ProviderLabel name={profile.providerName} icon={brand.providerIcon} />
                     </ActionLink>
                 )}
             </div>
@@ -153,6 +154,10 @@ function App() {
     const [initialName, setupComplete] = useState<string>();
     const [p, set] = useState<Profile>(),
         [error, fail] = useState('');
+    const scheme = useScheme();
+    useLayoutEffect(() => {
+        if (p) applyMetadata(p.appearance, !p.user.ID, scheme);
+    }, [p, scheme]);
     const pending = useRef<AbortController | null>(null);
     const user = useRef('');
     const previous = useRef('');
@@ -197,7 +202,6 @@ function App() {
                 s.setProperty('--wall', wallpaperStyle(a));
                 s.setProperty('--opacity', Math.min(100, Math.max(80, a.Opacity)) + '%');
                 s.setProperty('--blur', a.Blur + 'px');
-                applyMetadata(a, !p.user.ID);
                 set(p);
             })
             .catch((e) => {
@@ -289,4 +293,8 @@ function Workspace({ profile, reload }: { profile: Profile; reload: () => void }
         return <LinkNotice back>That item is unavailable or you don’t have access.</LinkNotice>;
     return <Browser profile={profile} reload={reload} initialVolume={volume} initialItem={target?.item} />;
 }
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+    <SchemeProvider>
+        <App />
+    </SchemeProvider>,
+);

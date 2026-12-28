@@ -19,6 +19,11 @@
     font-size: 87.5%;
     color-scheme: light dark;
 }
+/* Resolve ink at each preview's colour scheme, independent of the account. */
+:root,
+[data-preview] {
+    --ink: light-dark(#1a2033, #f1f3fa);
+}
 :root,
 .sample-canvas {
     --control-height: 2.875rem;
@@ -45,7 +50,6 @@
     --heading-font: 'Inter Variable';
     --blur: 22px;
     --opacity: 100%;
-    --ink: light-dark(#1a2033, #f1f3fa);
     --paper: var(--base);
     --pane: color-mix(in srgb, var(--paper) var(--opacity), transparent);
     --side: color-mix(in srgb, var(--rail) var(--opacity), transparent);

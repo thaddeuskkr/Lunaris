@@ -2152,6 +2152,7 @@ async function checkBranding(p) {
         await p.getByText('Settings saved').waitFor();
     };
     await link('Branding').click();
+    await tab('Light preview').click();
     await p.getByLabel('Application name').fill('Northstar');
     await p.getByLabel('Browser tab title').fill('Northstar Files');
     await p.getByLabel('Sign-in heading').fill('Welcome to Northstar');
@@ -2160,12 +2161,12 @@ async function checkBranding(p) {
         '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#375bc2" rx="28"/><path fill="white" d="M50 10 Q54 46 90 50 Q54 54 50 90 Q46 54 10 50 Q46 46 50 10"/></svg>',
     );
     await p
-        .getByLabel('Application icon', { exact: true })
+        .getByLabel('Application icon (light)', { exact: true })
         .setInputFiles({ name: 'star.svg', mimeType: 'image/svg+xml', buffer: svg });
     await p.locator('dialog .publish-preview').waitFor();
     assert.equal(await icon.getAttribute('href'), '/moon.svg');
     await tab('Publish image').click();
-    await p.getByText('Icon updated', { exact: true }).waitFor();
+    await p.getByText('Application icon (light) updated', { exact: true }).waitFor();
     await p.waitForFunction(() => document.querySelector('link[rel=icon]').href.includes('/api/v1/icon?'));
     const fallback = await icon.getAttribute('href');
     await p.getByLabel('Favicon', { exact: true }).setInputFiles({
@@ -2227,7 +2228,7 @@ async function checkBranding(p) {
     const preview = p.locator('.provider-preview');
     await preview.locator('svg').waitFor();
     await p
-        .getByLabel('Provider icon', { exact: true })
+        .getByLabel('Provider icon (light)', { exact: true })
         .setInputFiles({ name: 'star.svg', mimeType: 'image/svg+xml', buffer: svg });
     await tab('Publish image').click();
     await preview.locator('img').waitFor();
@@ -2294,7 +2295,7 @@ async function checkBranding(p) {
     assert(!(await p.getByLabel('Enable OpenID Connect').isChecked()));
     await p.getByLabel('Enable OpenID Connect').check();
     assert.equal(await preview.locator('img').getAttribute('src'), preset);
-    await tab('Reset provider icon').click();
+    await tab('Reset provider icon (light)').click();
     await p.locator('dialog .danger').click();
     await preview.locator('svg').waitFor();
     assert.equal((await p.request.get(url + preset)).status(), 404);
@@ -2303,9 +2304,9 @@ async function checkBranding(p) {
     await tab('Reset favicon').click();
     await p.locator('dialog .danger').click();
     await p.getByText('Favicon updated', { exact: true }).waitFor();
-    await tab('Reset application icon').click();
+    await tab('Reset application icon (light)').click();
     await p.locator('dialog .danger').click();
-    await p.getByText('Icon updated', { exact: true }).waitFor();
+    await p.getByText('Application icon (light) updated', { exact: true }).waitFor();
     for (const name of ['Application name', 'Browser tab title', 'Sign-in heading', 'Sign-in subtitle'])
         await p.getByLabel(name).fill('');
     await save();

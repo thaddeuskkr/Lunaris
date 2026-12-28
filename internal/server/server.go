@@ -415,7 +415,8 @@ func (s *Server) entryRoute(pattern string, fn http.HandlerFunc) {
 	case "GET /api/v1/me", "POST /api/v1/login", "POST /api/v1/logout",
 		"POST /api/v1/setup", "POST /api/v1/setup/oidc-test",
 		"GET /api/v1/oidc", "GET /api/v1/oidc/callback", "GET /api/v1/feed",
-		"GET /api/v1/icon", "GET /api/v1/favicon", "GET /api/v1/provider-icon", "GET /api/v1/wallpaper":
+		"GET /api/v1/icon", "GET /api/v1/dark-icon", "GET /api/v1/favicon", "GET /api/v1/dark-provider-icon",
+		"GET /api/v1/provider-icon", "GET /api/v1/wallpaper":
 	default:
 		_, path, _ := strings.Cut(pattern, " ")
 		if !withinPath("/api/v1/public/{token}", path) {

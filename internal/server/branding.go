@@ -57,14 +57,28 @@ func serveApp(w http.ResponseWriter, ui fs.FS, a Appearance, theme string) {
 		theme, scheme = "system", "light dark"
 	}
 	name := cmp.Or(a.AppName, "Lunaris")
-	icon := cmp.Or(a.Icon, "/moon.svg")
+	// A single upload covers both themes, including existing installations.
+	icon := cmp.Or(a.Icon, a.DarkIcon, "/moon.svg")
+	darkIcon := cmp.Or(a.DarkIcon, icon)
+	if theme == "dark" {
+		icon = darkIcon
+	}
+	// Let the browser resolve System before the client can read matchMedia.
+	link := func(rel, src, dark string) string {
+		tag := `<link rel="` + rel + `" href="` + html.EscapeString(src) + `"`
+		if theme == "system" && src != dark {
+			tag += ` media="(prefers-color-scheme: light)" /><link rel="` + rel + `" href="` +
+				html.EscapeString(dark) + `" media="(prefers-color-scheme: dark)"`
+		}
+		return tag
+	}
 	replace := strings.NewReplacer(
 		`data-theme="system"`, `data-theme="`+theme+`"`,
 		`name="color-scheme" content="light dark"`, `name="color-scheme" content="`+scheme+`"`,
 		"<title>Lunaris</title>", "<title>"+html.EscapeString(publicTitle(a.TabTitle, name))+"</title>",
 		`content="Lunaris"`, `content="`+html.EscapeString(name)+`"`,
-		`rel="icon" href="/moon.svg"`, `rel="icon" href="`+html.EscapeString(cmp.Or(a.Favicon, icon))+`"`,
-		`rel="apple-touch-icon" href="/moon.svg"`, `rel="apple-touch-icon" href="`+html.EscapeString(icon)+`"`,
+		`<link rel="icon" href="/moon.svg"`, link("icon", cmp.Or(a.Favicon, icon), cmp.Or(a.Favicon, darkIcon)),
+		`<link rel="apple-touch-icon" href="/moon.svg"`, link("apple-touch-icon", icon, darkIcon),
 	)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = replace.WriteString(w, string(page))

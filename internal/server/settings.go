@@ -32,7 +32,8 @@ type Identity struct {
 type Appearance struct {
 	ShowUploadProgress, ShowNowPlaying           bool
 	AppName, TabTitle, LoginTitle, LoginSubtitle string
-	Icon, Favicon, ProviderIcon                  string
+	Icon, DarkIcon, Favicon                      string
+	ProviderIcon, DarkProviderIcon               string
 	Style
 	Wallpaper       string
 	WallpaperHidden bool
@@ -327,13 +328,17 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	in.Appearance.HeadingFont = old.Appearance.HeadingFont
 	in.Appearance.Palette = old.Appearance.Palette
 	in.Appearance.WallpaperHidden = old.Appearance.WallpaperHidden
+	in.Appearance.DarkIcon = old.Appearance.DarkIcon
+	in.Appearance.DarkProviderIcon = old.Appearance.DarkProviderIcon
 	decode(r, &in)
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	require(in.Revision == old.Revision && old.Revision == s.settings.Load().Revision, 409, "Settings changed. Reopen settings and try again.")
 	require(in.Appearance.Wallpaper == old.Appearance.Wallpaper, 400, "Use the wallpaper endpoint to change the image")
 	require(!in.Appearance.WallpaperHidden || in.Appearance.Wallpaper != "", 400, "No uploaded wallpaper to hide")
-	require(in.Appearance.Icon == old.Appearance.Icon && in.Appearance.Favicon == old.Appearance.Favicon && in.Appearance.ProviderIcon == old.Appearance.ProviderIcon, 400, "Use the corresponding image endpoint to change icons")
+	require(in.Appearance.Icon == old.Appearance.Icon && in.Appearance.DarkIcon == old.Appearance.DarkIcon &&
+		in.Appearance.Favicon == old.Appearance.Favicon && in.Appearance.DarkProviderIcon == old.Appearance.DarkProviderIcon &&
+		in.Appearance.ProviderIcon == old.Appearance.ProviderIcon, 400, "Use the corresponding image endpoint to change icons")
 	in.OIDC.retainSecret(old.OIDC)
 	validate(&in)
 	// Display-only changes must not invalidate OIDC flows or sessions.
@@ -421,8 +426,12 @@ func (s *Server) changeImage(w http.ResponseWriter, r *http.Request, u user, kin
 			switch kind {
 			case "icon":
 				c.Appearance.Icon = path
+			case "dark-icon":
+				c.Appearance.DarkIcon = path
 			case "favicon":
 				c.Appearance.Favicon = path
+			case "dark-provider-icon":
+				c.Appearance.DarkProviderIcon = path
 			case "provider-icon":
 				c.Appearance.ProviderIcon = path
 			}
@@ -440,7 +449,7 @@ func (s *Server) settingsRoutes() {
 		respond(w, s.settingsView())
 	})
 	s.route("PUT /api/v1/admin/settings", s.saveSettings)
-	for _, kind := range []string{"wallpaper", "icon", "favicon", "provider-icon"} {
+	for _, kind := range []string{"wallpaper", "icon", "dark-icon", "favicon", "dark-provider-icon", "provider-icon"} {
 		change := func(w http.ResponseWriter, r *http.Request, u user) { s.changeImage(w, r, u, kind) }
 		s.route("PUT /api/v1/admin/"+kind, change)
 		s.route("DELETE /api/v1/admin/"+kind, change)

@@ -1,20 +1,89 @@
 import type { SidebarHint } from './SidebarTooltip';
-import { useRef, useEffect, useState, type ReactNode } from 'react';
-import { Upload, RotateCcw, KeyRound } from 'lucide-react';
+import {
+    createContext,
+    useContext,
+    useRef,
+    useEffect,
+    useState,
+    useSyncExternalStore,
+    type ReactNode,
+} from 'react';
+import { Upload, RotateCcw, KeyRound, Sun, Moon } from 'lucide-react';
 import type { Profile } from './api';
 import { Button, Icon } from './controls';
+import { paletteStyle, type Scheme } from './palette';
 
 type Appearance = Profile['appearance'];
-export type ImageField = 'Icon' | 'Favicon' | 'ProviderIcon' | 'Wallpaper';
+export const imageFields = {
+    Icon: { endpoint: 'icon', label: 'Application icon (light)', scheme: 'light', size: 512 },
+    DarkIcon: { endpoint: 'dark-icon', label: 'Application icon (dark)', scheme: 'dark', size: 512 },
+    Favicon: { endpoint: 'favicon', label: 'Favicon', scheme: undefined, size: 64 },
+    ProviderIcon: { endpoint: 'provider-icon', label: 'Provider icon (light)', scheme: 'light', size: 64 },
+    DarkProviderIcon: {
+        endpoint: 'dark-provider-icon',
+        label: 'Provider icon (dark)',
+        scheme: 'dark',
+        size: 64,
+    },
+    Wallpaper: { endpoint: 'wallpaper', label: 'Wallpaper', scheme: undefined, size: undefined },
+} as const;
+export type ImageField = keyof typeof imageFields;
 
-export function ImagePreview({ image, label }: { image: Blob; label: string }) {
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+export function currentScheme(): Scheme {
+    const theme = document.documentElement.dataset.theme;
+    return theme === 'dark' || (theme !== 'light' && systemDark.matches) ? 'dark' : 'light';
+}
+function subscribeScheme(update: () => void) {
+    // Account preferences and the signed-out theme control both set data-theme.
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributeFilter: ['data-theme'] });
+    systemDark.addEventListener('change', update);
+    return () => {
+        observer.disconnect();
+        systemDark.removeEventListener('change', update);
+    };
+}
+const ActiveScheme = createContext<Scheme>('light');
+export function SchemeProvider({ children }: { children: ReactNode }) {
+    const scheme = useSyncExternalStore(subscribeScheme, currentScheme);
+    return <ActiveScheme value={scheme}>{children}</ActiveScheme>;
+}
+export function useScheme() {
+    return useContext(ActiveScheme);
+}
+
+export type SchemeProps = { scheme: Scheme; setScheme: (scheme: Scheme) => void };
+export function SchemePicker({ scheme, setScheme }: SchemeProps) {
+    return (
+        <div className="scheme-picker" role="group" aria-label="Preview theme">
+            {(['light', 'dark'] as const).map((value) => (
+                <Button
+                    key={value}
+                    tone="quiet"
+                    compact
+                    aria-label={value === 'light' ? 'Light preview' : 'Dark preview'}
+                    aria-pressed={scheme === value}
+                    onClick={() => setScheme(value)}
+                >
+                    {value === 'light' ? <Sun /> : <Moon />}
+                    {value === 'light' ? 'Light' : 'Dark'}
+                </Button>
+            ))}
+        </div>
+    );
+}
+
+export function ImagePreview({ image, label, scheme }: { image: Blob; label: string; scheme?: Scheme }) {
     const [src, setSrc] = useState('');
     useEffect(() => {
         const url = URL.createObjectURL(image);
         setSrc(url);
         return () => URL.revokeObjectURL(url);
     }, [image]);
-    return src && <img src={src} className="publish-preview" alt={'Selected ' + label} />;
+    return (
+        src && <img src={src} className="publish-preview" data-preview={scheme} alt={'Selected ' + label} />
+    );
 }
 
 // Resolve only known tokens once. Folder names can themselves contain braces.
@@ -35,18 +104,28 @@ export function withTabStatus(title: string, upload: string, track: string) {
     return [upload, track, title].filter(Boolean).join(' · ');
 }
 
-export function branding(a: Appearance) {
+export function branding(a: Appearance, scheme: Scheme) {
     const name = a.AppName.trim() || 'Lunaris';
-    const icon = a.Icon || '/moon.svg';
+    const choose = (light: string, dark: string) => (scheme === 'dark' ? dark || light : light || dark);
+    const icon = choose(a.Icon, a.DarkIcon) || '/moon.svg';
     return {
         name,
         icon,
         favicon: a.Favicon || icon,
+        providerIcon: choose(a.ProviderIcon, a.DarkProviderIcon),
         title: tabTitle(a),
         heading: a.LoginTitle.trim() || 'Welcome to ' + name,
         subtitle: a.LoginSubtitle.trim() || 'Sign in to access your files.',
     };
 }
+
+export function iconUsage(light: string, dark: string) {
+    if (light && dark) return 'Each theme has its own icon. Reset one to use the other for both.';
+    if (light) return 'Both themes use the light icon. Select Dark to set a separate icon.';
+    if (dark) return 'Both themes use the dark icon. Select Light to set a separate icon.';
+    return 'Upload one icon for both themes or switch the preview to set each separately.';
+}
+
 export function ProviderLabel({ name, icon }: { name: string; icon?: string }) {
     return (
         <>
@@ -56,8 +135,8 @@ export function ProviderLabel({ name, icon }: { name: string; icon?: string }) {
     );
 }
 
-export function applyMetadata(a: Appearance, signedOut: boolean) {
-    const brand = branding(a);
+export function applyMetadata(a: Appearance, signedOut: boolean, scheme: Scheme) {
+    const brand = branding(a, scheme);
     if (signedOut) document.title = brand.title;
     for (const meta of document.querySelectorAll<HTMLMetaElement>(
         'meta[name="application-name"],meta[name="apple-mobile-web-app-title"]',
@@ -68,13 +147,19 @@ export function applyMetadata(a: Appearance, signedOut: boolean) {
         ['icon', brand.favicon],
         ['apple-touch-icon', brand.icon],
     ]) {
-        const link = document.querySelector<HTMLLinkElement>('link[rel="' + rel + '"]');
-        if (link && link.getAttribute('href') !== src) link.href = src;
+        // Replace the server's System media alternatives with the live selection.
+        const [link, alternate] = document.querySelectorAll<HTMLLinkElement>('link[rel="' + rel + '"]');
+        if (!link) continue;
+        if (link.getAttribute('href') !== src) link.href = src;
+        link.removeAttribute('media');
+        alternate?.remove();
     }
 }
 
-export function Brand({ appearance, hint }: { appearance: Appearance; hint?: SidebarHint }) {
-    const { name, icon } = branding(appearance);
+type BrandProps = { appearance: Appearance; scheme?: Scheme; hint?: SidebarHint };
+export function Brand({ appearance, hint, scheme }: BrandProps) {
+    const active = useScheme();
+    const { name, icon } = branding(appearance, scheme ?? active);
     return (
         <div className="brand" title={name} {...hint?.(name)}>
             <img src={icon} alt="" />
@@ -82,8 +167,7 @@ export function Brand({ appearance, hint }: { appearance: Appearance; hint?: Sid
         </div>
     );
 }
-export function LoginHeading({ appearance }: { appearance: Appearance }) {
-    const brand = branding(appearance);
+export function LoginHeading({ brand }: { brand: ReturnType<typeof branding> }) {
     return (
         <div className="login-heading">
             <div className="login-mark" aria-hidden="true">
@@ -122,6 +206,7 @@ export async function iconPNG(file: Blob, size: number) {
 
 export function ImagePicker({
     label,
+    scheme,
     src,
     custom,
     busy,
@@ -130,6 +215,7 @@ export function ImagePicker({
 }: {
     children?: ReactNode;
     label: string;
+    scheme?: Scheme;
     src: string;
     custom: boolean;
     busy: boolean;
@@ -138,7 +224,7 @@ export function ImagePicker({
     const picker = useRef<HTMLInputElement>(null);
     return (
         <div className="brand-picker">
-            {src ? <img alt="" src={src} /> : <KeyRound />}
+            {src ? <img alt="" src={src} data-preview={scheme} /> : <KeyRound />}
             <div>
                 <strong>{label}</strong>
                 <input
@@ -185,14 +271,17 @@ export function BrandingEditor({
     change,
     upload,
     busy,
+    scheme,
+    setScheme,
 }: {
     value: Appearance;
     nowPlaying: string;
     change: (value: Appearance) => void;
     upload: (field: ImageField, file?: File) => void;
     busy: boolean;
-}) {
-    const brand = branding(a);
+} & SchemeProps) {
+    const brand = branding(a, scheme);
+    const field = scheme === 'dark' ? 'DarkIcon' : 'Icon';
     const titleInput = useRef<HTMLInputElement>(null);
     function insert(token: string) {
         const input = titleInput.current!;
@@ -223,7 +312,16 @@ export function BrandingEditor({
     );
     return (
         <>
-            <div className="brand-preview" aria-label="Branding preview">
+            <div className="between brand-heading">
+                <h2>Icon preview</h2>
+                <SchemePicker scheme={scheme} setScheme={setScheme} />
+            </div>
+            <div
+                className="brand-preview"
+                aria-label="Branding preview"
+                data-preview={scheme}
+                style={paletteStyle(a)}
+            >
                 <div className="preview-tab">
                     <img src={brand.favicon} alt="" />
                     <strong className="truncate">
@@ -234,8 +332,32 @@ export function BrandingEditor({
                         )}
                     </strong>
                 </div>
-                <LoginHeading appearance={a} />
+                <LoginHeading brand={brand} />
             </div>
+            <div className="field-pair brand-images">
+                <ImagePicker
+                    label={imageFields[field].label}
+                    src={brand.icon}
+                    scheme={scheme}
+                    busy={busy}
+                    custom={!!a[field]}
+                    change={(file) => upload(field, file)}
+                />
+                <ImagePicker
+                    label="Favicon"
+                    src={brand.favicon}
+                    scheme={scheme}
+                    busy={busy}
+                    custom={!!a.Favicon}
+                    change={(file) => upload('Favicon', file)}
+                />
+            </div>
+            <small>{iconUsage(a.Icon, a.DarkIcon)} A custom favicon applies to both themes.</small>
+            <small>
+                Choose a PNG, SVG, JPEG, WebP or ICO up to 8 MiB. Publishing makes the image public
+                immediately.
+            </small>
+            <h2 className="branding-text">Name and sign-in text</h2>
             <div className="field-pair">
                 {fields.slice(0, 2).map(renderField)}
                 <div className="title-tokens">
@@ -269,30 +391,6 @@ export function BrandingEditor({
                 {fields.slice(2).map(renderField)}
             </div>
             <small>Leave a field blank to use its default.</small>
-            <h2 className="image-publishing">Public images</h2>
-            <small>
-                Preview each image before publishing. Changes go live immediately and survive Discard.
-            </small>
-            <div className="field-pair">
-                <ImagePicker
-                    label="Application icon"
-                    src={brand.icon}
-                    busy={busy}
-                    custom={!!a.Icon}
-                    change={(file) => upload('Icon', file)}
-                />
-                <ImagePicker
-                    label="Favicon"
-                    src={brand.favicon}
-                    busy={busy}
-                    custom={!!a.Favicon}
-                    change={(file) => upload('Favicon', file)}
-                />
-            </div>
-            <small>
-                The favicon defaults to the application icon. Choose a PNG, SVG, JPEG, WebP or ICO up to 8
-                MiB.
-            </small>
         </>
     );
 }

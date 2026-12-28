@@ -80,7 +80,9 @@ export type Profile = {
         LoginTitle: string;
         LoginSubtitle: string;
         Icon: string;
+        DarkIcon: string;
         Favicon: string;
+        DarkProviderIcon: string;
         ProviderIcon: string;
         Wallpaper: string;
         WallpaperHidden: boolean;

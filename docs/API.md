@@ -44,6 +44,7 @@ Optional `personalBase` selects the parent of `.lunaris-homes`. Omission or an e
 | DELETE /sessions/{id}                       | Revoke an owned session.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | POST /password                              | Local accounts send current and password. Lunaris rechecks the session and current password at commit, then revokes other sessions and all app passwords.                                                                                                                                                                                                                                                                                                                                                                                     |
 | GET /icon, GET /favicon, GET /provider-icon | Configured public PNG images. Missing images return 404.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| GET /dark-icon, GET /dark-provider-icon     | Public dark theme PNG images. Missing images return 404.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | GET /wallpaper                              | Configured public image, if enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 For OIDC accounts, `user.Name` is the display name. The fallback order is `preferred_name`, `name`, combined `given_name` and `family_name`, `nickname`, `preferred_username`, `email`, then subject. `Username`, `Email` and `Picture` contain the preferred username, email and profile image URL when available, or empty strings. The profile refreshes on sign-in. Only UserInfo for the verified subject can supply missing claims. Use HTTPS for pictures. HTTP is accepted only on the same loopback origin as a development issuer. Local accounts use their login name for `Name`.
@@ -415,7 +416,7 @@ Replacing or detaching a shared volume clears old file IDs, grants and history. 
 
 ## Runtime settings
 
-GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the default parent directory of `.lunaris-homes`) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.ProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
+GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the default parent directory of `.lunaris-homes`) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.DarkIcon, Appearance.ProviderIcon, Appearance.DarkProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
 
 ```json
 {
@@ -446,8 +447,10 @@ GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase
     "LoginTitle": "",
     "LoginSubtitle": "",
     "Icon": "",
+    "DarkIcon": "",
     "Favicon": "",
     "ProviderIcon": "",
+    "DarkProviderIcon": "",
     "Base": "#ffffff",
     "Accent": "#4752d6",
     "Sidebar": "",
@@ -495,7 +498,9 @@ Public display fields are trimmed, single-line strings. AppName and OIDC.Name al
 
 TabTitle supports `{app}`, `{volume}`, `{folder}` and `{path}`. Substitute once, using the volume name for the root folder and a leading slash for the path within the volume. Without a volume, use the app name for templates with location tokens. Appearance.ShowUploadProgress defaults to true and controls the temporary upload status prefix in the uploading browser tab. `Appearance.ShowNowPlaying` defaults to true and controls whether the active audio title and artist appear between any upload status and the page title. Omitting it on update preserves the current setting. The playing track stays local to the tab. ProviderIcon is the optional public image URL for the OIDC button.
 
-PUT /admin/icon?revision=N, PUT /admin/provider-icon?revision=N and PUT /admin/favicon?revision=N accept raw PNG files up to 2 MiB and 512 × 512 pixels. The web client converts images before upload. DELETE on any of these paths removes the corresponding image. Both methods require administrator access and return an updated settings view. Use the revisioned asset URLs in `appearance` from GET /me.
+Use `Icon` and `ProviderIcon` in light mode and `DarkIcon` and `DarkProviderIcon` in dark mode. Resolve each pair independently. If one URL is empty, use the other for both themes. If both are empty, use the default application or provider icon. A nonempty `Favicon` overrides the application icon in both themes.
+
+`PUT /admin/{kind}?revision=N` accepts raw PNG files up to 2 MiB and 512 × 512 pixels for `icon`, `dark-icon`, `provider-icon`, `dark-provider-icon` and `favicon`. The web client converts images before upload. DELETE on the same path with the current revision removes only that image. Both methods require administrator access and return an updated settings view. Use the revisioned asset URLs in `appearance` from GET /me.
 
 PUT /admin/wallpaper?revision=N uploads a raw JPEG, PNG or WebP image up to 8 MiB. DELETE on the same path removes it. Both clear WallpaperHidden and return the updated administrator settings view. GET /wallpaper is public even while hidden. Only the generated image URL appears in /me.
 

@@ -84,11 +84,13 @@ docker compose logs lunaris
 
 Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. Set `LUNARIS_PUBLIC_URL` in the Compose environment for a different external origin.
 
-### Container releases
+### Published container images
 
-The [container workflow](.github/workflows/container.yml) runs the Go and Chromium suites and starts a read-only container as UID 1000. Pull requests and pushes to `main` only verify the build. Pushing a semantic version tag such as `v1.2.3` also publishes `ghcr.io/<owner>/<repository>:1.2.3` for Linux amd64 and arm64 after verification. Stable releases update `latest`. Prereleases such as `v1.2.3-rc.1` get their own tag. GitHub Actions needs permission to write to that GHCR package using the repository's `GITHUB_TOKEN`.
+The [container workflow](.github/workflows/container.yml) runs the Go and Chromium suites and starts a read-only container as UID 1000. Pull requests only run these checks. After each branch push passes verification, the workflow builds Linux amd64 and arm64 images in parallel on native runners. Once both builds succeed, it publishes a single multi-platform image to `ghcr.io/<owner>/<repository>`. The repository's `GITHUB_TOKEN` needs write access to the GHCR package.
 
-To deploy a published version, replace `build: .` in Compose with `image: ghcr.io/<owner>/<repository>:1.2.3` using your lowercase repository name and actual version. Keep the data and storage mounts and UID/GID settings. Sign in to GHCR first if the package is private. Run `docker compose pull lunaris` and `docker compose up -d lunaris`.
+Each image gets the full commit SHA, its first seven characters and the branch name as tags. Only `main` also updates `latest`. Branch names are adapted to Docker's tag format, so `feature/photos` becomes `feature-photos` and a branch named `latest` gets `branch-latest`. Pushing a Git tag does not trigger a build.
+
+To follow `main`, replace `build: .` in Compose with `image: ghcr.io/<owner>/<repository>:latest` using your lowercase repository name. To pin a build, replace `latest` with its full commit SHA. Keep the data and storage mounts and UID/GID settings. Sign in to GHCR first if the package is private. Run `docker compose pull lunaris` and `docker compose up -d lunaris`.
 
 ### Health and storage checks
 
@@ -307,9 +309,13 @@ Paths are relative to the selected volume. Outside the file browser, a title con
 
 **Show song title and artist in the tab title** is on by default. During playback the tab shows a title such as `Blue Hour — River Trio · Design · Lunaris`. Upload progress stays first when both are active. Pausing or closing the player restores the current page title. The player uses the filename when it has no song title and omits missing artists. [FFprobe](docs/MEDIA.md#optional-media-tools) reads embedded audio tags.
 
-Upload an application icon for the sidebar, sign-in page and home screen. The browser favicon follows that icon unless you upload a separate one. The reset buttons restore these defaults. Review the preview and choose **Publish image** to apply a new image. Replacing or resetting an existing icon or wallpaper requires confirmation. Icon changes are immediate and public. The browser fits images up to 8 MiB onto a transparent square and sends a PNG to the server. Supported inputs include PNG, JPEG, SVG, WebP and ICO.
+The default Orbit icon appears in the sidebar, on the sign-in page and on the home screen. Under **Icon preview**, select **Light** or **Dark** to preview that theme and choose its image. The preview leaves your account theme unchanged. The favicon follows the application icon unless you upload a separate favicon, which applies to both themes.
 
-In **Administration → Sign-in**, enter a **Provider name** such as `Pocket ID` to display “Sign in with Pocket ID”. Blank names use “OpenID Connect”. The name field is also available during initial OIDC setup. For the **Provider icon**, select **Pocket ID** to use the bundled logo, or upload your own image. Reset restores the key icon. The icon is public and changes immediately. Editing either the name or icon keeps active sessions and pending sign-ins intact.
+In **Administration → Sign-in**, enter a **Provider name** such as `Pocket ID` to display “Sign in with Pocket ID”. Blank names use “OpenID Connect”. The name field is also available during initial OIDC setup. Under **Sign-in button preview**, select **Light** or **Dark**, then choose **Pocket ID** for the bundled provider logo or upload your own. Editing the name or icon keeps active sessions and pending sign-ins intact.
+
+For either icon, one image covers both themes. Switch the preview to add a second version. Reset removes only the selected version. Removing both restores Orbit for the application or the key for the provider. **System** follows the device theme.
+
+Review the preview and choose **Publish image**. Changes are public immediately and survive **Discard**. Replacing or resetting an existing icon or wallpaper requires confirmation. The browser fits PNG, JPEG, SVG, WebP or ICO images up to 8 MiB onto a transparent square and sends a PNG to the server.
 
 ## Appearance
 

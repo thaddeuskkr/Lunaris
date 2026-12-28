@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/png"
 	"net/http/httptest"
@@ -114,5 +115,89 @@ func TestPublicTitle(t *testing.T) {
 		if got := publicTitle(template, "Files"); got != want {
 			t.Errorf("%q gave %q, want %q", template, got, want)
 		}
+	}
+}
+
+func TestThemeIcons(t *testing.T) {
+	f := setup(t)
+	var b bytes.Buffer
+	check(png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 8, 8))))
+	for _, kind := range []string{"dark-icon", "dark-provider-icon"} {
+		f.call("PUT", "admin/"+kind+"?revision=2", []byte("<svg/>"), 400)
+	}
+	f.call("PUT", "admin/dark-icon?revision=2", b.Bytes(), 200)
+	f.call("PUT", "admin/dark-provider-icon?revision=2", b.Bytes(), 409)
+	f.call("PUT", "admin/dark-provider-icon?revision=3", b.Bytes(), 200)
+	f.restart()
+	c := *f.s.settings.Load()
+	a := c.Appearance
+	if a.DarkIcon != "/api/v1/dark-icon?v=3" || a.DarkProviderIcon != "/api/v1/dark-provider-icon?v=4" ||
+		a.Icon != "" || a.ProviderIcon != "" || a.Favicon != "" {
+		t.Fatal(a)
+	}
+	c.Appearance.DarkIcon = "https://example.org/image"
+	f.call("PUT", "admin/settings", c, 400)
+	c.Appearance = a
+	c.Appearance.DarkProviderIcon = ""
+	f.call("PUT", "admin/settings", c, 400)
+	// A client that predates theme variants can still save unrelated settings.
+	var old struct {
+		Settings object `json:"settings"`
+	}
+	check(json.Unmarshal(f.call("GET", "admin/settings", nil, 200).Body.Bytes(), &old))
+	m := old.Settings["Appearance"].(map[string]any)
+	delete(m, "DarkIcon")
+	delete(m, "DarkProviderIcon")
+	m["AppName"] = "Night"
+	f.call("PUT", "admin/settings", old.Settings, 200)
+	admin := f.cookie
+	f.cookie = ""
+	me := f.call("GET", "me", nil, 200).Body.String()
+	for _, path := range []string{a.DarkIcon, a.DarkProviderIcon} {
+		if !strings.Contains(me, path) {
+			t.Errorf("missing %s from public profile", path)
+		}
+		if got := f.call("GET", strings.TrimPrefix(path, "/api/v1/"), nil, 200).Header().Get("Content-Type"); got != "image/png" {
+			t.Error(got)
+		}
+	}
+	f.call("DELETE", "admin/dark-icon?revision=5", nil, 401)
+	f.cookie = admin
+	f.post("admin/user", object{"name": "visitor", "password": "guest-password"})
+	f.cookie = f.call("POST", "login", object{"name": "visitor", "password": "guest-password"}, 200).Result().Cookies()[0].Value
+	f.call("DELETE", "admin/dark-provider-icon?revision=5", nil, 403)
+	f.call("PUT", "admin/dark-icon?revision=5", b.Bytes(), 403)
+	f.cookie = admin
+	f.call("DELETE", "admin/dark-icon?revision=5", nil, 200)
+	f.call("GET", "dark-icon", nil, 404)
+	f.call("GET", "dark-provider-icon", nil, 200)
+	f.call("DELETE", "admin/dark-provider-icon?revision=6", nil, 200)
+	f.call("GET", "dark-provider-icon", nil, 404)
+}
+
+func TestThemeIconMetadata(t *testing.T) {
+	ui := fstest.MapFS{"index.html": {Data: []byte(`<link rel="icon" href="/moon.svg" /><link rel="apple-touch-icon" href="/moon.svg" />`)}}
+	render := func(a Appearance, theme string) string {
+		w := httptest.NewRecorder()
+		serveApp(w, ui, a, theme)
+		return w.Body.String()
+	}
+	a := Appearance{DarkIcon: "/dark"}
+	if got := render(a, "light"); strings.Count(got, `href="/dark"`) != 2 {
+		t.Error(got)
+	}
+	a.Icon = "/light"
+	for _, theme := range []string{"light", "dark"} {
+		if got := render(a, theme); strings.Count(got, `href="/`+theme+`"`) != 2 || strings.Contains(got, "media=") {
+			t.Error(got)
+		}
+	}
+	if got := render(a, "system"); strings.Count(got, `href="/dark" media="(prefers-color-scheme: dark)"`) != 2 ||
+		strings.Count(got, `href="/light" media="(prefers-color-scheme: light)"`) != 2 {
+		t.Error(got)
+	}
+	a.Favicon = "/fixed"
+	if got := render(a, "system"); strings.Count(got, `rel="icon"`) != 1 || !strings.Contains(got, `rel="icon" href="/fixed" />`) {
+		t.Error(got)
 	}
 }

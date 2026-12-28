@@ -27,15 +27,21 @@ import {
 import { api, ApiError, bytes, message, type Profile } from './api';
 import {
     Brand,
+    branding,
     BrandingEditor,
+    currentScheme,
     iconPNG,
+    iconUsage,
+    imageFields,
     ProviderLabel,
     ImagePicker,
     ImagePreview,
+    SchemePicker,
     type ImageField,
+    type SchemeProps,
 } from './Branding';
 import { Themes } from './ui';
-import { StyleEditor, initialScheme, colourProblem, colourLabels } from './Appearance';
+import { StyleEditor, colourProblem, colourLabels } from './Appearance';
 import { hexColour, type Scheme } from './palette';
 
 type Identity = {
@@ -154,10 +160,16 @@ function Provider({
     token?: string;
     revision?: number;
     onStale?: (error: ApiError) => Promise<void>;
-    providerIcon?: { src: string; busy: boolean; change: (file?: File | 'pocket-id') => void };
+    providerIcon?: SchemeProps & {
+        appearance: Appearance;
+        busy: boolean;
+        upload: (field: ImageField, file?: File | 'pocket-id') => void;
+    };
     problem: (field: string, reason: string) => void;
 }) {
     const setup = token !== undefined;
+    const iconField = providerIcon?.scheme === 'dark' ? 'DarkProviderIcon' : 'ProviderIcon';
+    const icon = providerIcon && branding(providerIcon.appearance, providerIcon.scheme).providerIcon;
     const [testing, test] = useState(false);
     const [failure, fail] = useState<Error>();
     const [link, fallback] = useState('');
@@ -349,26 +361,32 @@ function Provider({
                         onChange={(e) => change({ Name: e.target.value })}
                     />
                 </label>
+                <div className="between brand-heading">
+                    Sign-in button preview
+                    {providerIcon && (
+                        <SchemePicker scheme={providerIcon.scheme} setScheme={providerIcon.setScheme} />
+                    )}
+                </div>
                 <div className={providerIcon ? 'field-pair provider-images' : 'provider-images'}>
-                    <figure className="provider-preview">
-                        <figcaption>Sign-in button preview</figcaption>
+                    <div className="provider-preview" data-preview={providerIcon?.scheme}>
                         <div className={'btn login-action ' + (o.Only ? 'primary' : 'secondary')}>
-                            <ProviderLabel name={o.Name} icon={providerIcon?.src} />
+                            <ProviderLabel name={o.Name} icon={icon} />
                         </div>
-                    </figure>
+                    </div>
                     {providerIcon && (
                         <ImagePicker
-                            label="Provider icon"
-                            src={providerIcon.src}
-                            custom={!!providerIcon.src}
+                            label={imageFields[iconField].label}
+                            src={icon || ''}
+                            scheme={providerIcon.scheme}
+                            custom={!!providerIcon.appearance[iconField]}
                             busy={providerIcon.busy}
-                            change={providerIcon.change}
+                            change={(file) => providerIcon.upload(iconField, file)}
                         >
                             <Button
                                 compact
                                 tone="secondary"
                                 disabled={providerIcon.busy}
-                                onClick={() => providerIcon.change('pocket-id')}
+                                onClick={() => providerIcon.upload(iconField, 'pocket-id')}
                             >
                                 <img src="/pocket-id.svg" className="provider-icon" alt="" />
                                 Pocket ID
@@ -378,7 +396,11 @@ function Provider({
                 </div>
                 {providerIcon && (
                     <small>
-                        Use the Pocket ID logo or an image up to 8 MiB. Publishing makes the icon public
+                        {iconUsage(
+                            providerIcon.appearance.ProviderIcon,
+                            providerIcon.appearance.DarkProviderIcon,
+                        )}{' '}
+                        Choose Pocket ID or an image up to 8 MiB. Publishing makes the icon public
                         immediately.
                     </small>
                 )}
@@ -825,8 +847,8 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
     }
     const appearance = { ...saved.Appearance };
     function mergeAppearance<K extends keyof Appearance>(key: K) {
-        // The four immediate image fields are always taken from the server.
-        if (['Icon', 'Favicon', 'ProviderIcon', 'Wallpaper'].includes(key)) return;
+        // Published images always come from the latest server snapshot.
+        if (Object.hasOwn(imageFields, key)) return;
         const label =
             (
                 {
@@ -1345,7 +1367,7 @@ export function ServerSettings({
         setServerTab(tab);
         history.replaceState({ ...history.state, serverTab: tab }, '');
     }
-    const [scheme, setScheme] = useState<Scheme>(initialScheme);
+    const [scheme, setScheme] = useState<Scheme>(currentScheme);
     const [review, setReview] = useState<{ latest: View; conflicts: Conflict[]; image: boolean }>();
 
     function load() {
@@ -1442,12 +1464,8 @@ export function ServerSettings({
         }
     }
     async function upload(field: ImageField, file?: File | 'pocket-id') {
-        const label = {
-            Icon: 'application icon',
-            Favicon: 'favicon',
-            ProviderIcon: 'provider icon',
-            Wallpaper: 'wallpaper',
-        }[field];
+        const { size, scheme, label: name } = imageFields[field];
+        const label = name.toLowerCase();
         const action = file ? 'Publish image' : field === 'Wallpaper' ? 'Remove' : 'Reset';
         saving(true);
         fail('');
@@ -1455,8 +1473,7 @@ export function ServerSettings({
         try {
             const source = file === 'pocket-id' ? await (await fetch('/pocket-id.svg')).blob() : file;
             if (source && source.size > 8 * 1024 * 1024) throw Error('Choose an image up to 8 MiB.');
-            const image =
-                source && field !== 'Wallpaper' ? await iconPNG(source, field === 'Icon' ? 512 : 64) : source;
+            const image = source && size ? await iconPNG(source, size) : source;
             if (image && field === 'Wallpaper') {
                 const src = URL.createObjectURL(image);
                 try {
@@ -1475,7 +1492,7 @@ export function ServerSettings({
                 action,
                 children: image ? (
                     <>
-                        <ImagePreview image={image} label={label} />
+                        <ImagePreview image={image} label={label} scheme={scheme} />
                         <p>This image becomes public immediately. Other edits stay in your draft.</p>
                         {c.Appearance[field] && <p>Discard cannot restore the current {label}.</p>}
                     </>
@@ -1497,7 +1514,7 @@ export function ServerSettings({
         fail('');
         notice('');
         try {
-            const endpoint = field === 'ProviderIcon' ? 'provider-icon' : field.toLowerCase();
+            const { endpoint, label } = imageFields[field];
             const updated = await api<View>(
                 '/admin/' + endpoint + '?revision=' + c.Revision,
                 image,
@@ -1524,7 +1541,7 @@ export function ServerSettings({
                     },
             );
             refresh();
-            notice(field === 'ProviderIcon' ? 'Provider icon updated' : field + ' updated');
+            notice(label + ' updated');
         } catch (e) {
             if (e instanceof ApiError && e.status === 409) await recover(e, true);
             else fail(message(e));
@@ -1626,6 +1643,8 @@ export function ServerSettings({
                     />
                 ) : section === 'branding' ? (
                     <BrandingEditor
+                        scheme={scheme}
+                        setScheme={setScheme}
                         value={c.Appearance}
                         nowPlaying={workspace.nowPlaying}
                         change={(Appearance) => edit({ Appearance })}
@@ -1664,9 +1683,11 @@ export function ServerSettings({
                                 value={c.OIDC}
                                 hasSecret={view.hasSecret}
                                 providerIcon={{
-                                    src: c.Appearance.ProviderIcon,
+                                    appearance: c.Appearance,
+                                    scheme,
+                                    setScheme,
                                     busy,
-                                    change: (file) => upload('ProviderIcon', file),
+                                    upload,
                                 }}
                                 set={(OIDC) => edit({ OIDC })}
                             />
