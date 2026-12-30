@@ -10,6 +10,8 @@ On desktop, hover anywhere along the right edge of the sidebar or the left edge 
 
 Use the button beside the app name to collapse the sidebar to icons. The browser remembers whether the sidebar is collapsed. Opening a folder expands its path in the sidebar. From **Settings** or **Administration**, open the sidebar and choose **Back to files** below the app name. In **Transfers** and **File history**, use the arrow beside the page title. In a preview, the arrow beside the filename returns to the folder or **Favourites** where you opened it.
 
+**Recent** and **Favourites** sit together below your locations. Select **Collections** to hide or show your saved collections and smart folders. The browser remembers this choice per account. The icon-only sidebar always shows their shortcuts. When available, **Trash and versions** sits above **Storage**. On short screens, both scroll with the folders.
+
 ## Feature guides
 
 - [Search, duplicate matching, favourites, drive rules, Trash and versions](docs/DRIVES.md)

@@ -1,9 +1,11 @@
 import { SidebarHighlight } from './SidebarNavigation';
 import { useDialog } from './DialogLayer';
+import { Reveal } from './Reveal';
+import { useTurn } from './motion';
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Clock3, FolderSearch, Library, Plus, Settings2, Star, Trash2 } from 'lucide-react';
+import { ChevronRight, Clock3, FolderSearch, Library, Plus, Settings2, Star, Trash2 } from 'lucide-react';
 import { api, message, type Volume } from './api';
 import type { Filters } from './Search';
 import { Button, Icon, Select } from './controls';
@@ -47,6 +49,8 @@ export function useLibrary(volumes: Volume[], version: number) {
 export type LibraryState = ReturnType<typeof useLibrary>;
 export function LibraryLinks({
     library,
+    userID,
+    compact,
     workspace,
     active,
     hint,
@@ -54,6 +58,8 @@ export function LibraryLinks({
     refresh,
 }: {
     library: LibraryState;
+    userID: string;
+    compact: boolean;
     workspace: Workspace;
     active: boolean;
     hint: SidebarHint;
@@ -61,8 +67,13 @@ export function LibraryLinks({
     refresh: () => void;
 }) {
     const { link, libraryID } = workspace;
+    const key = 'collections:' + userID;
+    const [expanded, setExpanded] = useState(() => localStorage.getItem(key) !== 'collapsed');
+    const arrow = useTurn(expanded ? 90 : 0);
+    const hasCollections = library.rows.length > 0;
     return (
         <>
+            <div className="library-divider" />
             <a
                 {...link('favourites', 'recent')}
                 {...hint('Recent')}
@@ -73,23 +84,6 @@ export function LibraryLinks({
                 <Clock3 />
                 <span>Recent</span>
             </a>
-            <div className="library-heading">
-                <p className="nav-label">Collections</p>
-                <Icon
-                    icon={Plus}
-                    label="New collection"
-                    {...hint('New collection')}
-                    onClick={() => library.edit({})}
-                />
-                {!!library.rows.length && (
-                    <Icon
-                        icon={Settings2}
-                        label="Manage collections"
-                        {...hint('Manage collections')}
-                        onClick={() => library.edit({ manage: true })}
-                    />
-                )}
-            </div>
             <a
                 {...link('favourites')}
                 {...hint('Favourites')}
@@ -100,38 +94,76 @@ export function LibraryLinks({
                 <Star />
                 <span className="truncate">Favourites</span>
             </a>
+            <div className="library-heading">
+                {hasCollections ? (
+                    <button
+                        type="button"
+                        className="nav-label"
+                        aria-expanded={expanded}
+                        title={expanded ? 'Collapse collections' : 'Expand collections'}
+                        onClick={() => {
+                            localStorage.setItem(key, expanded ? 'collapsed' : 'expanded');
+                            setExpanded(!expanded);
+                        }}
+                    >
+                        <span className="truncate">Collections</span>
+                        <ChevronRight ref={arrow} />
+                    </button>
+                ) : (
+                    <p className="nav-label">Collections</p>
+                )}
+                <Icon
+                    icon={Plus}
+                    label="New collection"
+                    {...hint('New collection')}
+                    onClick={() => library.edit({})}
+                />
+                {hasCollections && (
+                    <Icon
+                        icon={Settings2}
+                        label="Manage collections"
+                        {...hint('Manage collections')}
+                        onClick={() => library.edit({ manage: true })}
+                    />
+                )}
+            </div>
             {library.failure && (
                 <button type="button" onClick={refresh} title={library.failure}>
                     <Library />
-                    <span>Retry collections</span>
+                    <span className="truncate">Retry collections</span>
                 </button>
             )}
-            {library.rows.map((row) =>
-                row.search ? (
-                    <button
-                        type="button"
-                        key={row.id}
-                        {...hint(row.name, 'Smart folder')}
-                        onClick={() => apply(row)}
-                        aria-description="Smart folder"
-                    >
-                        <FolderSearch />
-                        <span className="truncate">{row.name}</span>
-                    </button>
-                ) : (
-                    <a
-                        key={row.id}
-                        {...link('favourites', row.id)}
-                        {...hint(row.name)}
-                        aria-label={row.name}
-                        aria-current={active && libraryID === row.id ? 'page' : undefined}
-                    >
-                        {active && libraryID === row.id && <SidebarHighlight />}
-                        <Library />
-                        <span className="truncate">{row.name}</span>
-                    </a>
-                ),
-            )}
+            {/* The icon-only sidebar has no heading to reopen the list. */}
+            <Reveal open={hasCollections && (compact || expanded)} className="disclosure">
+                <div className="nav" role="group" aria-label="Collections">
+                    {library.rows.map((row) =>
+                        row.search ? (
+                            <button
+                                type="button"
+                                key={row.id}
+                                {...hint(row.name, 'Smart folder')}
+                                onClick={() => apply(row)}
+                                aria-description="Smart folder"
+                            >
+                                <FolderSearch />
+                                <span className="truncate">{row.name}</span>
+                            </button>
+                        ) : (
+                            <a
+                                key={row.id}
+                                {...link('favourites', row.id)}
+                                {...hint(row.name)}
+                                aria-label={row.name}
+                                aria-current={active && libraryID === row.id ? 'page' : undefined}
+                            >
+                                {active && libraryID === row.id && <SidebarHighlight />}
+                                <Library />
+                                <span className="truncate">{row.name}</span>
+                            </a>
+                        ),
+                    )}
+                </div>
+            </Reveal>
         </>
     );
 }

@@ -829,7 +829,7 @@ aside > .panel-resize {
 }
 .sidebar-heading {
     flex: none;
-    margin-bottom: 2rem;
+    margin-bottom: 1.125rem;
 }
 .sidebar-heading .brand {
     min-width: 0;
@@ -859,6 +859,7 @@ aside > .panel-resize {
     overflow-clip-margin: 0.75rem;
 }
 .sidebar-page {
+    container: sidebar / size;
     flex-direction: column;
 }
 .sidebar-page[inert] {
@@ -889,6 +890,10 @@ aside > .panel-resize {
     margin-left: -0.25rem;
     padding-block: 0.25rem;
     padding-left: 0.25rem;
+}
+.sidebar-history {
+    border-top: 1px solid var(--edge);
+    padding-block: 0.25rem;
 }
 .sidebar-tooltip {
     position: fixed;
@@ -929,6 +934,13 @@ aside > .panel-resize {
     width: 1.125rem;
     height: 1.125rem;
 }
+.sidebar-history > a {
+    line-height: 1.15;
+    padding-right: 0.375rem;
+}
+.disclosure > .nav > :focus-visible {
+    outline-offset: -2px;
+}
 .nav,
 .tree-wrap {
     isolation: isolate;
@@ -968,7 +980,7 @@ aside > .panel-resize {
     display: none;
 }
 .tree-wrap .nav-label {
-    margin-top: 1.5rem;
+    margin-top: 0.875rem;
 }
 .tree .tree {
     /* Leave room for the folder controls and name even in a deep tree. */
@@ -1063,7 +1075,7 @@ aside > .panel-resize {
 .storage {
     --storage-fill: var(--link);
     border-top: 1px solid var(--edge);
-    padding: 1.125rem 0.75rem;
+    padding: 0.875rem 0.75rem;
     font-size: var(--label-size);
     font-weight: var(--font-weight-label);
 }
@@ -2472,7 +2484,7 @@ aside .back-link {
     #sidebar[data-moving] .library-heading {
         display: flex;
         height: calc(2rem * var(--panel-open));
-        margin-top: calc(0.55rem * var(--panel-open));
+        margin-top: calc(0.375rem * var(--panel-open));
         opacity: var(--panel-open);
         overflow: clip;
     }
@@ -2496,7 +2508,7 @@ aside .back-link {
     #sidebar[data-moving] .storage > .flex {
         height: calc(2.25rem + (1.45em - 2.25rem) * var(--panel-open));
     }
-    .collapsed #sidebar:not([data-moving]) .tree-wrap {
+    .collapsed #sidebar:not([data-moving]) :is(.tree-wrap, .library-heading) {
         display: none;
     }
     .drive-icon .volume-code,
@@ -4628,8 +4640,8 @@ dialog.confirmation[inert] {
     flex-basis: 0px;
     min-height: var(--result-height);
 }
-@media (max-height: 480px) {
-    /* Let storage scroll with the locations, keeping the account button clear. */
+@container sidebar (height < 25rem) {
+    /* Let history and storage scroll with the folders when little space remains above Account. */
     .sidebar-files {
         display: block;
         flex: 1;
@@ -4641,9 +4653,11 @@ dialog.confirmation[inert] {
         min-height: 0;
         overflow: visible;
         margin-top: 0;
-        margin-right: 0;
-        padding-right: 0;
+        margin-right: -0.375rem;
+        padding-right: 0.375rem;
     }
+}
+@media (max-height: 480px) {
     header {
         height: max(52px, var(--control-height));
     }

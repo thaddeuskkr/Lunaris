@@ -9,14 +9,26 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
     await p.goto(url + '/favourites');
     const side = p.locator('aside');
     const rows = side.locator('.sidebar-scroll .nav > :is(button,a)');
+    const history = side.getByRole('link', { name: 'Trash and versions' });
     await rows.last().waitFor();
+    assert.deepEqual(await rows.evaluateAll((items) => items.map((item) => item.ariaLabel)), [
+        'Projects',
+        'Second',
+        'Private files',
+        'Recent',
+        'Favourites',
+    ]);
     const measure = async (name) => {
         await shot(p, name);
+        const trash = await history.boundingBox();
+        const scroll = await side.locator('.sidebar-scroll').boundingBox();
+        assert(scroll.y + scroll.height <= trash.y);
+        assert(trash.y + trash.height <= (await side.locator('.storage').boundingBox()).y);
         if (name !== 'collapsed') {
             const labels = await side
                 .locator('.nav > :is(button, a) > span:last-child, .storage > div > span, .person strong')
                 .evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect().left));
-            assert.equal(labels.length, (await rows.count()) + 2);
+            assert.equal(labels.length, (await rows.count()) + 3);
             assert(Math.max(...labels) - Math.min(...labels) < 1, 'Sidebar text should share one left edge');
         }
         const gaps = await rows.evaluateAll((controls) => {
@@ -34,15 +46,9 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
     await p.getByLabel('Close sidebar').waitFor();
     const mobile = await measure('mobile');
     for (const gaps of [expanded, collapsed, mobile]) {
-        // Three drives, history and Recent share a rhythm. The Collections
-        // heading is visible between Recent and Favourites except when collapsed.
-        assert.equal(gaps.length, 5);
-        assert(
-            gaps[0] > 0 && gaps.slice(0, 4).every((gap) => gap === gaps[0]),
-            'All sidebar locations should have equal spacing',
-        );
-        if (gaps === collapsed) assert.equal(gaps[4], gaps[0]);
-        else assert(gaps[4] > gaps[0]);
+        assert.equal(gaps.length, 4);
+        assert(gaps[0] > 0 && gaps[0] === gaps[1] && gaps[0] === gaps[3]);
+        assert(gaps[2] > gaps[0], 'Separate drives from the Recent and Favourites shortcuts');
     }
 
     const leaf = '2026_FINAL_DELIVERY_Christmas_private_internal_alternate_all_versions';
@@ -79,6 +85,9 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
     assert(space.overflow);
     assert(space.gutter >= 8, 'Keep the overlay scrollbar clear of the selected folder');
     assert(space.resizeGap >= 0, 'The resize handle must not intercept the scrollbar');
+    const pinned = await history.boundingBox();
+    await side.locator('.sidebar-scroll').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    assert.deepEqual(await history.boundingBox(), pinned);
     await p.setViewportSize({ width: 390, height: 844 });
     await p.getByLabel('Toggle sidebar').click();
     await checkTree('deep-mobile');
@@ -98,6 +107,68 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         await p.getByRole('heading', { name: leaf, exact: true }).waitFor();
         await p.getByLabel('Toggle sidebar').click();
     }
+});
+
+await exercise('sidebar-collections', async ({ p, api, url, vid, storage, shot }) => {
+    await mkdir(join(storage, 'Clients'));
+    await api('collections', { name: 'Shortlist' });
+    await api('collections', { name: 'Proofs', volume: vid, search: { query: 'proof' } });
+    await p.goto(url + '/drive/' + vid);
+    const side = p.locator('#sidebar');
+    const button = (name) => side.getByRole('button', { name, exact: true });
+    const link = (name) => side.getByRole('link', { name, exact: true });
+    const toggle = button('Collections');
+    const items = side.getByRole('group', { name: 'Collections' });
+    const folder = button('Clients');
+    await folder.waitFor();
+    await link('Shortlist').waitFor();
+    await button('Proofs').waitFor();
+    await shot(p, 'open');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert((await link('Favourites').boundingBox()).y < (await toggle.boundingBox()).y);
+    const start = (await folder.boundingBox()).y;
+    assert((await items.boundingBox()).y < start);
+    const resize = side.getByRole('separator');
+    await resize.press('Home');
+    assert(await toggle.locator('span').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await resize.press('Enter');
+
+    await toggle.press('Space');
+    await side.locator('.disclosure').waitFor({ state: 'detached' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert((await folder.boundingBox()).y < start);
+    for (const name of ['New collection', 'Manage collections']) {
+        await button(name).click();
+        const dialog = p.getByRole('dialog', { name });
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        await dialog.waitFor({ state: 'hidden' });
+    }
+    await p.reload();
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await link('Recent').click();
+    await link('Favourites').click();
+    assert.equal(await items.count(), 0);
+
+    await p.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+    await button('Collapse sidebar').click();
+    await link('Shortlist').waitFor();
+    await button('Proofs').waitFor();
+    await button('Expand sidebar').click();
+    await toggle.waitFor();
+    assert.equal(await items.count(), 0);
+    await p.setViewportSize({ width: 375, height: 760 });
+    await p.getByLabel('Toggle sidebar').click();
+    await shot(p, 'folded-mobile');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await toggle.press('Enter');
+    await link('Shortlist').click();
+    await p.getByRole('heading', { name: 'Shortlist', exact: true }).waitFor();
+    await p.reload();
+    await p.getByLabel('Toggle sidebar').click();
+    await link('Shortlist').waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    assert.equal(await link('Shortlist').getAttribute('aria-current'), 'page');
 });
 
 await exercise('sidebar-navigation', async ({ p, url, vid }) => {

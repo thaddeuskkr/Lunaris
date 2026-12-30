@@ -2525,21 +2525,11 @@ export default function Browser({
                                             <span className="truncate">Shared with me</span>
                                         </a>
                                     )}
-                                    {(past || historyDrives.length > 0) && (
-                                        <a
-                                            {...link('history', historyID)}
-                                            {...hint('Trash and versions')}
-                                            aria-label="Trash and versions"
-                                            aria-current={past ? 'page' : undefined}
-                                        >
-                                            {past && <SidebarHighlight />}
-                                            <History />
-                                            <span className="truncate">Trash and versions</span>
-                                        </a>
-                                    )}
                                     {(saved || volumes.some((v) => v.Rights & 1)) && (
                                         <LibraryLinks
                                             library={library}
+                                            userID={profile.user.ID}
+                                            compact={compact}
                                             workspace={workspace}
                                             active={favourites}
                                             hint={hint}
@@ -2574,6 +2564,20 @@ export default function Browser({
                                 )}
                             </div>
                         </motion.div>
+                        {(past || historyDrives.length > 0) && (
+                            <div className="nav sidebar-history">
+                                <a
+                                    {...link('history', historyID)}
+                                    {...hint('Trash and versions')}
+                                    aria-label="Trash and versions"
+                                    aria-current={past ? 'page' : undefined}
+                                >
+                                    {past && <SidebarHighlight />}
+                                    <History />
+                                    <span>Trash and versions</span>
+                                </a>
+                            </div>
+                        )}
                         <StorageUsage volume={volume} usage={usage} hint={compact ? hint : undefined} />
                     </div>
                 )}
