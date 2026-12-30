@@ -1,3 +1,4 @@
+import { fadeIn, useTabIndicator } from './motion';
 import { Overview } from './Overview';
 import { AuditLog } from './AuditLog';
 import { RecentUploads } from './Activity';
@@ -1047,6 +1048,7 @@ function AdminSettings({
     const [acknowledged, acknowledge] = useState(false);
     const { ask, dismiss, dialog } = useConfirmation();
     const [accessOpen, showAccess] = useState(() => tab === 'volume' && !!history.state?.principal);
+    const indicator = useTabIndicator(accessOpen);
     const [edits, setEdits] = useState<Edits>(new Map());
     const [savingAccess, setSavingAccess] = useState(false);
     const [draftMembers, setDraftMembers] = useState<Set<string>>();
@@ -1519,7 +1521,7 @@ function AdminSettings({
     return (
         <>
             <div className="admin-page" key={id} tabIndex={-1} ref={page}>
-                <div className={'admin-content' + (server ? '' : ' directory-admin')}>
+                <div ref={fadeIn} className={'admin-content' + (server ? '' : ' directory-admin')}>
                     <div className={id !== undefined ? 'editor-head' : undefined}>
                         <div className="admin-heading">
                             {id !== undefined ? (
@@ -1561,7 +1563,12 @@ function AdminSettings({
                             )}
                         </div>
                         {v && (
-                            <div className="editor-switch" role="group" aria-label="Edit volume">
+                            <div
+                                ref={indicator}
+                                className="editor-switch"
+                                role="group"
+                                aria-label="Edit volume"
+                            >
                                 <button
                                     type="button"
                                     disabled={busy || savingAccess}

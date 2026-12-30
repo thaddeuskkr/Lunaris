@@ -1,3 +1,5 @@
+import { useDialog } from './DialogLayer';
+import { fadeIn } from './motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChartNoAxesColumn, Link2, Maximize, Minus, Plus, X, Flag } from 'lucide-react';
@@ -40,7 +42,7 @@ export function Histogram({ file }: { file: Item }) {
     const percent = (n: number) => Number(((n * 100) / data.Pixels).toFixed(2)) + '%';
     const caption = 'Black ' + percent(data.Luma[0]) + ' · White ' + percent(data.Luma[255]);
     return (
-        <figure className="histogram" aria-label={'Histogram for ' + file.Name}>
+        <figure ref={fadeIn} className="histogram" aria-label={'Histogram for ' + file.Name}>
             <svg
                 viewBox="0 0 256 64"
                 preserveAspectRatio="none"
@@ -168,15 +170,7 @@ export function Compare({ files, edit, close }: { files: Item[]; edit?: EditMark
     const [view, update] = useState(initial),
         [show, toggle] = useState(false),
         [error, fail] = useState<{ file: Item; reason: string }>();
-    useLayoutEffect(() => {
-        const dialog = ref.current!,
-            focused = document.activeElement;
-        dialog.showModal();
-        return () => {
-            dialog.close();
-            if (focused instanceof HTMLElement && focused.isConnected) focused.focus();
-        };
-    }, []);
+    useDialog(ref);
     const [fits, setFits] = useState<Record<string, Fit>>({});
     useLayoutEffect(() => {
         const dialog = ref.current!;

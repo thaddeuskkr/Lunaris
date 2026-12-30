@@ -9,7 +9,7 @@ await exercise('download', async ({ p, vid, storage, url }) => {
     await p.getByRole('button', { name: 'data.bin', exact: true }).waitFor();
     // Interrupt a body after a successful write. A proxy then replies with
     // the wrong range or a different file. Neither can extend our prefix.
-    for (const fault of ['offset', 'etag', 'no-validator', 'full']) {
+    for (const fault of ['offset', 'etag', 'no-validator', 'full', 'shorter', 'oversize', 'encoding']) {
         await p.evaluate((fault) => {
             let data = '';
             window.requests = [];
@@ -39,16 +39,22 @@ await exercise('download', async ({ p, vid, storage, url }) => {
                     if (fault !== 'no-validator') headers.ETag = '"a"';
                     return Promise.resolve(new Response('abc', { headers }));
                 }
+                if (Range && fault === 'shorter') return Promise.resolve(new Response(null, { status: 416 }));
                 if (Range && fault !== 'full')
                     return Promise.resolve(
-                        new Response('XYZ', {
+                        new Response(fault === 'oversize' ? 'XYZ!' : 'XYZ', {
                             status: 206,
                             headers: {
                                 'Content-Range': fault === 'offset' ? 'bytes 2-4/6' : 'bytes 3-5/6',
                                 'Content-Length': '3',
+                                ...(fault === 'encoding' ? { 'Content-Encoding': 'gzip' } : {}),
                                 ETag: fault === 'etag' ? '"b"' : '"a"',
                             },
                         }),
+                    );
+                if (fault === 'shorter')
+                    return Promise.resolve(
+                        new Response('xy', { headers: { 'Content-Length': '2', ETag: '"c"' } }),
                     );
                 return Promise.resolve(
                     new Response('uvwxyz', { headers: { 'Content-Length': '6', ETag: '"b"' } }),
@@ -58,7 +64,7 @@ await exercise('download', async ({ p, vid, storage, url }) => {
         await p.getByRole('button', { name: 'Actions for data.bin' }).click();
         await p.getByRole('menuitem', { name: 'Download', exact: true }).click();
         await p.waitForFunction(() => window.saved !== null);
-        assert.equal(await p.evaluate(() => window.saved), 'uvwxyz', fault);
+        assert.equal(await p.evaluate(() => window.saved), fault === 'shorter' ? 'xy' : 'uvwxyz', fault);
         const requests = await p.evaluate(() => window.requests);
         const expected = [['', '']];
         if (fault !== 'no-validator') expected.push(['bytes=3-', '"a"']);
@@ -93,6 +99,10 @@ await exercise('download', async ({ p, vid, storage, url }) => {
     await p.getByRole('menuitem', { name: 'Download', exact: true }).click();
     await p.locator('header').getByRole('link', { name: 'Transfers', exact: true }).click();
     await p.getByText('Local disk full', { exact: true }).waitFor();
+    await p
+        .getByRole('alert')
+        .getByText(/Check free space and write access on this device/)
+        .waitFor();
     await p.getByRole('button', { name: 'Retry', exact: true }).click();
     await p.waitForFunction(() => window.saved === 'abcdef');
     assert.equal(await p.evaluate(() => window.streams), 2);

@@ -64,6 +64,8 @@ Choose a conflict policy with `--policy`.
 | `different` | Replace if the content differs. |
 | `replace` | Overwrite the destination file. |
 
+`put` and `sync --apply` read **Automatic upload retries** once per command at the first upload. The server default is six retries. Older servers without the setting use four. The limit applies to each chunk across verification passes. Starting, finishing and repairing each file share a separate retry count. Zero disables automatic upload retries.
+
 Replacement policies require Delete permission. Run the same command after interruption. For uploads, keep the same source, destination, login and policy. The client hashes the file again using the browser's chunk boundaries. It requests the missing chunks, sends repeated content once where possible and retries transient failures or verification errors. A pending upload with different conflict or expiry settings must be resumed with its original settings or cancelled in **Transfers**. Only files with a completed server response are reported as successful. Repeating `put --policy rename` on a completed file creates another copy.
 
 `get` requires a file ID and a new local filename inside an existing directory. A private `.lunaris-get-*` directory holds interrupted work beside the destination. Keep it in place to resume. The client rechecks the saved prefix against its local SHA-256 checkpoint and requests the remaining bytes with Range and If-Range. A changed server file restarts the transfer. An inconsistent partial response stops the download. An abrupt process termination can lose uncheckpointed progress. Publication uses a hard link to avoid overwriting an existing file. The final SHA-256 is computed locally.

@@ -1,3 +1,4 @@
+import { arrive } from './motion';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Download, Flag, FlagOff, Plus, Tags, X } from 'lucide-react';
 import { colours, bytes, markings, type Item, type FileMarks } from './api';
@@ -61,7 +62,7 @@ export function MarkIcons({ marks }: { marks: FileMarks }) {
     );
 }
 
-function FileTags({ items, edit }: { items: Item[]; edit: EditMarkings }) {
+function FileTags({ items, edit, guest }: { items: Item[]; edit: EditMarkings; guest?: boolean }) {
     const first = markings(items[0])!;
     const canTag = items.every((it) => markings(it)?.CanTag);
     const common = (field: 'Tags' | 'Embedded') => {
@@ -82,7 +83,7 @@ function FileTags({ items, edit }: { items: Item[]; edit: EditMarkings }) {
         <div className="photo-tags">
             <div className="between">
                 {canTag ? <label htmlFor={field}>Custom tags</label> : <h3>Custom tags</h3>}
-                <small>{first.SharedTags ? 'Shared' : 'Only you'}</small>
+                <small>{guest || first.SharedTags ? 'Shared' : 'Personal'}</small>
             </div>
             {items.length > 1 && <small>Showing tags common to all selected files.</small>}
             {!!tags.length && (
@@ -139,7 +140,11 @@ function FileTags({ items, edit }: { items: Item[]; edit: EditMarkings }) {
                     <Icon type="submit" label="Add tags" icon={Plus} disabled={busy || !draft.trim()} />
                 </form>
             ) : (
-                <small>Write access required to edit shared tags.</small>
+                <small>
+                    {guest
+                        ? 'The sender has read-only access to these tags.'
+                        : 'Write access required to edit shared tags.'}
+                </small>
             )}
             {canTag && <small>Separate tags with commas.</small>}
             {!!embedded.length && (
@@ -196,11 +201,13 @@ export function MarkingEditor({
     items,
     edit,
     viewer = false,
+    guest = false,
     download,
 }: {
     items: Item[];
     edit: EditMarkings;
     viewer?: boolean;
+    guest?: boolean;
     download?: (file: Item) => void;
 }) {
     const [showTags, toggle] = useState(false);
@@ -216,7 +223,7 @@ export function MarkingEditor({
         ['pick', Flag, 'P'],
         ['reject', FlagOff, 'X'],
     ] as const;
-    const shared = first.SharedFlags ? 'Shared' : 'Only you';
+    const shared = guest ? 'Shared with the sender' : first.SharedFlags ? 'Shared' : 'Personal';
     return (
         <section
             aria-label={photos ? 'Photo review' : 'File markings'}
@@ -285,7 +292,7 @@ export function MarkingEditor({
                                 onClick={() => edit(items, { colour: selected ? '' : colour })}
                             >
                                 <span data-colour={colour} className="colour-dot">
-                                    {selected && <Check />}
+                                    {selected && <Check ref={arrive} />}
                                 </span>
                                 <span className="swatch-name">{title(colour)}</span>
                             </button>
@@ -313,14 +320,15 @@ export function MarkingEditor({
                     {photos ? 'flags and colour labels' : 'colour labels'}.
                 </small>
             )}
-            {viewer && first.SharedFlags && (
+            {viewer && (guest || first.SharedFlags) && (
                 <small className="shared-review">
-                    Shared flags and colour labels
+                    {guest ? 'Markings are shared with the sender.' : 'Shared flags and colour labels'}
                     {!canColour && ' · Read only'}
                 </small>
             )}
             <div id={tagsID} hidden={viewer && !showTags}>
                 <FileTags
+                    guest={guest}
                     key={String(first.SharedTags) + items.map((it) => it.ID).join('/')}
                     items={items}
                     edit={edit}

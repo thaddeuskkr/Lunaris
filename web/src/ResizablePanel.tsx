@@ -1,3 +1,4 @@
+import { useGridResizeMotion, useSidebarMotion, arrive } from './motion';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 type Panel = 'sidebar' | 'details';
@@ -24,12 +25,14 @@ export function ResizablePanel({
     panel,
     children,
     resizable,
+    collapsed,
     close,
     inert,
 }: {
     panel: Panel;
     children: ReactNode;
     resizable: boolean;
+    collapsed?: boolean;
     close?: () => void;
     inert?: boolean;
 }) {
@@ -38,11 +41,17 @@ export function ResizablePanel({
     const direction = sidebar ? 1 : -1;
     const storageKey = panel + 'Width';
     const element = useRef<HTMLElement>(null);
+    const drawer = sidebar && !resizable && !collapsed;
+    useSidebarMotion(element, drawer, sidebar && !inert && !collapsed);
+    useLayoutEffect(() => {
+        if (!sidebar && !resizable) arrive(element.current);
+    }, [sidebar, resizable]);
     const [{ min, max, standard }, setSizes] = useState(() => sizes(panel, innerWidth));
     const [saved, setSaved] = useState(() => Number(localStorage.getItem(storageKey)) || undefined);
     const [drag, setDrag] = useState<Drag>();
     const clamp = (value: number) => Math.max(min, Math.min(max, Math.round(value)));
     const width = clamp(drag?.width ?? saved ?? standard);
+    useGridResizeMotion(element, width, !!drag);
 
     useLayoutEffect(() => {
         if (!resizable) {
@@ -95,6 +104,8 @@ export function ResizablePanel({
                     data-dragging={drag ? '' : undefined}
                     onPointerDown={(e) => {
                         if (drag || !e.isPrimary || e.button !== 0) return;
+                        e.preventDefault();
+                        e.currentTarget.focus({ preventScroll: true });
                         e.currentTarget.setPointerCapture(e.pointerId);
                         setDrag({ id: e.pointerId, start: e.clientX, initial: width, width });
                     }}

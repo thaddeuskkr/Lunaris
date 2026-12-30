@@ -1,3 +1,4 @@
+import { arrive } from './motion';
 import { useBand, focusRow, useFolderWatch } from './Listing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
 import {
@@ -36,7 +37,8 @@ import {
     type Edit,
     FileCells,
     FileRows,
-    measureSelection,
+    useSortedListing,
+    SelectionBar,
     nameHints,
     navigateFiles,
     useStackedGridRow,
@@ -165,6 +167,7 @@ export type PaneDetails = Pick<
 > & { path: string };
 
 export function SecondPane({
+    presence,
     pendingEdits,
     inspect,
     fileMenu,
@@ -192,6 +195,7 @@ export function SecondPane({
     download,
     error,
 }: {
+    presence: ReturnType<typeof usePresence>['props'];
     pendingEdits: RefObject<Promise<boolean>>;
     inspect: (details: PaneDetails, origin: HTMLElement) => void;
     fileMenu: ReturnType<typeof useFileMenu>;
@@ -286,7 +290,15 @@ export function SecondPane({
     const local = stacked && clip && clip === held;
     useLayoutEffect(() => {
         // Copy and Cut insert a destination above both panes. Keep their feedback in reach.
-        if (local) feedback.current?.scrollIntoView({ block: 'nearest' });
+        const status = feedback.current;
+        if (!local || !status) return;
+        const reveal = () => status.scrollIntoView({ block: 'nearest' });
+        reveal();
+        const bar = status.closest('.body')?.querySelector('.folding-bar:has(.clipboard)');
+        if (!bar) return;
+        const observer = new ResizeObserver(reveal);
+        observer.observe(bar);
+        return () => observer.disconnect();
     }, [local, clip]);
     const need = clip?.op === 'copy' ? 2 : clip?.volume === id ? 36 : 46;
     const allowPaste =
@@ -380,15 +392,27 @@ export function SecondPane({
             else focusRow(el, i, '.filename', true);
         }
     }, [page]);
+    const { displayed, windowed, captureOrder } = useSortedListing(
+        listing,
+        grid,
+        JSON.stringify([id, path, q, filters, defaults, query.hidden, query.hideRaw, volume.RulesRevision]),
+        items,
+        page?.total ?? 0,
+        loading,
+    );
+    function changeSort(field: string, descending: boolean) {
+        captureOrder();
+        browsing.save({ sort: field, desc: descending });
+    }
     useEffect(() => {
         search(q);
         toggleSearch(!!q || !!filters);
     }, [id, path, q, filters]);
     useEffect(() => {
-        if (term.trim() === q) return;
+        if (presence.inert || term.trim() === q) return;
         const t = setTimeout(() => change({ ...location, q: term.trim() }), 250);
         return () => clearTimeout(t);
-    }, [term, q, id, path, filters]);
+    }, [term, q, id, path, filters, presence.inert]);
     useEffect(() => {
         if (!q && !filters && page?.folderID) recordVisit(page.folderID);
     }, [page?.folderID, q, filters, recordVisit]);
@@ -514,6 +538,7 @@ export function SecondPane({
     }
     return (
         <section
+            {...presence}
             className="file-area second-pane"
             aria-label="Second pane"
             data-search={q || filters ? '' : undefined}
@@ -693,7 +718,7 @@ export function SecondPane({
                 <Select
                     aria-label="Sort second pane"
                     value={sort}
-                    onChange={(e) => browsing.save({ sort: e.target.value, desc: false })}
+                    onChange={(e) => changeSort(e.target.value, false)}
                 >
                     {Object.entries(sortFields)
                         .filter(([k]) => k !== 'captured' || rights & 2)
@@ -706,7 +731,7 @@ export function SecondPane({
                 <Icon
                     label={desc ? 'Sort ascending' : 'Sort descending'}
                     icon={desc ? ArrowDown : ArrowUp}
-                    onClick={() => browsing.save({ sort, desc: !desc })}
+                    onClick={() => changeSort(sort, !desc)}
                 />
                 {allowPaste ? (
                     <Button
@@ -728,8 +753,9 @@ export function SecondPane({
             </div>
             <div
                 ref={listing}
-                data-loaded={items.length}
-                data-windowed={(page?.total ?? 0) > 500 || undefined}
+                data-loaded={displayed.length}
+                inert={displayed !== items}
+                data-windowed={windowed || undefined}
                 role="region"
                 aria-label="Second folder"
                 tabIndex={0}
@@ -773,9 +799,9 @@ export function SecondPane({
                 {editing && editing.op !== 'rename' && editor(editing)}
                 <FileRows
                     root={listing}
-                    items={items}
+                    items={displayed}
                     hidden={false}
-                    windowed={(page?.total ?? 0) > 500}
+                    windowed={windowed}
                     freeze={!!editing}
                 >
                     {(f, i) => {
@@ -861,7 +887,7 @@ export function SecondPane({
                 ) : page?.cursor ? (
                     <MoreFiles cursor={page.cursor} loading={loading} load={load} />
                 ) : (
-                    !items.length && (
+                    !displayed.length && (
                         <div className="empty" role="status">
                             {loading
                                 ? 'Loading…'
@@ -873,7 +899,7 @@ export function SecondPane({
                 )}
             </div>
             {hover && (
-                <div className="dropping" role="status">
+                <div ref={arrive} className="dropping" role="status">
                     {hover.action} to {join(volume.Name, hover.path)}
                 </div>
             )}
@@ -888,73 +914,74 @@ export function SecondPane({
                     close={closeMenu}
                 />
             )}
-            {chosen.length > 0 && !editing && (
-                <div
-                    ref={measureSelection}
-                    className="other-actions selection floating"
-                    role="group"
-                    aria-label="Second pane selection"
-                >
-                    <Icon
-                        icon={X}
-                        label="Clear second selection"
-                        onClick={() => {
-                            listing.current?.focus();
-                            select([]);
-                        }}
-                    />
-                    <span>{chosen.length} selected</span>
-                    {read && <Icon icon={Download} label="Download" onClick={() => download(chosen)} />}
-                    {read && <Icon icon={Copy} label="Copy" onClick={() => hold('copy')} />}
-                    {move && <Icon icon={Scissors} label="Cut" onClick={() => hold('move')} />}
-                    <Icon icon={Ellipsis} label="More actions" {...trigger('item', 'selection')} />
-                    {local && (
-                        <div className="pane-clipboard" ref={feedback}>
-                            <span role="status">
-                                <bdi className="truncate">
-                                    {clip.paths.length === 1
-                                        ? clip.paths[0].split('/').pop()
-                                        : clip.paths.length + ' items'}
-                                </bdi>
-                                {clip.op === 'copy' ? ' ready to copy' : ' ready to move'}
-                            </span>
-                            <Button
-                                tone="quiet"
-                                compact
-                                disabled={clipboard.pasting}
-                                onClick={() => {
-                                    listing.current?.focus({ preventScroll: true });
-                                    copy();
-                                }}
-                            >
-                                Cancel
-                            </Button>
-                            <Button
-                                tone="secondary"
-                                compact
-                                onClick={clipboard.jump}
-                                title={clipboard.destination}
-                            >
-                                <ArrowUp />
-                                <span className="truncate">
-                                    {clipboard.destination
-                                        ? 'Go to ' + clipboard.destination.split('/').pop()
-                                        : 'Choose destination'}
-                                </span>
-                            </Button>
-                        </div>
-                    )}
-                    {page?.cursor && chosen.length < page.total && !loading && (
-                        <SelectResults
-                            key={scope + version + chosen.length}
-                            query={query}
-                            total={page.total}
-                            select={select}
-                            error={error}
+            <SelectionBar
+                className="other-actions selection floating"
+                role="group"
+                aria-label="Second pane selection"
+            >
+                {chosen.length > 0 && !editing && (
+                    <>
+                        <Icon
+                            icon={X}
+                            label="Clear second selection"
+                            onClick={() => {
+                                listing.current?.focus();
+                                select([]);
+                            }}
                         />
-                    )}
-                </div>
-            )}
+                        <span>{chosen.length} selected</span>
+                        {read && <Icon icon={Download} label="Download" onClick={() => download(chosen)} />}
+                        {read && <Icon icon={Copy} label="Copy" onClick={() => hold('copy')} />}
+                        {move && <Icon icon={Scissors} label="Cut" onClick={() => hold('move')} />}
+                        <Icon icon={Ellipsis} label="More actions" {...trigger('item', 'selection')} />
+                        {local && (
+                            <div className="pane-clipboard" ref={feedback}>
+                                <span role="status">
+                                    <bdi className="truncate">
+                                        {clip.paths.length === 1
+                                            ? clip.paths[0].split('/').pop()
+                                            : clip.paths.length + ' items'}
+                                    </bdi>
+                                    {clip.op === 'copy' ? ' ready to copy' : ' ready to move'}
+                                </span>
+                                <Button
+                                    tone="quiet"
+                                    compact
+                                    disabled={clipboard.pasting}
+                                    onClick={() => {
+                                        listing.current?.focus({ preventScroll: true });
+                                        copy();
+                                    }}
+                                >
+                                    Cancel
+                                </Button>
+                                <Button
+                                    tone="secondary"
+                                    compact
+                                    onClick={clipboard.jump}
+                                    title={clipboard.destination}
+                                >
+                                    <ArrowUp />
+                                    <span className="truncate">
+                                        {clipboard.destination
+                                            ? 'Go to ' + clipboard.destination.split('/').pop()
+                                            : 'Choose destination'}
+                                    </span>
+                                </Button>
+                            </div>
+                        )}
+                        {page?.cursor && chosen.length < page.total && !loading && (
+                            <SelectResults
+                                key={scope + version + chosen.length}
+                                query={query}
+                                total={page.total}
+                                select={select}
+                                error={error}
+                            />
+                        )}
+                    </>
+                )}
+            </SelectionBar>
         </section>
     );
 }

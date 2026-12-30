@@ -1,3 +1,5 @@
+import { useDialog, DialogLayer } from './DialogLayer';
+import { arrive } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
 import {
     useEffect,
@@ -44,11 +46,7 @@ function LinkDialog({
     busy?: boolean;
 }) {
     const ref = useRef<HTMLDialogElement>(null);
-    useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
+    useDialog(ref);
     return createPortal(
         <dialog
             className="confirmation link-dialog"
@@ -142,6 +140,7 @@ function permissionNames(folder: boolean) {
         'Download',
         'Upload new files',
         folder ? 'Delete files' : 'Delete this file',
+        'Review files',
     ];
 }
 export type LinkAccess = {
@@ -400,6 +399,7 @@ function Permissions({
         folder
             ? 'Guests can delete original files from this drive, including files added by others.'
             : 'Guests can delete the original file from this drive.',
+        'Guests can see and change your picks, rejections, colour labels and custom tags, including existing markings. Requires Browse and preview.',
     ];
     return (
         <fieldset className="guest-permissions">
@@ -407,7 +407,7 @@ function Permissions({
             {permissionNames(folder).map((name, i) => {
                 const bit = 1 << i;
                 if (selection && i >= 2) return null;
-                if (bit === guest.write && !folder) return null;
+                if (!folder && (bit === guest.write || bit === guest.review)) return null;
                 if (!folder && bit === guest.read && !(available & bit))
                     return (
                         <p key={name} className="muted">
@@ -420,9 +420,12 @@ function Permissions({
                             type="checkbox"
                             aria-label={name}
                             aria-describedby={description + i}
-                            disabled={!(available & bit)}
+                            disabled={!(available & bit) || (bit === guest.review && !(value & guest.read))}
                             checked={!!(value & bit)}
-                            onChange={() => set(value ^ bit)}
+                            onChange={() => {
+                                const next = value ^ bit;
+                                set(next & guest.read ? next : next & ~guest.review);
+                            }}
                         />
                         <span className={bit === guest.delete && value & bit ? 'destructive' : ''}>
                             {name}
@@ -531,7 +534,10 @@ export function ShareDialog({
         (item.Name.includes('.') && ['image', 'video', 'audio', 'text'].includes(kind(item.Name)));
     const available = selection
         ? guest.get | guest.read
-        : (rights & (guest.write | guest.delete)) | guest.get | (preview ? guest.read : 0);
+        : (rights & (guest.write | guest.delete)) |
+          guest.get |
+          (preview ? guest.read : 0) |
+          (folder ? guest.review : 0);
     const [label, rename] = useState('');
     const [permissions, change] = useState(preview ? guest.read | guest.get : 0);
     const watermark = (folder || image) && !!(permissions & guest.read) && !(permissions & guest.get);
@@ -727,6 +733,7 @@ export function ShareDialog({
                             </div>
                             <div>Anyone with the link · {protect ? 'Password required' : 'No password'}</div>
                             {ttl === '0' ? 'No expiry' : 'Expires ' + duration.toLowerCase()}
+                            {!!(permissions & guest.review) && ' · Can edit markings'}
                             {!!(permissions & guest.delete) && (
                                 <b className="destructive">
                                     {' '}
@@ -895,7 +902,7 @@ function DriveLinks({ volumes }: { volumes: Volume[] }) {
                     Show link and QR code
                 </Button>
             </div>
-            {href && <CopyDialog href={href} close={() => show('')} />}
+            <DialogLayer>{href && <CopyDialog href={href} close={() => show('')} />}</DialogLayer>
         </section>
     );
 }
@@ -1033,16 +1040,18 @@ export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volum
                 </div>
             ))}
             {volumes && <DriveLinks volumes={volumes.filter((v) => !v.Personal && !!(v.Rights & 1))} />}
-            {editing && (
-                <EditPermissions
-                    link={editing}
-                    close={() => edit(undefined)}
-                    saved={() => {
-                        load();
-                        edit(undefined);
-                    }}
-                />
-            )}
+            <DialogLayer>
+                {editing && (
+                    <EditPermissions
+                        link={editing}
+                        close={() => edit(undefined)}
+                        saved={() => {
+                            load();
+                            edit(undefined);
+                        }}
+                    />
+                )}
+            </DialogLayer>
             {dialog}
         </>
     );
@@ -1051,7 +1060,7 @@ export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volum
 export function LinkNotice({ children, back = false }: { children: ReactNode; back?: boolean }) {
     return (
         <main className="login">
-            <div className="glass login-card stack">
+            <div ref={arrive} className="glass login-card stack">
                 {children}
                 {back && (
                     <ActionLink tone="secondary" href="/">

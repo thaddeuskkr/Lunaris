@@ -1,3 +1,4 @@
+import { play } from './motion';
 import { shortcuts } from './Shortcuts';
 import { Fragment, useLayoutEffect, useState, useRef, type MouseEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -140,6 +141,17 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
             return;
         }
         const controls = Array.from(panel.querySelectorAll<HTMLButtonElement>('.menu-items button'));
+        if (nested || returnFocus.current) {
+            const list = panel.querySelector<HTMLElement>('.menu-items')!;
+            void play(
+                list,
+                {
+                    opacity: ['0.35', '1'],
+                    transform: [nested ? 'translateX(7px)' : 'translateX(-7px)', 'none'],
+                },
+                0.145,
+            );
+        }
         const preferred =
             returnFocus.current && controls.find((item) => item.dataset.action === returnFocus.current);
         returnFocus.current = undefined;
@@ -147,8 +159,8 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
         if (preferred) preferred.scrollIntoView({ block: 'nearest' });
         function outside(e: Event) {
             if (!panel.contains(e.target as Node) && !button?.contains(e.target as Node)) {
-                if (panel.dataset.side === 'sheet' && e.type === 'pointerdown') dismiss();
-                else close();
+                if (panel.dataset.side === 'sheet' && panel.nextElementSibling === e.target) return;
+                close();
             }
         }
         function scrolled(e: Event) {
@@ -293,7 +305,12 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
                     <ChevronDown />
                 </button>
             </div>
-            <div className="menu-shade" aria-hidden="true" />
+            <div
+                className="menu-shade"
+                aria-hidden="true"
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => dismiss()}
+            />
         </>,
         document.body,
     );

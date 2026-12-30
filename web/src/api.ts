@@ -41,6 +41,7 @@ export type Watermark = {
     opacity: number;
 };
 export type Profile = {
+    uploadRetries: number;
     bandwidth: { upload: number; download: number };
     setup: boolean;
     protocols?: { webdav?: string; sftp?: string; fingerprint?: string };

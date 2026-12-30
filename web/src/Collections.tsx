@@ -1,4 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { SidebarHighlight } from './SidebarNavigation';
+import { useDialog } from './DialogLayer';
+
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Clock3, FolderSearch, Library, Plus, Settings2, Star, Trash2 } from 'lucide-react';
 import { api, message, type Volume } from './api';
@@ -65,6 +68,7 @@ export function LibraryLinks({
                 aria-label="Recent"
                 aria-current={active && libraryID === 'recent' ? 'page' : undefined}
             >
+                {active && libraryID === 'recent' && <SidebarHighlight />}
                 <Clock3 />
                 <span>Recent</span>
             </a>
@@ -91,6 +95,7 @@ export function LibraryLinks({
                 aria-current={active && libraryID === 'favourites' ? 'page' : undefined}
                 aria-label="Favourites"
             >
+                {active && libraryID === 'favourites' && <SidebarHighlight />}
                 <Star />
                 <span className="truncate">Favourites</span>
             </a>
@@ -120,6 +125,7 @@ export function LibraryLinks({
                         aria-label={row.name}
                         aria-current={active && libraryID === row.id ? 'page' : undefined}
                     >
+                        {active && libraryID === row.id && <SidebarHighlight />}
                         <Library />
                         <span className="truncate">{row.name}</span>
                     </a>
@@ -158,11 +164,7 @@ export function CollectionEditor({
             ? 'Save smart folder'
             : 'New collection';
     const adding = !!draft.ids && !!chosen;
-    useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
+    useDialog(ref);
     async function submit() {
         if (busy) return;
         wait(true);

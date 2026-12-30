@@ -1,3 +1,4 @@
+import { useTurn } from './motion';
 import { useLayoutEffect, useRef, useState, type ReactNode, type DragEvent } from 'react';
 import type { Volume } from './api';
 import type { useFileMenu } from './FileMenu';
@@ -118,6 +119,8 @@ export function FileToolbar({
     trigger,
     triggerNew,
 }: ToolbarProps) {
+    const newAction = triggerNew('new');
+    const arrow = useTurn(newAction['aria-expanded'] ? 180 : 0);
     const uploadLabel = uploadDestination ? 'Upload to ' + uploadDestination : 'Upload';
     const path = parts.join('/');
     const heading = useRef<HTMLHeadingElement>(null);
@@ -224,11 +227,11 @@ export function FileToolbar({
                         disabled={!canUpload}
                         title={uploadDestination ? 'New in ' + uploadDestination : 'New'}
                         aria-label="New"
-                        {...triggerNew('new')}
+                        {...newAction}
                     >
                         <Plus />
                         <span>New</span>
-                        <ChevronDown />
+                        <ChevronDown ref={arrow} />
                     </Button>
                     <Button
                         disabled={storageFull || !canUpload}

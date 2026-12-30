@@ -127,6 +127,12 @@ func (s *Server) transferRoutes() {
 	})
 	s.storageRoute("GET /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		j, _ := s.owned(u, r.PathValue("id"), Write)
+		// Probe one delayed PUT without enumerating the whole manifest.
+		// A writer may still be reading, syncing or recording the chunk.
+		if q := r.URL.Query(); q.Has("chunk") {
+			s.chunkStatus(w, j, q.Get("chunk"))
+			return
+		}
 		respond(w, s.status(j))
 	})
 	s.storageRoute("PUT /api/v1/uploads/{id}/{index}", s.put)
@@ -212,6 +218,20 @@ func (s *Server) missingChunks(j job) []int {
 	}
 	return missing
 }
+func (s *Server) chunkStatus(w http.ResponseWriter, j job, index string) {
+	n, err := strconv.Atoi(index)
+	require(err == nil && n >= 0 && n < j.count(), 400, "Invalid chunk")
+	_, writing := s.chunkWrites.Load(chunkKey{j.ID, n})
+	var state string
+	var confirmed bool
+	var version int64
+	check(s.db.QueryRow(`SELECT state, state='done' OR (state='active' AND EXISTS
+ (SELECT 1 FROM parts WHERE id=uploads.id AND n=?)),
+ coalesce((SELECT version FROM upload_activity WHERE id=uploads.id),0)
+ FROM uploads WHERE id=?`, n, j.ID).Scan(&state, &confirmed, &version))
+	respond(w, object{"id": j.ID, "state": state, "confirmed": confirmed, "writing": writing, "version": version})
+}
+
 func (s *Server) status(j job) object {
 	missing := []int{}
 	if j.State == "active" {
@@ -420,7 +440,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
 			run(s.db, "UPDATE upload_activity SET touched=? WHERE id=?", now(), id)
 		}
 	}()
-	s.writeChunk(w, r, v, j, n, func() {
+	s.writeChunk(b, v, j, n, func() {
 		current := s.current(r)
 		require(current.ID == u.ID, 401, "Session expired")
 		current.home = u.home
@@ -477,11 +497,36 @@ func (s *Server) copyChunk(dst io.Writer, src io.Reader, size int64) (int64, err
 	return n, err
 }
 
-func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j job, n int, reauthorize func(), record func(*sql.Tx)) {
+type chunkKey struct {
+	id string
+	n  int
+}
+
+// A PUT holds this slot while reading the request body. Only another
+// attempt at the same offset should wait for a slow or interrupted client.
+func (s *Server) lockChunk(ctx context.Context, key chunkKey) func() {
+	done := make(chan struct{})
+	for {
+		check(ctx.Err())
+		active, busy := s.chunkWrites.LoadOrStore(key, done)
+		if !busy {
+			return func() {
+				s.chunkWrites.Delete(key)
+				close(done)
+			}
+		}
+		select {
+		case <-active.(chan struct{}):
+		case <-ctx.Done():
+			check(ctx.Err())
+		}
+	}
+}
+
+func (s *Server) writeChunk(body *pacedBody, v volume, j job, n int, reauthorize func(), record func(*sql.Tx)) {
 	id := j.ID
-	l := &s.locks[(int(id[0])+n)%len(s.locks)]
-	l.Lock()
-	defer l.Unlock()
+	unlock := s.lockChunk(body.ctx, chunkKey{id, n})
+	defer unlock()
 	var want string
 	var done bool
 	check(s.db.QueryRow("SELECT substr(CAST(hashes AS BLOB),?,64),EXISTS(SELECT 1 FROM parts WHERE id=? AND n=?) FROM hashpages WHERE id=? AND page=?", (n%256)*64+1, id, n, id, n/256).Scan(&want, &done))
@@ -496,12 +541,20 @@ func (s *Server) writeChunk(w http.ResponseWriter, r *http.Request, v volume, j 
 	defer f.Close()
 	size := j.length(n)
 	h := sha256.New()
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute))
-	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
-	copied, e := s.copyChunk(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), r.Body, size)
+	// Release dead connections without imposing a total time limit on
+	// slow transfers. The body renews this deadline as bytes arrive.
+	body.idle = time.Minute
+	body.renewDeadline()
+	copied, e := s.copyChunk(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), body, size)
+	// Leave the deadline in place on a short or timed-out body. Otherwise
+	// net/http can block draining it before returning the retry response.
+	const corrupt = "Corrupt chunk. Retry transfer."
+	require(e == nil && copied == size, 422, corrupt)
 	var tail [1]byte
-	_, end := r.Body.Read(tail[:])
-	require(e == nil && copied == size && end == io.EOF && hex.EncodeToString(h.Sum(nil)) == want, 422, "Corrupt chunk. Retry transfer.")
+	_, end := body.Read(tail[:])
+	require(end == io.EOF, 422, corrupt)
+	_ = body.control.SetReadDeadline(time.Time{})
+	require(hex.EncodeToString(h.Sum(nil)) == want, 422, corrupt)
 	check(f.Sync())
 	reauthorize()
 	s.tx(func(t *sql.Tx) {

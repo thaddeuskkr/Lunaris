@@ -260,7 +260,7 @@ func fixture(t *testing.T, serve http.HandlerFunc) {
 }
 
 func TestDownloadResume(t *testing.T) {
-	for _, mode := range []string{"resume", "changed", "malformed", "tampered", "trailing"} {
+	for _, mode := range []string{"resume", "changed", "shorter", "malformed", "tampered", "trailing"} {
 		t.Run(mode, func(t *testing.T) {
 			var count atomic.Int32
 			fixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -275,6 +275,10 @@ func TestDownloadResume(t *testing.T) {
 					if r.Header.Get("Range") != "bytes=3-" || r.Header.Get("If-Range") != `"old"` {
 						t.Error("missing range or validator")
 					}
+					if mode == "shorter" {
+						w.WriteHeader(416)
+						return
+					}
 					if mode == "changed" {
 						w.Header().Set("ETag", `"new"`)
 						io.WriteString(w, "uvwxyz")
@@ -287,6 +291,12 @@ func TestDownloadResume(t *testing.T) {
 					}
 					w.WriteHeader(206)
 					io.WriteString(w, "def")
+				case 4:
+					if mode != "shorter" || r.Header.Get("Range") != "" || r.Header.Get("If-Range") != "" {
+						t.Error("expected full replacement")
+					}
+					w.Header().Set("ETag", `"new"`)
+					io.WriteString(w, "xy")
 				default:
 					t.Error("unexpected request")
 				}
@@ -312,7 +322,7 @@ func TestDownloadResume(t *testing.T) {
 				}
 				must(t, os.WriteFile(parts[0], []byte("xyz"), 0600))
 			}
-			good := mode == "resume" || mode == "changed"
+			good := mode == "resume" || mode == "changed" || mode == "shorter"
 			invoke(t, good, "get", "f", dst)
 			data, err := os.ReadFile(dst)
 			if !good {
@@ -323,6 +333,9 @@ func TestDownloadResume(t *testing.T) {
 			}
 			must(t, err)
 			expected := "abcdef"
+			if mode == "shorter" {
+				expected = "xy"
+			}
 			if mode == "changed" {
 				expected = "uvwxyz"
 			}
@@ -535,5 +548,93 @@ func TestSyncPermissionsAndHistory(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Join(remote, "remove.txt")); !os.IsNotExist(e) {
 		t.Fatal("prune failed")
+	}
+}
+
+func TestUploadRetryPolicy(t *testing.T) {
+	b := newBackend(t)
+	file := filepath.Join(t.TempDir(), "data.txt")
+	must(t, os.WriteFile(file, []byte("a small test"), 0600))
+	setLimit := func(limit int) {
+		var view struct{ Settings map[string]any }
+		must(t, json.Unmarshal(b.admin("GET", "admin/settings", nil), &view))
+		view.Settings["UploadRetries"] = limit
+		b.admin("PUT", "admin/settings", view.Settings)
+	}
+	setLimit(0)
+	var puts, starts, finishes atomic.Int32
+	var startKey atomic.Value
+	b.start(func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == "PUT":
+			if puts.Add(1) <= 2 {
+				w.WriteHeader(422)
+				return true
+			}
+		case strings.HasSuffix(r.URL.Path, "/finish"):
+			if finishes.Add(1) == 1 {
+				b.service.ServeHTTP(httptest.NewRecorder(), r)
+				w.WriteHeader(503)
+				return true
+			}
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/uploads"):
+			key := r.Header.Get("X-Lunaris-Start")
+			if len(key) != 48 {
+				t.Error("missing start key")
+			}
+			switch starts.Add(1) {
+			case 2:
+				startKey.Store(key)
+				b.service.ServeHTTP(httptest.NewRecorder(), r)
+				w.WriteHeader(502)
+				return true
+			case 3:
+				if key != startKey.Load() {
+					t.Error("changed retry identity")
+				}
+			}
+		}
+		return false
+	})
+	invoke(t, false, "put", b.drive, file)
+	if puts.Load() != 1 {
+		t.Fatal("retried with zero limit")
+	}
+	setLimit(2)
+	invoke(t, true, "put", b.drive, file)
+	if puts.Load() != 3 || starts.Load() != 3 || finishes.Load() != 2 {
+		t.Fatal("unexpected retry counts", puts.Load(), starts.Load(), finishes.Load())
+	}
+	got, err := os.ReadFile(filepath.Join(b.storage, "data.txt"))
+	must(t, err)
+	if string(got) != "a small test" {
+		t.Fatal("unexpected published content")
+	}
+}
+
+func TestUploadRepairBound(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "limit.txt")
+	must(t, os.WriteFile(file, []byte("original"), 0600))
+	var puts, finishes atomic.Int32
+	fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/me":
+			io.WriteString(w, `{"uploadRetries":1}`)
+		case r.Method == "PUT":
+			if puts.Add(1) == 1 {
+				w.WriteHeader(422)
+				return
+			}
+			io.WriteString(w, "true")
+		default:
+			if strings.HasSuffix(r.URL.Path, "/finish") {
+				finishes.Add(1)
+			}
+			io.WriteString(w, `{"state":"active","id":"id","missing":[0]}`)
+		}
+	})
+	invoke(t, false, "put", "drive", file)
+	if puts.Load() != 2 || finishes.Load() != 1 {
+		t.Fatal("verification reset chunk attempts", puts.Load(), finishes.Load())
 	}
 }

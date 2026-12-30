@@ -59,6 +59,7 @@ type Settings struct {
 	SessionHours         int
 	DefaultStorageLimit  int64
 	UploadInactivityDays int
+	UploadRetries        int
 	ThumbnailCacheMB     int64
 	RAWPreviews          RawPreviewSettings
 	Browsing             BrowseDefaults
@@ -69,7 +70,7 @@ type Settings struct {
 const defaultAccent = "#7447dc"
 
 func defaults() Settings {
-	return Settings{SessionHours: 168, UploadInactivityDays: 7, ThumbnailCacheMB: 512,
+	return Settings{SessionHours: 168, UploadInactivityDays: 7, UploadRetries: 6, ThumbnailCacheMB: 512,
 		RAWPreviews: RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
 		Browsing:    BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
 		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
@@ -176,6 +177,7 @@ func validateStyle(a *Style) {
 func validate(c *Settings) {
 	require(c.SessionHours >= 1 && c.SessionHours <= 8760, 400, "Session lifetime must be 1–8760 hours")
 	validateLimit(c.DefaultStorageLimit)
+	require(c.UploadRetries >= 0 && c.UploadRetries <= 10, 400, "Upload retries must be 0–10")
 	require(c.UploadInactivityDays >= 0 && c.UploadInactivityDays <= 3650, 400, "Upload inactivity must be 0–3650 days")
 	require(c.ThumbnailCacheMB >= 0 && c.ThumbnailCacheMB <= 1<<20, 400, "Thumbnail cache limit must be 0–1,048,576 MB")
 	c.RAWPreviews.validate()
@@ -313,6 +315,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	old := s.settings.Load()
 	// Older clients omit these fields from a full settings snapshot.
 	in.UploadInactivityDays = old.UploadInactivityDays
+	in.UploadRetries = old.UploadRetries
 	in.ThumbnailCacheMB = old.ThumbnailCacheMB
 	in.RAWPreviews = old.RAWPreviews
 	in.Browsing = old.Browsing

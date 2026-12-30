@@ -3,7 +3,75 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { exercise } from './testserver.mjs';
 
-await exercise('viewer', async ({ p, api, url, vid, storage, shot }) => {
+async function checkImageZoom(page, shot, name) {
+    const area = page.locator('.zoom-area');
+    await area.locator('img').evaluate((img) => img.decode());
+    await area.hover();
+    const fit = await area.boundingBox();
+    const x = Math.round(fit.x + fit.width * 0.57);
+    const y = Math.round(fit.y + fit.height * 0.35);
+    const reset = page.getByRole('button', { name: 'Fit image', exact: true });
+    const wheel = async (delta, expected) => {
+        await page.keyboard.down('Control');
+        await page.mouse.wheel(0, delta);
+        await page.keyboard.up('Control');
+        await reset.filter({ hasText: expected + '%' }).waitFor();
+    };
+    await page.mouse.move(x, y);
+    await page.mouse.wheel(0, -100);
+    await page.mouse.click(x, y, { button: 'middle' });
+    assert.deepEqual(await area.boundingBox(), fit);
+    await wheel(-100, 125);
+    await wheel(-100, 150);
+    const zoomed = await area.boundingBox();
+    // The 3:2 photo is height-limited on desktop and width-limited on the phone.
+    const scale = Math.min(fit.width / 3, fit.height / 2) * 1.5;
+    assert(Math.abs(zoomed.width - Math.max(fit.width, scale * 3)) < 2);
+    assert(Math.abs(zoomed.height - Math.max(fit.height, scale * 2)) < 2);
+    const anchorX = zoomed.x + zoomed.width / 2 + (x - fit.x - fit.width / 2) * 1.5;
+    const anchorY = zoomed.y + zoomed.height / 2 + (y - fit.y - fit.height / 2) * 1.5;
+    assert(Math.abs(anchorX - x) < 2, 'Horizontal zoom anchor moved');
+    if (zoomed.height > fit.height) assert(Math.abs(anchorY - y) < 2, 'Vertical zoom anchor moved');
+    const cursor = () => area.evaluate((el) => getComputedStyle(el).cursor);
+    assert.equal(await cursor(), 'grab');
+    await page.mouse.down();
+    await page.mouse.move(x + 32, y - 28, { steps: 4 });
+    assert.equal(await cursor(), 'grabbing');
+    await page.mouse.up();
+    await page.mouse.move(x, y);
+    assert.equal(await cursor(), 'grab');
+    const moved = await area.boundingBox();
+    assert(Math.abs(moved.x - zoomed.x - 32) < 2, 'Horizontal pan');
+    assert(Math.abs(moved.y - zoomed.y + (zoomed.height > fit.height ? 28 : 0)) < 2, 'Vertical pan');
+    await shot(page, name);
+    await wheel(100, 125);
+    await wheel(-8, 127);
+    const zoomIn = page.getByRole('button', { name: 'Zoom in', exact: true });
+    await zoomIn.click();
+    assert.equal(await reset.textContent(), '150%');
+    // A burst can arrive before React paints. At either limit the browser must
+    // still leave the page scale alone while Ctrl is held over the photo.
+    for (const [deltaY, limit, label] of [
+        [-100, 400, 'Zoom in'],
+        [100, 50, 'Zoom out'],
+    ]) {
+        const consumed = await area.evaluate((el, deltaY) => {
+            const options = { deltaY, ctrlKey: true, bubbles: true, cancelable: true };
+            for (let i = 0; i < 16; i++) {
+                if (el.dispatchEvent(new WheelEvent('wheel', options))) return false;
+            }
+            return true;
+        }, deltaY);
+        assert(consumed);
+        await reset.filter({ hasText: limit + '%' }).waitFor();
+        assert(await page.getByRole('button', { name: label, exact: true }).isDisabled());
+    }
+    await reset.click();
+    await area.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
+    assert.deepEqual(await area.boundingBox(), fit);
+}
+
+await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) => {
     const folder = '2026-12-18';
     const names = ['KIOXIA SINGAPORE 26004286.pdf', 'Men I Trust – Show Me How.flac'];
     for (const name of names) await writeFile(join(storage, name), '');
@@ -23,7 +91,7 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot }) => {
     for (const name of ['A.jpg', 'B.jpg', 'C.jpg'])
         await writeFile(join(storage, name), Buffer.from(images[0], 'base64'));
     const shared = (await api('files?volume=' + vid)).items.find((item) => item.Name === 'A.jpg');
-    await api('shares', { id: shared.ID, permissions: 3 });
+    const share = await api('shares', { id: shared.ID, permissions: 3 });
     for (let i = 0; i < 202; i++)
         await writeFile(join(storage, folder, frame(i)), Buffer.from(images[i % 2], 'base64'));
     const button = (name) => p.getByRole('button', { name, exact: true });
@@ -128,6 +196,11 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot }) => {
         );
     };
     await current(0);
+    await checkImageZoom(p, shot, 'zoom');
+    const guest = await makePage({ reducedMotion: 'reduce', viewport: { width: 390, height: 800 } });
+    await guest.goto(share.url);
+    await checkImageZoom(guest, shot, 'guest-zoom');
+    await guest.close();
     // The histogram and preview change together. Neither should leave behind
     // siblings when stepping, including while the histogram is still loading.
     await button('Histogram').click();

@@ -33,7 +33,6 @@
     --page-gutter: 2rem;
     --row-height: 3.65rem;
     --tile-height: 11rem;
-
     --base: light-dark(#fff, #191c25);
     --rail: light-dark(#f7f5fd, #15181f);
     --field: light-dark(#f7f8fb, #222632);
@@ -67,10 +66,6 @@
     --mix: light-dark(var(--paper), color-mix(in srgb, var(--paper), white 3%));
     --shadow: light-dark(#1723471f, #0304094a);
     --shine: inset 0 1px 0 transparent;
-    --ease: cubic-bezier(0.22, 0.8, 0.22, 1);
-    --open-time: 260ms;
-    --close-time: 200ms;
-    --feedback: 150ms;
 }
 :root[data-theme='light'] {
     color-scheme: light;
@@ -107,9 +102,9 @@ body:has(> #root:empty) {
     display: grid;
     position: fixed;
     inset: 0;
+    opacity: 0;
     place-items: center;
     color: var(--muted);
-    animation: fade-in var(--feedback) ease-out 450ms backwards;
 }
 #root,
 .login {
@@ -159,15 +154,6 @@ button,
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    transition:
-        background-color 0.17s,
-        color 0.17s,
-        box-shadow 0.17s,
-        transform 0.2s var(--ease);
-}
-button:not(:disabled, [aria-haspopup='menu']):active,
-a.btn:active {
-    transform: scale(0.975);
 }
 :where(button, a, input, select, textarea, summary):focus-visible {
     outline: 2px solid var(--link);
@@ -547,9 +533,6 @@ label > .select-wrap,
     translate: 0 -50%;
     color: var(--muted);
     pointer-events: none;
-    transition:
-        rotate 0.18s var(--ease),
-        color 0.15s;
 }
 .select-wrap select {
     display: block;
@@ -559,10 +542,6 @@ label > .select-wrap,
     padding-right: 2.5rem;
     line-height: 1.45;
     text-overflow: ellipsis;
-    transition:
-        background-color 0.15s,
-        border-color 0.15s,
-        box-shadow 0.15s;
 }
 select:enabled:hover {
     background-color: var(--hover);
@@ -665,9 +644,6 @@ input[type='checkbox'] {
         border: 1px solid color-mix(in srgb, var(--muted) 68%, transparent);
         background-color: var(--surface);
         border-radius: 5px;
-        transition:
-            background-color 0.15s,
-            border-color 0.15s;
     }
     input[type='checkbox']:checked::before {
         background-color: var(--accent);
@@ -765,8 +741,19 @@ label > input[type='checkbox'] {
    keyboard adjustment or viewport resize in the same frame. */
 @property --panel-open {
     syntax: '<number>';
-    inherits: false;
+    inherits: true;
     initial-value: 1;
+}
+.shell[data-measure-panels] .folder-readme {
+    height: auto !important;
+}
+.shell[data-measure-panels] :where(#sidebar, .directory .inspector, .second-pane) {
+    --panel-open: 1 !important;
+}
+.shell[data-measure-panels].collapsed #sidebar,
+.shell[data-measure-panels] .details-slot[inert] .inspector,
+.shell[data-measure-panels] .second-pane[inert] {
+    --panel-open: 0 !important;
 }
 aside {
     position: relative;
@@ -774,7 +761,6 @@ aside {
     flex-direction: column;
     flex: none;
     background-color: var(--side);
-
     overflow: hidden;
 }
 aside > .panel-content {
@@ -803,6 +789,8 @@ aside > .panel-resize {
 .inspector > .panel-resize {
     left: 1px;
     width: 1.25rem;
+    padding-left: 2px;
+    justify-items: start;
 }
 .panel-resize::after {
     content: '';
@@ -812,13 +800,7 @@ aside > .panel-resize {
     border-radius: 2px;
     background: #777985;
     box-shadow: 0 0 0 1px #10111440;
-    transform: scaleY(0.35);
-    transition:
-        opacity 130ms ease-out,
-        transform 180ms var(--ease),
-        height var(--feedback) var(--ease),
-        background-color var(--feedback),
-        box-shadow var(--feedback);
+    transform: scaleY(0.6);
 }
 @media (hover: hover) {
     .panel-resize:hover::after {
@@ -864,6 +846,26 @@ aside > .panel-resize {
     grid-template-columns: minmax(0, 1fr);
     gap: 4px;
 }
+.sidebar-pages,
+.sidebar-page {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+.sidebar-pages {
+    position: relative;
+    overflow: clip;
+    overflow-clip-margin: 0.75rem;
+}
+.sidebar-page {
+    flex-direction: column;
+}
+.sidebar-page[inert] {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
 .sidebar-files {
     display: contents;
 }
@@ -891,7 +893,6 @@ aside > .panel-resize {
     font-size: var(--label-size);
     font-weight: var(--font-weight-action);
     overflow-wrap: anywhere;
-    animation: fade-in var(--feedback) ease-out;
 }
 .sidebar-tooltip .muted {
     margin-top: 0.25rem;
@@ -915,13 +916,28 @@ aside > .panel-resize {
     width: 1.125rem;
     height: 1.125rem;
 }
-.nav > :is(a, button):is(.selected, [aria-current]) {
+.nav,
+.tree-wrap {
+    isolation: isolate;
+}
+.nav > :is(a, button):is(.selected, [aria-current]),
+.branch.selected {
+    position: relative;
+    overflow: visible;
     color: var(--link);
-    background-color: var(--focus);
+    background-color: transparent;
+}
+.sidebar-highlight {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--focus);
+    border-radius: inherit;
+}
+.nav .sidebar-highlight {
     box-shadow: var(--shine);
 }
-.selected,
-.branch.selected,
 .quiet.active {
     background: var(--focus);
     color: var(--link);
@@ -945,29 +961,29 @@ aside > .panel-resize {
     /* Leave room for the folder controls and name even in a deep tree. */
     padding-left: clamp(0px, 100% - 9rem, 1rem);
 }
-.subtree {
+@supports (interpolate-size: allow-keywords) {
+    details:not(.search-photos)::details-content {
+        interpolate-size: allow-keywords;
+        overflow: clip;
+    }
+}
+.subtree,
+.disclosure {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 1fr;
-    transition:
-        grid-template-rows 210ms var(--ease),
-        opacity var(--feedback) ease-out;
 }
-.subtree > .tree {
+.subtree > .tree,
+.disclosure > * {
     min-height: 0;
     overflow: clip;
 }
-.subtree[inert],
 .subtree:has(> .tree:empty) {
     grid-template-rows: 0fr;
     opacity: 0;
-    transition-duration: 160ms, 110ms;
 }
 .branch {
     min-height: 2.5rem;
-    transition:
-        background-color var(--feedback),
-        color var(--feedback);
     gap: 4px;
     height: 2.25rem;
     border-radius: 0.5rem;
@@ -987,11 +1003,10 @@ aside > .panel-resize {
     rotate: 90deg;
 }
 .branch button[aria-expanded] svg {
-    transition: rotate 180ms var(--ease);
     width: 0.875rem;
     color: var(--muted);
 }
-.branch button:only-child {
+.branch button:only-of-type {
     padding-left: calc(1.25rem + 4px);
 }
 .branch button:last-child {
@@ -1007,6 +1022,7 @@ aside > .panel-resize {
 .admin-links {
     flex-shrink: 1;
     min-height: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     align-content: start;
 }
@@ -1030,9 +1046,6 @@ aside > .panel-resize {
     top: 50%;
     right: 0.875rem;
     translate: 0 -50%;
-}
-.admin-links + .lower {
-    margin-top: auto;
 }
 .storage {
     --storage-fill: var(--link);
@@ -1066,13 +1079,7 @@ aside > .panel-resize {
 .storage progress {
     accent-color: var(--storage-fill);
 }
-.storage progress::-webkit-progress-value {
-    background: var(--storage-fill);
-}
-.storage progress::-moz-progress-bar {
-    background: var(--storage-fill);
-    border-radius: 0.5rem;
-}
+
 progress {
     display: block;
     width: 100%;
@@ -1083,12 +1090,30 @@ progress {
     margin-top: 0.5rem;
     accent-color: var(--control);
 }
-progress::-webkit-progress-bar {
-    background: transparent;
+@media (forced-colors: none) {
+    progress[value] {
+        appearance: none;
+        background-image: linear-gradient(
+            var(--storage-fill, var(--control)),
+            var(--storage-fill, var(--control))
+        );
+        background-repeat: no-repeat;
+    }
+    progress[value]::-webkit-progress-bar,
+    progress[value]::-webkit-progress-value {
+        background: transparent;
+    }
+    progress[value]::-moz-progress-bar {
+        background: transparent;
+    }
 }
-progress::-webkit-progress-value {
-    background: var(--control);
-    border-radius: 0.5rem;
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .folder::after {
+        transform-origin: bottom;
+    }
+    .filename:hover .folder::after {
+        transform: scaleY(0.935);
+    }
 }
 .progress-ring {
     display: none;
@@ -1098,19 +1123,6 @@ progress::-webkit-progress-value {
     fill: none;
     stroke: currentColor;
     transform: rotate(-90deg);
-}
-progress::-webkit-progress-value {
-    transition:
-        width 140ms linear,
-        background-color var(--feedback);
-}
-progress::-moz-progress-bar {
-    transition:
-        width 140ms linear,
-        background-color var(--feedback);
-}
-.progress-ring circle:last-child {
-    transition: stroke-dasharray 140ms linear;
 }
 .progress-ring circle:first-child {
     opacity: 0.2;
@@ -1149,7 +1161,8 @@ progress::-moz-progress-bar {
     width: var(--account-row-width);
     max-width: calc(100vw - 2.5rem);
     padding: 0;
-    overflow: auto;
+    overflow-x: hidden;
+    overflow-y: auto;
     border: 1px solid var(--edge);
     background: var(--mix);
     border-radius: 1rem;
@@ -1158,37 +1171,9 @@ progress::-moz-progress-bar {
         0 18px 48px #0002;
     font-size: 1rem;
     color: var(--ink);
-    opacity: 0;
-    translate: 0 0.35rem;
-    transition:
-        opacity 110ms ease-in,
-        translate 110ms ease-in,
-        display 110ms allow-discrete,
-        overlay 110ms allow-discrete;
-}
-.account-menu:popover-open {
-    opacity: 1;
-    translate: none;
-    transition-duration: 160ms;
-    transition-timing-function: var(--ease);
 }
 .account-menu:not(:popover-open) {
     pointer-events: none;
-}
-@starting-style {
-    .account-menu:popover-open {
-        opacity: 0;
-        translate: 0 0.35rem;
-    }
-}
-.account-links[role='group'] {
-    --offset: 0.75rem;
-    animation: step-file 180ms var(--ease);
-}
-.account-menu .identity-row,
-.account-links:not([role]) {
-    --offset: -0.5rem;
-    animation: step-file 160ms var(--ease);
 }
 .identity-row {
     display: flex;
@@ -1214,6 +1199,7 @@ progress::-moz-progress-bar {
     margin-top: 0.125rem;
 }
 .account-links {
+    overflow-x: clip;
     padding: 0.375rem;
     border-block: 1px solid var(--edge);
 }
@@ -1327,6 +1313,23 @@ kbd {
     width: 1rem;
     height: 1rem;
 }
+:is(.transfer-views, .editor-switch) button {
+    position: relative;
+}
+@media (forced-colors: none) {
+    :is(.transfer-views, .editor-switch) button:is([aria-selected='true'], [aria-pressed='true']) {
+        border-bottom-color: transparent;
+    }
+    :is(.transfer-views, .editor-switch) button:is([aria-selected='true'], [aria-pressed='true'])::after {
+        position: absolute;
+        content: '';
+        inset: auto 0 -2px;
+        height: 2px;
+        background: currentColor;
+        transform-origin: left;
+        pointer-events: none;
+    }
+}
 .segments span {
     position: absolute;
     top: 3px;
@@ -1337,7 +1340,6 @@ kbd {
     box-shadow:
         var(--shine),
         0 1px 4px var(--shadow);
-    transition: transform 0.24s var(--ease);
 }
 .body,
 .viewer,
@@ -1366,20 +1368,6 @@ kbd {
     /* Keep the title level with and without toolbar actions or an Up arrow. */
     min-height: var(--control-height);
     flex: 1;
-}
-.selection,
-.name-editor,
-.batch-result {
-    animation: arrive 180ms var(--ease);
-}
-.listing.grid-view {
-    animation: tiles-in 190ms var(--ease);
-}
-@keyframes tiles-in {
-    from {
-        opacity: 0.35;
-        scale: 0.988;
-    }
 }
 .create-actions .capacity-message {
     max-width: 12rem;
@@ -1411,17 +1399,6 @@ kbd {
 }
 .root-count {
     display: none;
-}
-@keyframes fade-in {
-    from {
-        opacity: 0;
-    }
-}
-@keyframes arrive {
-    from {
-        opacity: 0;
-        transform: translateY(4px);
-    }
 }
 .heading h1,
 .viewer-heading h1,
@@ -1598,14 +1575,10 @@ footer a:hover {
 }
 .labels svg {
     width: 0.875rem;
-    transition: rotate 180ms var(--ease);
 }
 .labels .descending,
 .create-actions .secondary[aria-expanded='true'] svg:last-child {
     rotate: 180deg;
-}
-.create-actions .secondary svg:last-child {
-    transition: rotate 180ms var(--ease);
 }
 .listing {
     overflow-y: auto;
@@ -1617,9 +1590,6 @@ footer a:hover {
     /* WebKit can reuse a grid tile's intrinsic height when switching back to a list. */
     height: var(--row-height);
     border-bottom: 1px solid color-mix(in srgb, var(--edge) 72%, transparent);
-    transition:
-        background-color 0.15s,
-        box-shadow 0.15s;
     font-size: var(--metadata-size);
     user-select: none;
     content-visibility: auto;
@@ -1651,8 +1621,7 @@ footer a:hover {
     text-overflow: ellipsis;
     font-size: var(--caption-size);
 }
-.filename,
-.transfer-row strong {
+.filename {
     font-size: var(--filename-size);
     font-weight: var(--font-weight-medium);
 }
@@ -1703,15 +1672,6 @@ footer a:hover {
         var(--folder)
     );
     clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%);
-}
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-    .folder::after {
-        transform-origin: bottom;
-        transition: transform 160ms ease-out;
-    }
-    .filename:hover .folder::after {
-        transform: scaleY(0.94);
-    }
 }
 .file-icon,
 .thumb {
@@ -1778,6 +1738,14 @@ footer a:hover {
     /* Remember the measured content when focus changes rows. The minimum
        already includes the padding and border of an unmeasured tile. */
     contain-intrinsic-size: auto 0;
+}
+/* Keep labels readable as a tile crosses the row below it. */
+.grid-view .entry[data-wrapping] {
+    backdrop-filter: blur(0.75rem);
+    z-index: 1;
+}
+.grid-view .entry[data-wrapping].chosen {
+    z-index: 2;
 }
 /* Apple WebKit can leave both corner controls at zero size after switching
    views. Keep tile layout contained without deferring their hit areas. */
@@ -1881,9 +1849,6 @@ footer a:hover {
     .grid-view .entry:not(:hover, :focus-within, .chosen) :is(input[type='checkbox'], .more) {
         opacity: 0;
     }
-    .grid-view .entry :is(input[type='checkbox'], .more) {
-        transition: opacity 0.15s;
-    }
 }
 .grid-view .folder {
     width: 4.5rem;
@@ -1954,9 +1919,6 @@ footer {
     min-width: min(14rem, 100vw - 16px);
     max-width: calc(100vw - 16px);
     overscroll-behavior: contain;
-    transition:
-        opacity var(--feedback) var(--ease),
-        translate var(--feedback) var(--ease);
     --menu-offset: -4px;
     padding: 0.375rem;
     border-radius: 0.6rem;
@@ -1966,6 +1928,28 @@ footer {
 }
 .file-menu[data-side='context'] {
     --menu-offset: 0px;
+}
+.file-menu[inert] + .menu-shade {
+    pointer-events: none;
+}
+:is(.file-menu, .toast, .dropping, .save-bar, .subtree, .disclosure, .preview-file-list)[inert],
+.admin-save > [inert],
+.file-menu[inert] + .menu-shade {
+    opacity: 0;
+}
+.details-slot[inert] .inspector,
+aside.preview-file-list[inert] {
+    --panel-open: 0;
+}
+.subtree[inert],
+.disclosure[inert] {
+    grid-template-rows: 0fr;
+}
+.file-menu {
+    transform-origin: top;
+}
+.file-menu[data-side='above'] {
+    transform-origin: bottom;
 }
 .menu-items {
     overflow: auto;
@@ -2011,23 +1995,12 @@ footer {
 .file-menu[data-side='sheet'] .menu-heading {
     max-width: none;
 }
-.file-menu[data-side='sheet']:not([inert]) + .menu-shade {
+.file-menu[data-side='sheet'] + .menu-shade {
     position: fixed;
     inset: 0;
     z-index: 31;
     background: #10153550;
     touch-action: none;
-}
-.file-menu[inert] {
-    opacity: 0;
-    translate: 0 var(--menu-offset);
-    transition-duration: 100ms;
-}
-@starting-style {
-    .file-menu {
-        opacity: 0;
-        translate: 0 var(--menu-offset);
-    }
 }
 .file-menu [role='separator'] {
     border-top: 1px solid var(--edge);
@@ -2152,31 +2125,6 @@ footer {
     background: var(--edge);
     color: var(--ink);
 }
-.toast,
-.dropping {
-    transition:
-        opacity var(--feedback) ease-out,
-        transform 190ms var(--ease);
-}
-.toast[inert],
-.dropping[inert] {
-    opacity: 0;
-    transform: translateY(0.325rem);
-    transition-duration: 110ms;
-}
-@starting-style {
-    .toast,
-    .dropping {
-        opacity: 0;
-        transform: translateY(0.5rem);
-    }
-}
-@keyframes appear {
-    from {
-        opacity: 0;
-        transform: translateY(5px);
-    }
-}
 .drawer-toggle,
 .admin-tabs,
 .scrim {
@@ -2262,30 +2210,13 @@ aside .back-link {
     pointer-events: auto;
     max-width: 100%;
     min-width: 0;
-    transition:
-        opacity 180ms ease-out,
-        transform 260ms var(--ease);
 }
 .admin-save > [data-stacked] {
     grid-row: 1;
     margin-bottom: 0.625rem;
 }
-.admin-save > .save-success:not([inert]):has(~ .save-bar[inert]) {
-    transition-delay: 110ms;
-}
-@starting-style {
-    .admin-save > * {
-        opacity: 0;
-        transform: translateY(0.875rem) scale(0.97);
-    }
-}
 .admin-save > [inert] {
     pointer-events: none;
-    opacity: 0;
-    transform: translateY(0.625rem) scale(0.975);
-    transition:
-        opacity 140ms ease-in,
-        transform 170ms ease-in;
 }
 .admin-save > :is([role='alert'], [role='status']) {
     display: flex;
@@ -2363,7 +2294,6 @@ aside .back-link {
 }
 .admin-content {
     padding-block: clamp(1.5rem, 3vw, 2.5rem);
-    animation: fade-in 0.18s ease-out;
 }
 .admin-content p.muted {
     max-inline-size: 75ch;
@@ -2404,7 +2334,6 @@ aside .back-link {
     border-top: 1px solid var(--edge);
 }
 .admin-list .line,
-.transfer-row,
 .permission {
     content-visibility: auto;
     contain-intrinsic-size: auto 5rem;
@@ -2441,18 +2370,15 @@ aside .back-link {
            Keep it anchored on the left while the panel shrinks. */
         --rail-column: calc(var(--rail-width) - 1.5rem);
         width: calc(var(--rail-width) + (var(--panel-width) - var(--rail-width)) * var(--panel-open));
-        transition: --panel-open var(--open-time) var(--ease);
     }
-    .collapsed aside {
+    .collapsed #sidebar {
         --panel-open: 0;
-        transition-duration: var(--close-time);
     }
     /* Keep the mark anchored while the toggle follows the edge and
        comes to rest underneath it. */
     .sidebar-heading {
         position: relative;
         height: 2.25rem;
-        transition: height var(--open-time) var(--ease);
     }
     .sidebar-heading .brand {
         position: absolute;
@@ -2464,76 +2390,92 @@ aside .back-link {
         position: absolute;
         right: 0;
         top: 0;
-        transition:
-            right var(--open-time) var(--ease),
-            translate var(--open-time) var(--ease),
-            background-color var(--feedback);
     }
     .collapsed .sidebar-heading {
         height: 5rem;
-        transition-duration: var(--close-time);
     }
     .collapsed .sidebar-heading > .btn {
         right: 50%;
         translate: 50% 2.75rem;
-        transition-duration: var(--close-time);
     }
     .collapsed .sidebar-heading .brand {
         right: auto;
         min-width: 0;
     }
-    aside
-        :where(
-            .brand span,
-            .nav > :is(a, button) span:last-child,
-            .person strong,
-            .tree-wrap,
-            .storage span
-        ) {
-        transition: opacity var(--feedback) ease-out 55ms;
-    }
-    .collapsed
-        aside
-        :where(
-            .brand span,
-            .nav > :is(a, button) span:last-child,
-            .person strong,
-            .tree-wrap,
-            .storage span
-        ) {
-        opacity: 0;
-        transition: opacity 100ms ease-out;
-    }
     .nav > .nav-label {
         height: 1lh;
         overflow: clip;
         white-space: nowrap;
-        transition:
-            height var(--open-time) var(--ease),
-            opacity var(--feedback);
     }
-    .collapsed .nav > .nav-label {
+    .collapsed #sidebar:not([data-moving]) .nav > .nav-label {
         opacity: 0;
         height: 0;
         margin: 0;
-        transition-duration: var(--close-time), 100ms;
     }
-    .collapsed aside .tree-wrap {
-        display: none;
-        transition:
-            opacity 100ms ease-out,
-            display 100ms allow-discrete;
-    }
-    @starting-style {
-        .shell:not(.collapsed) aside .tree-wrap {
-            opacity: 0;
+    @media (min-width: 60rem) {
+        .directory:not([data-split], :has(.details-slot, .selection, .name-editor)) > .file-area {
+            container-type: normal;
         }
     }
-    .drive-icon > *,
-    .storage .progress-ring {
-        transition:
-            opacity var(--feedback) ease-out,
-            scale var(--close-time) var(--ease);
+    @media (min-width: 90rem) {
+        .directory:not([data-split], :has(.details-slot)) > .file-area {
+            container-type: normal;
+        }
+    }
+    @media (min-width: 100rem) {
+        .directory:not([data-split], :has(.selection, .name-editor)) > .file-area {
+            container-type: normal;
+        }
+    }
+    #sidebar[data-moving]
+        :is(
+            .brand span,
+            .nav > :is(a, button) > span:last-child,
+            .person strong,
+            .tree-wrap,
+            .storage span,
+            .nav-label,
+            .storage-info,
+            .back-link span
+        ) {
+        opacity: clamp(0, var(--panel-open) * 1.25 - 0.25, 1);
+    }
+    #sidebar[data-moving] .sidebar-heading {
+        height: calc(5rem - 2.75rem * var(--panel-open));
+    }
+    #sidebar[data-moving] .sidebar-heading > .btn {
+        right: calc(50% * (1 - var(--panel-open)));
+        translate: calc(50% * (1 - var(--panel-open))) calc(2.75rem * (1 - var(--panel-open)));
+    }
+    #sidebar[data-moving] .library-heading {
+        display: flex;
+        height: calc(2rem * var(--panel-open));
+        margin-top: calc(0.55rem * var(--panel-open));
+        opacity: var(--panel-open);
+        overflow: clip;
+    }
+    #sidebar[data-moving] .nav > .nav-label {
+        margin-bottom: calc((1lh + 0.5rem) * var(--panel-open) - 1lh);
+        overflow: clip;
+    }
+    #sidebar[data-moving] .drive-icon svg {
+        opacity: clamp(0, 1.8 * var(--panel-open) - 0.65, 1);
+    }
+    #sidebar[data-moving] .drive-icon .volume-code {
+        opacity: clamp(0, 1.15 - 2 * var(--panel-open), 1);
+        scale: 1;
+    }
+
+    #sidebar[data-moving] .storage .progress-ring {
+        opacity: calc(1 - var(--panel-open));
+        visibility: visible;
+        scale: calc(1 - 0.15 * var(--panel-open));
+    }
+    #sidebar[data-moving] .storage > .flex {
+        height: calc(2.25rem + (1.45em - 2.25rem) * var(--panel-open));
+    }
+    .collapsed #sidebar:not([data-moving]) .tree-wrap {
+        display: none;
     }
     .drive-icon .volume-code,
     .storage .progress-ring {
@@ -2547,46 +2489,46 @@ aside .back-link {
     .drive-icon {
         position: relative;
     }
-    .collapsed .drive-icon svg {
+    .collapsed #sidebar:not([data-moving]) .drive-icon svg {
         opacity: 0;
         scale: 0.7;
     }
-    .collapsed .volume-code,
-    .collapsed .storage .progress-ring {
+    .collapsed #sidebar:not([data-moving]) .volume-code,
+    .collapsed #sidebar:not([data-moving]) .storage .progress-ring {
         opacity: 1;
         scale: 1;
     }
-    .collapsed .sidebar-heading .brand,
-    .collapsed .nav > :is(a, button),
-    .collapsed .person,
-    .collapsed .storage > .flex {
+    .collapsed #sidebar:not([data-moving]) .sidebar-heading .brand,
+    .collapsed #sidebar:not([data-moving]) .nav > :is(a, button),
+    .collapsed #sidebar:not([data-moving]) .person,
+    .collapsed #sidebar:not([data-moving]) .storage > .flex {
         width: min(100%, var(--rail-column));
         justify-content: center;
         gap: 0;
         padding-inline: 0;
     }
-    .collapsed .person > svg {
+    .collapsed #sidebar:not([data-moving]) .person > svg {
         display: none;
     }
-    .collapsed .sidebar-heading .brand span,
-    .collapsed .nav > :is(a, button) > span:last-child,
-    .collapsed .person strong,
-    .collapsed .storage span {
+    .collapsed #sidebar:not([data-moving]) .sidebar-heading .brand span,
+    .collapsed #sidebar:not([data-moving]) .nav > :is(a, button) > span:last-child,
+    .collapsed #sidebar:not([data-moving]) .person strong,
+    .collapsed #sidebar:not([data-moving]) .storage span {
         width: 0;
         overflow: clip;
     }
-    .collapsed .nav > :is(a, button) {
+    .collapsed #sidebar:not([data-moving]) .nav > :is(a, button) {
         height: 2.75rem;
     }
-    .collapsed .sidebar-scroll {
+    .collapsed #sidebar:not([data-moving]) .sidebar-scroll {
         margin-inline: -0.5rem;
         padding-inline: 0.5rem;
         overflow-x: hidden;
     }
-    .collapsed .storage {
+    .collapsed #sidebar:not([data-moving]) .storage {
         padding-inline: 0;
     }
-    .collapsed .storage:focus-visible {
+    .collapsed #sidebar:not([data-moving]) .storage:focus-visible {
         outline: 2px solid var(--link);
         outline-offset: -2px;
         border-radius: 0.55rem;
@@ -2596,22 +2538,16 @@ aside .back-link {
         overflow: hidden;
     }
     aside .back-link span {
-        transition:
-            max-width var(--open-time) var(--ease),
-            opacity var(--feedback);
         max-width: 12rem;
         min-width: 0;
         overflow: clip;
     }
-    .collapsed aside .back-link {
+    .collapsed #sidebar:not([data-moving]) .back-link {
         margin-inline: 0;
         gap: 0;
     }
-    .collapsed aside .back-link span {
+    .collapsed #sidebar:not([data-moving]) .back-link span {
         opacity: 0;
-        transition:
-            max-width var(--close-time) var(--ease),
-            opacity 100ms ease-out;
         max-width: 0;
     }
     .storage {
@@ -2621,13 +2557,8 @@ aside .back-link {
     .storage > .flex {
         position: relative;
         height: 1.45em;
-        transition: height var(--open-time) var(--ease);
     }
     .storage .progress-ring {
-        transition:
-            opacity var(--feedback) ease-out,
-            scale var(--close-time) var(--ease),
-            visibility 0s var(--feedback);
         visibility: hidden;
         left: -0.5625rem;
         color: var(--storage-fill);
@@ -2635,31 +2566,23 @@ aside .back-link {
     .storage-info {
         display: grid;
         grid-template-rows: 1fr;
-        transition:
-            grid-template-rows var(--open-time) var(--ease),
-            opacity var(--feedback) ease-out 60ms;
     }
     .storage-info > div {
         overflow: clip;
         min-height: 0;
         width: calc(var(--panel-width) - 3rem - 2px);
     }
-    .collapsed .storage .progress-ring {
-        transition-delay: 0s;
+    .collapsed #sidebar:not([data-moving]) .storage .progress-ring {
         visibility: visible;
         left: 50%;
         translate: -50% 0;
     }
-    .collapsed .storage > .flex {
-        transition-duration: var(--close-time);
+    .collapsed #sidebar:not([data-moving]) .storage > .flex {
         height: 2.25rem;
     }
-    .collapsed .storage-info {
+    .collapsed #sidebar:not([data-moving]) .storage-info {
         grid-template-rows: 0fr;
         opacity: 0;
-        transition:
-            grid-template-rows var(--close-time) var(--ease),
-            opacity 100ms ease-out;
     }
     .collapsed .account-menu {
         width: 16rem;
@@ -2826,17 +2749,11 @@ aside .back-link {
         z-index: 11;
         background: var(--rail);
         transform: translateX(calc(-100% - var(--gap)));
-        transition:
-            transform var(--close-time) var(--ease),
-            visibility 0s var(--close-time);
     }
     .scrim {
         z-index: 10;
         pointer-events: none;
         opacity: 0;
-        transition:
-            opacity var(--close-time) ease-out,
-            visibility 0s var(--close-time);
     }
     /* Tint the wallpaper itself so the drawer never shows file names underneath. */
     .shell > aside::before {
@@ -2858,12 +2775,11 @@ aside .back-link {
     .scrim {
         visibility: hidden;
     }
+    .shell > #sidebar[data-moving],
+    .shell:has(> #sidebar[data-moving]) .scrim,
     .switched aside,
     .switched .scrim {
         visibility: visible;
-        /* Make the close button focusable before the first moving frame. */
-        transition-duration: var(--open-time), 0s;
-        transition-delay: 0s;
     }
     .switched aside {
         transform: translateX(0);
@@ -2998,44 +2914,6 @@ aside .back-link {
         display: none;
     }
 }
-@supports (interpolate-size: allow-keywords) {
-    details::details-content {
-        interpolate-size: allow-keywords;
-        overflow: clip;
-        height: 0;
-        opacity: 0;
-        transition:
-            height 180ms var(--ease),
-            opacity 120ms ease-out,
-            content-visibility 180ms allow-discrete;
-    }
-    details[open]::details-content {
-        height: auto;
-        opacity: 1;
-    }
-}
-@media (prefers-reduced-motion: reduce) {
-    *,
-    *::before,
-    *::after,
-    *::backdrop {
-        animation: none !important;
-        transition: none !important;
-    }
-    /* Keep the delay on fast loads, without animating the text. */
-    #root:empty + .startup {
-        animation: fade-in 0s 450ms backwards !important;
-    }
-    details::details-content {
-        transition: none !important;
-    }
-    progress::-webkit-progress-value {
-        transition: none !important;
-    }
-    progress::-moz-progress-bar {
-        transition: none !important;
-    }
-}
 .entry span.folder {
     overflow: visible;
 }
@@ -3064,19 +2942,6 @@ aside .back-link {
     gap: 0.5rem;
     align-items: center;
     margin: 1.875rem 0 1.5rem;
-}
-.steps li,
-.steps span,
-.admin-tabs a,
-.account-links a,
-.input-wrap,
-.finder,
-input:not([type='checkbox'], [type='range'], [type='file']) {
-    transition:
-        color var(--feedback),
-        background-color var(--feedback),
-        border-color var(--feedback),
-        box-shadow var(--feedback);
 }
 .steps li {
     display: flex;
@@ -3453,8 +3318,7 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
 .edit-field small,
 .confirmation,
 .review,
-.inspector,
-.transfer-row small {
+.inspector {
     overflow-wrap: anywhere;
 }
 .edit-controls {
@@ -3639,13 +3503,20 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
         0 16px 60px #0003;
     overscroll-behavior: contain;
 }
-.confirmation[open] {
-    animation: appear 0.15s var(--ease);
+dialog[inert],
+.dialog-shade {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 33;
 }
-.confirmation[open]::backdrop {
-    animation: fade-in var(--feedback) ease-out;
+dialog.confirmation[inert] {
+    display: block;
 }
-.confirmation::backdrop {
+.dialog-shade,
+.confirmation::backdrop,
+.preview-file-list::backdrop {
     background: light-dark(#16172a52, #06071291);
     backdrop-filter: blur(3px);
 }
@@ -3741,7 +3612,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
 }
 .inspector {
     overflow-wrap: anywhere;
-    animation: arrive 0.2s var(--ease);
     overflow: auto;
     padding: 1.25rem;
 }
@@ -3749,38 +3619,22 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     display: flex;
     flex: none;
     overflow: clip;
-    transition: opacity var(--open-time) var(--ease);
 }
-.details-slot[inert] {
-    opacity: 0;
-    transition-duration: var(--close-time);
-}
+
 .directory .inspector {
-    animation: none;
     position: relative;
     flex: none;
-    width: var(--panel-width);
+    width: calc(var(--panel-width) * var(--panel-open));
     margin-left: calc(1.25rem * var(--panel-open));
-    margin-right: calc(var(--panel-width) * (var(--panel-open) - 1));
-    transition: --panel-open var(--open-time) var(--ease);
     padding: 0;
     overflow: hidden;
-    border-left: 1px solid var(--edge);
-}
-.details-slot[inert] .inspector {
-    --panel-open: 0;
-    transition-duration: var(--close-time);
-}
-@starting-style {
-    .details-slot {
-        opacity: 0;
-    }
-    .directory .inspector {
-        --panel-open: 0;
-    }
+    box-shadow: inset 1px 0 var(--edge);
 }
 .directory .inspector .panel-content {
-    height: 100%;
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: calc(var(--panel-width) - 1px);
+    opacity: clamp(0, var(--panel-open) * 1.25 - 0.25, 1);
     overflow: auto;
     /* Reserve room for the focus outline on full-width controls. */
     padding: 0 4px 1rem calc(1.25rem - 4px);
@@ -3809,9 +3663,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     transform: scale(1.75);
     margin-bottom: 1rem;
 }
-.viewer {
-    animation: arrive 0.18s var(--ease);
-}
 .viewer-heading {
     margin-block: 1.25rem;
 }
@@ -3824,7 +3675,7 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
 .viewer-heading .file-label {
     flex-wrap: nowrap;
 }
-.viewer-heading .file-label > span:nth-child(2) {
+:is(.viewer-heading, .transfer-path:not([open])) .file-label > span:nth-child(2) {
     flex: none;
     max-width: 55%;
 }
@@ -3849,10 +3700,32 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     margin: auto;
     flex: none;
 }
-.zoom-area {
-    transition:
-        width 190ms var(--ease),
-        height 190ms var(--ease);
+.preview:has(> .zoom-area) {
+    container-type: size;
+}
+.zoom-area[data-zoomed] {
+    cursor: grab;
+    user-select: none;
+}
+.zoom-area[data-zoomed]:active {
+    cursor: grabbing;
+}
+.image-zoom {
+    display: inline-flex;
+    align-items: center;
+    font-variant-numeric: tabular-nums;
+}
+.zoom-controls .image-zoom {
+    margin-left: 0.5rem;
+    padding-left: 0.5rem;
+    border-left: 1px solid var(--edge);
+}
+.image-zoom .zoom-fit {
+    width: 3.75rem;
+    height: var(--compact-height);
+    font-size: var(--caption-size);
+    padding: 0;
+    gap: 0.25rem;
 }
 .zoom-area img,
 .preview video {
@@ -3896,52 +3769,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
 }
 .admin-content:is(.transfers, .drive-history) {
     padding-block-start: 0;
-}
-.transfers .transfer-help {
-    max-width: 70ch;
-}
-.transfer-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-}
-@media (max-width: 800px) {
-    .transfer-actions {
-        width: 100%;
-    }
-    .transfer-actions .btn {
-        flex: 1 1 max(8.5rem, 50% - 0.25rem);
-        padding-inline: 0.5rem;
-        min-height: var(--control-height);
-        height: auto;
-        white-space: normal;
-    }
-}
-.transfer-row {
-    border-bottom: 1px solid var(--edge);
-    padding-block: 0.25rem;
-}
-.transfer-row:focus {
-    outline: 2px solid var(--link);
-    outline-offset: 2px;
-    border-radius: 0.55rem;
-}
-.transfer-controls,
-.upload-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem;
-    margin-left: auto;
-    justify-content: flex-end;
-}
-@media (max-width: 800px) {
-    .transfer-row .line:has(.upload-actions) > div:first-of-type {
-        flex-basis: calc(100% - 3rem);
-    }
-}
-.transfer-row .line {
-    border: 0;
 }
 :where(:root:not([data-pointer])) .pick:focus-within {
     outline: 2px solid var(--link);
@@ -4000,12 +3827,20 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
         height: auto;
         min-height: 3.5rem;
         flex-wrap: wrap;
+        justify-content: space-around;
+        padding-block: 4px;
     }
     .viewer footer:has(.zoom-controls) .icon-btn {
         width: 44px;
     }
-    .viewer .zoom-controls {
-        margin-left: auto;
+    .zoom-controls .image-zoom {
+        margin-left: 0;
+        padding-left: 0;
+        border-left: none;
+    }
+    .image-zoom .btn {
+        height: 44px;
+        min-width: 44px;
     }
     .admin-tabs a {
         text-align: center;
@@ -4019,9 +3854,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     }
 }
 
-.transfer-row .pick {
-    position: relative;
-}
 @media (max-width: 360px) {
     .file-tools:has(.compact) {
         flex-wrap: wrap;
@@ -4119,26 +3951,10 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     }
 }
 
-.transfer-row strong,
-.transfer-row small,
 .access-result,
 .batch-result {
     white-space: normal;
     overflow-wrap: anywhere;
-}
-.transfer-row .pick {
-    display: inline-flex;
-    justify-content: center;
-    align-items: center;
-    min-height: 2.5rem;
-    min-width: 2.5rem;
-    border-radius: 0.65rem;
-    padding-inline: 0.75rem;
-    background: var(--focus);
-    font-weight: var(--font-weight-action);
-}
-.transfer-row .pick:hover {
-    background: var(--hover);
 }
 .access-result {
     margin-top: 0.45rem;
@@ -4182,23 +3998,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
 .batch-result summary {
     margin-block: 0.4rem;
 }
-@media (pointer: coarse), (max-width: 800px) {
-    .transfer-row .pick {
-        min-width: 44px;
-        min-height: 44px;
-    }
-}
-@media (max-width: 800px) {
-    .transfer-row .line:has(.pick) {
-        flex-wrap: wrap;
-        justify-content: flex-end;
-        row-gap: 0.5rem;
-    }
-    .transfer-row .line:has(.pick) > div:first-of-type {
-        flex-basis: calc(100% - 3rem);
-    }
-}
-
 .password-field {
     position: relative;
     display: block;
@@ -4359,12 +4158,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     display: none;
     font-size: var(--label-size);
 }
-.transfer-row .line {
-    flex-wrap: wrap;
-}
-.transfer-row .line > .min-w-0 {
-    min-width: min(13rem, 65%);
-}
 .media-info > .btn {
     margin-top: 1rem;
 }
@@ -4441,7 +4234,7 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     .branch button[aria-expanded] {
         width: 44px;
     }
-    .branch button:only-child {
+    .branch button:only-of-type {
         padding-left: 48px;
     }
     .favourites .list-view .saved-star {
@@ -4810,6 +4603,18 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     min-height: var(--result-height);
 }
 @media (max-height: 480px) {
+    /* Let storage scroll with the locations, keeping the account button clear. */
+    .sidebar-files {
+        display: block;
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+    }
+    .sidebar-scroll {
+        min-height: 0;
+        overflow: visible;
+        margin-top: 0;
+    }
     header {
         height: max(52px, var(--control-height));
     }
@@ -4837,20 +4642,8 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     aside .back-link {
         margin-bottom: 0.375rem;
     }
-    .sidebar-files,
     .admin-links {
         flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        align-content: start;
-    }
-    .sidebar-files {
-        display: block;
-    }
-    .sidebar-scroll {
-        min-height: 0;
-        overflow: visible;
-        margin-top: 0;
     }
     .lower {
         padding-top: 0.25rem;
@@ -5021,22 +4814,6 @@ input:not([type='checkbox'], [type='range'], [type='file']) {
     width: var(--compact-height);
 }
 
-form details[data-restore-focus]::details-content {
-    transition: none;
-}
-.transfer-statistics {
-    margin-bottom: 1rem;
-    border-block: 1px solid var(--edge);
-    padding-block: 0.875rem;
-}
-.transfer-statistics summary {
-    cursor: pointer;
-    font-weight: var(--font-weight-label);
-}
-.transfer-statistics summary small {
-    display: inline-block;
-    margin-inline-start: 0.75rem;
-}
 .transfer-statistics dl {
     display: grid;
     gap: 1rem;
@@ -5078,12 +4855,13 @@ form details[data-restore-focus]::details-content {
 .listing .entry[data-in-band] {
     background: color-mix(in srgb, var(--control) 17%, transparent);
 }
-.server-jobs .line {
-    gap: 0.75rem;
-    padding-block: 0.75rem;
+
+.folding-bar {
+    flex: none;
+    overflow: clip;
 }
-.server-jobs progress {
-    width: 100%;
-    height: 0.5rem;
-    accent-color: var(--control);
+.folding-bar > div {
+    display: flow-root;
+    min-height: 0;
+    overflow: clip;
 }

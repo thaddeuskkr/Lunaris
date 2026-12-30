@@ -1,4 +1,6 @@
-import { useRef, useState, useLayoutEffect, type CSSProperties } from 'react';
+import { useDialog, DialogLayer } from './DialogLayer';
+
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, Eye, HardDrive, ImagePlus, Lock, RotateCcw, Upload } from 'lucide-react';
 import { Brand, SchemePicker, type SchemeProps } from './Branding';
 import { Button, Icon, Slider } from './controls';
@@ -109,25 +111,24 @@ function WorkspacePreview({ appearance: a, scheme, setScheme }: { appearance: Ap
 
 function PreviewDialog({ close, ...preview }: { close: () => void; appearance: Appearance } & SchemeProps) {
     const ref = useRef<HTMLDialogElement>(null);
-    useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
+    useDialog(ref);
     return (
         <dialog
             ref={ref}
             className="confirmation appearance-preview"
             aria-label="Workspace preview"
-            onClose={close}
+            onCancel={(e) => {
+                e.preventDefault();
+                close();
+            }}
             onClick={(e) => {
-                if (e.target === e.currentTarget) e.currentTarget.close();
+                if (e.target === e.currentTarget) close();
             }}
         >
             <div>
                 <WorkspacePreview {...preview} />
                 <div className="confirmation-actions">
-                    <Button tone="secondary" onClick={() => ref.current?.close()}>
+                    <Button tone="secondary" onClick={close}>
                         Close preview
                     </Button>
                 </div>
@@ -384,6 +385,10 @@ export function StyleEditor({ value: a, change, wallpaper, scheme, setScheme }: 
     const update: Patch = (patch) => change({ ...a, ...patch });
     const [preview, showPreview] = useState(false);
     const field = useRef<HTMLElement>(null);
+    useLayoutEffect(() => {
+        // The editor can receive focus once the preview has released its modal focus trap.
+        if (!preview) field.current?.focus();
+    }, [preview]);
     return (
         <>
             <WorkspacePreview appearance={a} scheme={scheme} setScheme={setScheme} />
@@ -437,17 +442,16 @@ export function StyleEditor({ value: a, change, wallpaper, scheme, setScheme }: 
                     </datalist>
                 </section>
             </div>
-            {preview && (
-                <PreviewDialog
-                    appearance={a}
-                    scheme={scheme}
-                    setScheme={setScheme}
-                    close={() => {
-                        showPreview(false);
-                        field.current?.focus();
-                    }}
-                />
-            )}
+            <DialogLayer>
+                {preview && (
+                    <PreviewDialog
+                        appearance={a}
+                        scheme={scheme}
+                        setScheme={setScheme}
+                        close={() => showPreview(false)}
+                    />
+                )}
+            </DialogLayer>
         </>
     );
 }

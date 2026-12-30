@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 
 await exercise('planning', async ({ p, api, shot, url, vid, storage }) => {
+    // Exercise manual recovery with automatic retries disabled.
+    const { settings } = await api('admin/settings');
+    await api('admin/settings', { ...settings, UploadRetries: 0 }, 'PUT');
     const previous = randomBytes(1048576);
     await api('uploads', {
         volume: vid,

@@ -1,3 +1,4 @@
+import { fadeIn, surfaceMotion } from './motion';
 import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
@@ -6,7 +7,7 @@ import { DriveRules, useDriveRules } from './DriveRules';
 import { AppPasswords } from './AppPasswords';
 import { TransferAlerts, readAlerts, prepareAlerts, saveAlerts } from './TransferAlerts';
 import { Shortcuts } from './Shortcuts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     Check,
     ChevronsUpDown,
@@ -69,6 +70,12 @@ export function AccountMenu({
         };
     }
     const [appearance, showAppearance] = useState(false);
+    useLayoutEffect(() => {
+        const panel = menu.current;
+        if (!panel?.matches(':popover-open')) return;
+        for (const row of panel.querySelectorAll<HTMLElement>('.account-links > *'))
+            void surfaceMotion(row, true, appearance ? 'translateX(9px)' : 'translateX(-7px)', 0.175);
+    }, [appearance]);
     const appearanceButton = useRef<HTMLButtonElement>(null);
     function back() {
         showAppearance(false);
@@ -631,7 +638,7 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                 aria-label={label}
                 role="region"
             >
-                <div className="admin-content">
+                <div ref={fadeIn} className="admin-content">
                     <div className="admin-heading settings-heading">
                         <div className="admin-icon">
                             <Icon />

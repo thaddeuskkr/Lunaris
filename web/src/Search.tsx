@@ -1,12 +1,22 @@
+import { play, reducedMotion, stop, useTabIndicator } from './motion';
 import { DriveSearch } from './DriveSearch';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import { useUnsavedChanges } from './navigation';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import {
+    useCallback,
+    useEffect,
+    useId,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type DragEvent,
+    type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { FileSearch, FolderOpen, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { flagOptions, colourOptions } from './Browsing';
 import { api, bytes, message, params, type Page, type Volume } from './api';
-import { Button, Icon, LoadError, Select } from './controls';
+import { Progress, Button, Icon, LoadError, Select } from './controls';
 import { digest, uploadChunk, uploadParts } from './engine';
 import './Search.css';
 
@@ -399,7 +409,17 @@ function useIndexStatus(id: string, content: boolean, refresh: () => void, versi
     return { status, error, warn };
 }
 
-function IndexPane({ volume, issues, refresh }: { volume: Volume; issues: () => void; refresh: () => void }) {
+function IndexPane({
+    volume,
+    issues,
+    refresh,
+    onReady,
+}: {
+    volume: Volume;
+    issues: () => void;
+    refresh: () => void;
+    onReady: () => void;
+}) {
     const [busy, saving] = useState(false);
     const [version, reload] = useState(0);
     const [draft, edit] = useState<boolean>();
@@ -408,6 +428,10 @@ function IndexPane({ volume, issues, refresh }: { volume: Volume; issues: () => 
     const [saveError, saveFailed] = useState('');
     const read = !!(volume.Rights & 2);
     const { status: s, error, warn } = useIndexStatus(volume.ID, read, refresh, version);
+    const ready = !!s || !!error;
+    useLayoutEffect(() => {
+        if (ready) onReady();
+    }, [ready, onReady]);
     const dirty = draft !== undefined && draft !== s?.verify;
     const unsaved = useUnsavedChanges(dirty);
     function change(value?: boolean) {
@@ -658,7 +682,7 @@ function FileMatches({
                 <strong>{file.name}</strong>
                 {pending ? (
                     <>
-                        <progress value={progress} max={file.size} />
+                        <Progress value={progress} max={file.size} />
                         <small>
                             Checking {bytes(progress)} of {bytes(file.size)}…
                         </small>
@@ -733,6 +757,29 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
     const bar = useRef<HTMLDivElement>(null);
     const popover = useRef<HTMLDivElement>(null);
     const [mode, choose] = useState<Mode>();
+    const tabs = useTabIndicator(mode || '');
+    function switchMode(name: Mode) {
+        if (name === mode) return;
+        const panel = popover.current;
+        if (panel && mode) {
+            const height = panel.getBoundingClientRect().height;
+            stop(panel, 'height');
+            panel.style.height = height + 'px';
+        }
+        choose(name);
+    }
+    const fitPanel = useCallback(() => {
+        const panel = popover.current;
+        if (!panel?.style.height || !panel.matches(':popover-open')) return;
+        const from = panel.getBoundingClientRect().height;
+        panel.style.removeProperty('height');
+        if (reducedMotion()) return;
+        const to = panel.getBoundingClientRect().height;
+        if (from !== to)
+            void play(panel, { height: [from + 'px', to + 'px'], overflow: ['hidden', 'hidden'] }, 0.24, {
+                nextFrame: true,
+            });
+    }, []);
     const [drag, hover] = useState(false);
     const [file, pick] = useState<File>();
     const [error, warn] = useState('');
@@ -748,19 +795,27 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
             panel.style.setProperty('--search-top', rect.bottom + 6 + 'px');
         };
         position();
+        if (panel.style.height) {
+            if (mode !== 'Index') fitPanel();
+            const body = panel.children[1];
+            if (body instanceof HTMLElement && !reducedMotion())
+                void play(body, { opacity: ['0', '1'], transform: ['translateY(4px)', 'none'] }, 0.17, {
+                    nextFrame: true,
+                });
+        }
         panel.scrollTop = 0;
         panel.querySelector<HTMLElement>('button[aria-pressed=true]')?.focus({ preventScroll: true });
         window.addEventListener('resize', position);
         return () => window.removeEventListener('resize', position);
-    }, [mode]);
+    }, [mode, fitPanel]);
     function drop(e: DragEvent) {
         if (!tools || !e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         e.stopPropagation();
         hover(false);
         if (!readable.length) return;
-        if (!mode) popover.current!.showPopover();
-        choose('Match file');
+        if (!popover.current!.matches(':popover-open')) popover.current!.showPopover();
+        switchMode('Match file');
         const valid =
             e.dataTransfer.files.length === 1 && !e.dataTransfer.items[0]?.webkitGetAsEntry?.()?.isDirectory;
         pick(valid ? e.dataTransfer.files[0] : undefined);
@@ -805,11 +860,22 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
                             role="dialog"
                             aria-label="Search options"
                             onBeforeToggle={(e) => {
-                                if (e.newState === 'open') choose('Filters');
-                                else {
-                                    choose(undefined);
+                                const panel = e.currentTarget;
+                                if (e.newState === 'open') {
+                                    stop(panel, 'height');
+                                    panel.style.removeProperty('height');
+                                    choose('Filters');
                                     pick(undefined);
                                     warn('');
+                                } else {
+                                    void Promise.allSettled(
+                                        panel.getAnimations().map((a) => a.finished),
+                                    ).then(() => {
+                                        if (panel.matches(':popover-open')) return;
+                                        choose(undefined);
+                                        pick(undefined);
+                                        warn('');
+                                    });
                                 }
                             }}
                             onDragOver={(e) => {
@@ -817,7 +883,7 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
                             }}
                             onDrop={drop}
                         >
-                            <div className="search-modes">
+                            <div ref={tabs} className="search-modes">
                                 {modes.map((name) =>
                                     name === 'Match file' && !readable.length ? null : (
                                         <Button
@@ -825,7 +891,7 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
                                             compact
                                             tone="quiet"
                                             aria-pressed={mode === name}
-                                            onClick={() => choose(name)}
+                                            onClick={() => switchMode(name)}
                                         >
                                             {name}
                                         </Button>
@@ -892,6 +958,7 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
                                 <IndexPane
                                     volume={tools.volume}
                                     refresh={tools.refresh}
+                                    onReady={fitPanel}
                                     issues={() => {
                                         close();
                                         tools.issues();

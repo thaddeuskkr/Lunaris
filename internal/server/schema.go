@@ -1,5 +1,9 @@
 package server
 
+const sharePermissionsSchema = `
+CREATE TABLE IF NOT EXISTS share_permissions(
+ share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE, rights INTEGER NOT NULL CHECK(rights BETWEEN 1 AND 31));`
+
 const schema = `
 CREATE TABLE IF NOT EXISTS icons(kind TEXT PRIMARY KEY, image BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS wallpaper(image BLOB NOT NULL);
@@ -51,8 +55,7 @@ CREATE TABLE IF NOT EXISTS shares(
  created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS shares_by_owner ON shares(uid,created);
 CREATE INDEX IF NOT EXISTS shares_by_file ON shares(fid);
-CREATE TABLE IF NOT EXISTS share_permissions(
- share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE, rights INTEGER NOT NULL CHECK(rights BETWEEN 1 AND 15));
+` + sharePermissionsSchema + `
 CREATE TABLE IF NOT EXISTS share_activity(share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE,views INTEGER,downloads INTEGER,uploads INTEGER,last INTEGER);
 CREATE TABLE IF NOT EXISTS share_watermarks(share TEXT PRIMARY KEY REFERENCES shares ON DELETE CASCADE,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS folder_watermarks(uid TEXT REFERENCES users ON DELETE CASCADE,fid TEXT REFERENCES files ON DELETE CASCADE,value TEXT NOT NULL,PRIMARY KEY(uid,fid));

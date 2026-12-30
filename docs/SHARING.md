@@ -15,6 +15,16 @@ Select files on one drive, including from a search. Right-click a selected file 
 - Selected files appear in a single level. The original folder paths and unselected siblings stay private. If two names would clash, Lunaris adds a number such as `photo (2).jpg`. Open **View guest filenames** after creating the link or in Settings → Sharing to match guest names to your paths.
 - Upload and deletion controls are unavailable on a selection. A shared folder can allow new uploads, and its visible contents can change.
 
+## Review a shared folder
+
+Select a folder, choose **Share publicly** and enable **Browse and preview** and **Review files**. To update an existing link, open **Settings → Sharing → Public links → Edit permissions**. Review is off by default and works independently of Download, Upload and Delete. Removing Browse and preview also removes Review.
+
+**Everyone with this link can see and change existing markings** on files in this folder and its accessible subfolders. Guests use your personal markings or the drive’s shared set, according to the [drive rules](MEDIA.md#who-sees-markings). Changes are saved to Lunaris and remain after the link expires or you revoke it. The original files stay unchanged.
+
+Open a photo to **Pick** or **Reject** it. Choose a colour or open **Tags** to add and remove custom tags on any file. Click an active flag or colour to clear it. Use P, X and U to pick, reject or clear a flag. Use 6 through 0 for colours and 5 to clear a colour.
+
+On wider screens the file list opens beside the shared preview. Choose **Files** to hide or show it. On phones, tap the list icon to switch files. The left and right arrow keys step through files in the current folder. The file list also works on browse-only links and shared selections.
+
 ## Photo watermarks
 
 With **Browse and preview** enabled and **Download** off, supported photos are re-encoded as JPEGs with a maximum long edge of 1,920 pixels. The server removes metadata and draws a watermark into the image. If the source cannot be decoded the preview is unavailable. The guest can save or screenshot this copy. Enabling **Download** gives guests the original, including any embedded metadata. Non-image previews retain their existing behavior.

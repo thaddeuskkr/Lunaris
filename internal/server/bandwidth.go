@@ -108,7 +108,13 @@ type pacedBody struct {
 	up      *pacing
 	control *http.ResponseController
 	last    time.Time
+	idle    time.Duration
 	bytes   int64
+}
+
+func (b *pacedBody) renewDeadline() {
+	b.last = time.Now()
+	_ = b.control.SetReadDeadline(b.last.Add(b.idle))
 }
 
 func (b *pacedBody) Read(data []byte) (int, error) {
@@ -119,9 +125,8 @@ func (b *pacedBody) Read(data []byte) (int, error) {
 		if e := b.up.wait(b.ctx, n); e != nil {
 			return 0, e
 		}
-		if time.Since(b.last) > time.Minute {
-			b.last = time.Now()
-			_ = b.control.SetReadDeadline(b.last.Add(15 * time.Minute))
+		if time.Since(b.last) > min(time.Minute, b.idle/4) {
+			b.renewDeadline()
 		}
 	}
 	return n, err
@@ -172,7 +177,7 @@ func transferUsage(db executor, uid string, up, down, upMS, downMS, verified, re
 }
 
 func (p *pacing) upload(w http.ResponseWriter, r *http.Request) *pacedBody {
-	b := &pacedBody{ReadCloser: r.Body, up: p, ctx: r.Context(), control: http.NewResponseController(w), last: time.Now()}
+	b := &pacedBody{ReadCloser: r.Body, up: p, ctx: r.Context(), control: http.NewResponseController(w), last: time.Now(), idle: 15 * time.Minute}
 	r.Body = b
 	p.streams.Add(1)
 	return b

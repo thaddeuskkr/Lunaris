@@ -4,6 +4,8 @@ Open **Details** for a selected photo, video or track to see the available camer
 
 ## Review photos
 
+In an image preview, hold Ctrl and scroll up to zoom in at the pointer or down to zoom out. Drag with the left mouse button to pan. The − and + buttons zoom around the centre. Click the percentage between them to fit the whole image again.
+
 Select up to 500 files of any type and open **Details** to assign a colour label or edit custom tags. If the selection includes folders, Lunaris skips them and leaves their contents alone. For files other than photos, choose **Colour and tags** in the preview footer. Photos have a review strip with colour labels, **Tags**, **Pick** and **Reject**. Click the active colour or flag again to clear it. Rejecting a photo leaves the file in place.
 
 List and grid views show file markings. Under **Search options → Markings and metadata**, combine **Photo flag**, **Colour label**, **Tags** and **Captured on** with other search filters.
@@ -38,7 +40,7 @@ Lunaris matches one JPEG (.jpg or .jpeg) with one RAW in the same folder by file
 
 In **Administration → Volumes**, open a shared drive and expand **Drive rules**. **Share flags and colour labels** and **Share custom tags** are independent and off by default. Each person can edit their personal markings with List and Read. In shared mode, readers see the drive’s shared set and writers with List and Read can edit it. Editing a shared pair requires Write on both files. Switching between modes preserves the other set separately. Returning to a previous mode restores that set. Private files always use personal markings.
 
-Guest pages omit Lunaris markings. Anyone who receives an original can still inspect its embedded metadata.
+Guests see Lunaris markings only on folder links with [Review files](SHARING.md#review-a-shared-folder). They see and edit the link creator’s current set under the same drive rules. Anyone who receives an original can still inspect its embedded metadata.
 
 ## Playback and playlists
 

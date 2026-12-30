@@ -3,10 +3,23 @@
     padding-right: 0.25rem;
 }
 .finder .icon-btn.active,
-.search-panel .search-modes button[aria-pressed='true'],
 .applied-filters button {
     color: var(--link);
     background-color: var(--focus);
+}
+.search-panel .search-modes button[aria-pressed='true'] {
+    color: var(--link);
+    isolation: isolate;
+    position: relative;
+    background: transparent;
+}
+.search-panel .search-modes button[aria-pressed='true']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: var(--focus);
+    border-radius: inherit;
+    z-index: -1;
 }
 .match-prompt {
     position: absolute;
@@ -49,9 +62,6 @@
 .search-panel .index-save:empty {
     display: none;
 }
-.search-panel:popover-open {
-    animation: appear 150ms var(--ease);
-}
 .search-modes,
 .search-actions,
 .search-submit,
@@ -90,6 +100,7 @@
    the entire panel scrolls so there is still room for a date or size range. */
 @media (min-height: 413px) {
     .search-panel:popover-open:has(.search-form),
+    .search-panel[inert]:has(.search-form),
     .search-form {
         display: flex;
         flex-direction: column;
@@ -112,13 +123,6 @@
 }
 .search-photos {
     border-block: 1px solid var(--edge);
-}
-/* Reserve the expanded space before the next Tab moves focus. Animating
-   height can push a focused checkbox below the scrollable area. */
-.search-photos::details-content {
-    transition:
-        opacity 120ms ease-out,
-        content-visibility 120ms allow-discrete;
 }
 .search-photos summary {
     cursor: pointer;

@@ -1,3 +1,4 @@
+import { arrive, fadeIn, useTabIndicator } from './motion';
 import { useConfirmation } from './Confirmation';
 import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
 import { BrowseFields, browseLabels } from './Browsing';
@@ -10,7 +11,7 @@ import {
     type Workspace,
 } from './navigation';
 import './settings.css';
-import { Button, Select, Icon, LoadError, PasswordInput } from './controls';
+import { Progress, Button, Select, Icon, LoadError, PasswordInput } from './controls';
 import { useState, useEffect, useLayoutEffect, useRef, type FormEvent } from 'react';
 import {
     Copy,
@@ -67,6 +68,7 @@ type Settings = {
     SessionHours: number;
     DefaultStorageLimit: number;
     UploadInactivityDays: number;
+    UploadRetries: number;
     ThumbnailCacheMB: number;
     RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
     Browsing: Profile['browsing'];
@@ -508,7 +510,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
     }
     return (
         <main className="onboard">
-            <section className="glass setup-card">
+            <section ref={arrive} className="glass setup-card">
                 <div className="between">
                     <Brand appearance={profile.appearance} />
                     <Themes />
@@ -520,7 +522,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                             aria-current={i === step ? 'step' : undefined}
                             className={i <= step ? 'reached' : ''}
                         >
-                            <span>{i < step ? <Check /> : i + 1}</span>
+                            <span>{i < step ? <Check ref={arrive} /> : i + 1}</span>
                             {label}
                         </li>
                     ))}
@@ -736,7 +738,8 @@ function serverChanges(initial: Settings, current: Settings) {
         General:
             Number(initial.SessionHours !== current.SessionHours) +
             Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
-            Number(initial.UploadInactivityDays !== current.UploadInactivityDays),
+            Number(initial.UploadInactivityDays !== current.UploadInactivityDays) +
+            Number(initial.UploadRetries !== current.UploadRetries),
         Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
         'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
         Browsing: changed(initial.Browsing, current.Browsing),
@@ -752,8 +755,14 @@ function ServerTabs({
     select: (tab: ServerTab) => void;
     changes: Record<ServerTab, number>;
 }) {
+    const indicator = useTabIndicator(active);
     return (
-        <div className="editor-switch server-tabs" role="tablist" aria-label="Server settings">
+        <div
+            ref={indicator}
+            className="editor-switch server-tabs"
+            role="tablist"
+            aria-label="Server settings"
+        >
             {serverTabs.map((tab, i) => (
                 <button
                     key={tab}
@@ -961,6 +970,13 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             saved.UploadInactivityDays,
             (x) => (x ? x + (x === 1 ? ' day' : ' days') : 'Off'),
         ),
+        UploadRetries: merge(
+            'Automatic upload retries',
+            base.UploadRetries,
+            mine.UploadRetries,
+            saved.UploadRetries,
+            (x) => (x ? x + (x === 1 ? ' retry' : ' retries') : 'Off'),
+        ),
         ThumbnailCacheMB: merge(
             'Thumbnail cache limit',
             base.ThumbnailCacheMB,
@@ -1117,7 +1133,7 @@ function ThumbnailJobs({
                             {job.checked.toLocaleString()} of {job.total.toLocaleString()} photos checked
                         </span>
                         {job.state === 'running' && !!job.total && (
-                            <progress aria-label="Thumbnail generation" value={job.checked} max={job.total} />
+                            <Progress aria-label="Thumbnail generation" value={job.checked} max={job.total} />
                         )}
                         <small>
                             {Math.max(0, job.total - job.checked).toLocaleString()} remaining ·{' '}
@@ -1293,7 +1309,7 @@ function ThumbnailCache({
                             )}
                         </div>
                         {status.limit > 0 && (
-                            <progress
+                            <Progress
                                 aria-label="Thumbnail cache usage"
                                 aria-valuetext={usage}
                                 max={status.limit}
@@ -1568,6 +1584,8 @@ export function ServerSettings({
             c.UploadInactivityDays > 3650
         )
             return problem('server', '[name=uploadInactivity]', 'Enter a whole number from 0 to 3,650 days.');
+        if (!Number.isInteger(c.UploadRetries) || c.UploadRetries < 0 || c.UploadRetries > 10)
+            return problem('server', '[name=uploadRetries]', 'Enter a whole number from 0 to 10 retries.');
         if (!Number.isInteger(c.ThumbnailCacheMB) || c.ThumbnailCacheMB < 0 || c.ThumbnailCacheMB > 1048576)
             return problem('server', '[name=thumbnailCache]', 'Enter a whole number from 0 to 1,048,576 MB.');
         for (const { key, max } of rawFields) {
@@ -1717,6 +1735,7 @@ export function ServerSettings({
                             changes={serverChanges(initial, c)}
                         />
                         <div
+                            ref={fadeIn}
                             className="stack settings server-panel"
                             role="tabpanel"
                             id="server-panel"
@@ -1758,6 +1777,32 @@ export function ServerSettings({
                                     <small>
                                         Applies to each account unless a group or user limit overrides it. Set
                                         overrides under Groups and Users.
+                                    </small>
+                                    <label>
+                                        Automatic upload retries
+                                        <input
+                                            name="uploadRetries"
+                                            type="number"
+                                            inputMode="numeric"
+                                            min={0}
+                                            max={10}
+                                            required
+                                            aria-describedby="upload-retries-hint"
+                                            aria-invalid={field === '[name=uploadRetries]' && !!error}
+                                            value={Number.isNaN(c.UploadRetries) ? '' : c.UploadRetries}
+                                            onChange={(e) => edit({ UploadRetries: e.target.valueAsNumber })}
+                                        />
+                                    </label>
+                                    <small id="upload-retries-hint">
+                                        {field === '[name=uploadRetries]' && error ? (
+                                            <span role="alert">{error}</span>
+                                        ) : (
+                                            <>
+                                                Choose 1–10 retries for temporary failures, or 0 to disable.
+                                                Each chunk has its own limit. Starting and verifying a file
+                                                share a separate limit.
+                                            </>
+                                        )}
                                     </small>
                                     <label>
                                         Inactive upload cleanup (days)

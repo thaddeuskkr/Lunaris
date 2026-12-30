@@ -1,3 +1,5 @@
+import { useDialog, DialogLayer } from './DialogLayer';
+
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { TriangleAlert } from 'lucide-react';
@@ -34,7 +36,7 @@ export function useFileReview() {
             });
         });
     }
-    return { review, dialog: question && <Review {...question} /> };
+    return { review, dialog: <DialogLayer>{question && <Review {...question} />}</DialogLayer> };
 }
 
 function Metadata({ label, entry }: { label: string; entry: Version }) {
@@ -63,11 +65,7 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
             ),
         );
     }
-    useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
+    useDialog(ref);
     const title = total
         ? total === 1
             ? 'Name already in use'

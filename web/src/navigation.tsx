@@ -1,3 +1,4 @@
+import { SidebarHighlight } from './SidebarNavigation';
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { tabTitle, withTabStatus } from './Branding';
@@ -296,6 +297,7 @@ export function SettingsLinks({ section, link, hint, modified }: Workspace & { h
                 data-modified={changes || undefined}
                 aria-description={changes ? 'Unsaved changes' : undefined}
             >
+                {hint && k === section && <SidebarHighlight />}
                 <Icon />
                 <span>{label}</span>
             </a>

@@ -1,0 +1,415 @@
+import { animate } from 'motion/mini';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
+
+export const preference = matchMedia('(prefers-reduced-motion: reduce)');
+export const reducedMotion = () => preference.matches;
+const settle: [number, number, number, number] = [0.22, 0.58, 0.26, 1];
+const panelEase: typeof settle = [0.28, 0.21, 0.23, 1];
+const depart: typeof settle = [0.28, 0.04, 0.65, 0.65];
+const running = new WeakMap<Element, Map<string, ReturnType<typeof animate>>>();
+
+type Surface = HTMLElement | SVGElement;
+type Frames = Record<string, [string, string, ...string[]]>;
+type Options = {
+    ease?: typeof settle | 'linear';
+    delay?: number;
+    pseudoElement?: string;
+    retain?: boolean;
+    nextFrame?: boolean;
+};
+
+export function finishMotion() {
+    for (const animation of document.getAnimations()) {
+        const effect = animation.effect;
+        if (effect instanceof KeyframeEffect && effect.target && running.has(effect.target))
+            animation.finish();
+    }
+}
+
+export function stop(el: Surface, property: string) {
+    const tracks = running.get(el);
+    tracks?.get(property)?.cancel();
+    tracks?.delete(property);
+    if (!tracks?.size) running.delete(el);
+}
+
+export function play(el: Surface, frames: Frames, duration: number, options: Options = {}) {
+    if (reducedMotion() && !running.has(el)) return;
+    const properties = Object.keys(frames);
+    const channel = (options.pseudoElement ?? '') + properties[0];
+    let tracks = running.get(el);
+    if (!tracks) running.set(el, (tracks = new Map()));
+    const previous = tracks.get(channel);
+    if (previous) {
+        const style = getComputedStyle(el, options.pseudoElement);
+        for (const key of properties) frames[key][0] = style.getPropertyValue(key);
+        previous.cancel();
+        tracks.delete(channel);
+    }
+    if (reducedMotion()) return;
+    const { retain, nextFrame, ...timing } = options;
+    const defer = nextFrame && !previous;
+    const controls = animate(el, frames, { duration, ease: settle, autoplay: !defer, ...timing });
+    tracks.set(channel, controls);
+    if (defer)
+        requestAnimationFrame(() => {
+            if (tracks.get(channel) === controls && !reducedMotion()) controls.play();
+        });
+    return controls.finished.then(() => {
+        if (tracks.get(channel) !== controls) return;
+        tracks.delete(channel);
+        if (!tracks.size) running.delete(el);
+        if (options.pseudoElement) controls.cancel();
+        else if (!retain) for (const key of properties) el.style.removeProperty(key);
+    });
+}
+
+export function fadeIn(el: Surface | null) {
+    if (el) void play(el, { opacity: ['0.42', '1'] }, 0.18, { nextFrame: true });
+}
+
+export function arrive(el: Surface | null) {
+    if (el)
+        void play(el, { opacity: ['0', '1'], transform: ['translateY(5px)', 'none'] }, 0.21, {
+            nextFrame: true,
+        });
+}
+
+export function useListingMotion(
+    ref: RefObject<HTMLElement | null>,
+    grid: boolean,
+    location: string,
+    rows: readonly unknown[] | undefined,
+) {
+    const order = useRef<Map<HTMLElement, DOMRect>>(null);
+    useLayoutEffect(() => {
+        const el = ref.current;
+        if (el) void play(el, { opacity: [grid ? '0.42' : '0.56', '1'] }, 0.19, { nextFrame: true });
+        return () => {
+            order.current = null;
+            if (el) movingGrids.get(el)?.();
+        };
+    }, [grid, location, ref]);
+    useLayoutEffect(() => {
+        const el = ref.current;
+        const starts = order.current;
+        order.current = null;
+        if (!el || !starts?.size || !el.clientHeight || !rows?.length || reducedMotion()) return;
+        movingGrids.get(el)?.();
+        reflowGrid(el, starts, 'sort', 0.255);
+    }, [rows, ref]);
+    return () => {
+        const el = ref.current;
+        if (el && !reducedMotion()) order.current = gridPositions(el);
+    };
+}
+
+export function useTabIndicator(selected: string | boolean) {
+    const root = useRef<HTMLDivElement>(null);
+    const previous = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+        const tab = root.current?.querySelector<HTMLElement>('[aria-selected=true], [aria-pressed=true]');
+        const from = previous.current;
+        previous.current = tab ?? null;
+        if (!tab || !from?.isConnected || from === tab || reducedMotion()) return;
+        const a = from.getBoundingClientRect();
+        const b = tab.getBoundingClientRect();
+        if (!b.width) return;
+        const start =
+            Math.abs(a.top - b.top) < 2
+                ? 'translateX(' + (a.left - b.left) + 'px) scaleX(' + a.width / b.width + ')'
+                : 'scaleX(0.65)';
+        void play(tab, { transform: [start, 'none'] }, 0.21, { pseudoElement: '::after', nextFrame: true });
+    }, [selected]);
+    return root;
+}
+
+export function useTurn(degrees: number) {
+    const ref = useRef<SVGSVGElement>(null);
+    const last = useRef(degrees);
+    useLayoutEffect(() => {
+        if (ref.current && last.current !== degrees)
+            void play(ref.current, { rotate: [last.current + 'deg', degrees + 'deg'] }, 0.19);
+        last.current = degrees;
+    }, [degrees]);
+    return ref;
+}
+
+export function surfaceMotion(el: HTMLElement, show: boolean, offset: string, duration = 0.19, delay = 0) {
+    const pair = (from: string, to: string): [string, string] => (show ? [from, to] : [to, from]);
+    return play(el, { opacity: pair('0', '1'), transform: pair(offset, 'none') }, show ? duration : 0.155, {
+        nextFrame: show,
+        ease: show ? settle : depart,
+        delay: show ? delay : 0,
+    });
+}
+
+export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
+    const pair = (closed: string, open: string): [string, string] => (show ? [closed, open] : [open, closed]);
+    if (el.classList.contains('folding-bar')) {
+        const inner = el.firstElementChild as HTMLElement;
+        return play(
+            el,
+            { height: pair('0px', inner.getBoundingClientRect().height + 'px'), opacity: pair('0', '1') },
+            show ? 0.22 : 0.18,
+            { ease: panelEase, nextFrame: true },
+        );
+    }
+    if (el.classList.contains('selection')) return surfaceMotion(el, show, 'translateY(5px)', 0.21);
+    if (el.classList.contains('second-pane')) {
+        if (el.parentElement?.hasAttribute('data-stacked'))
+            return surfaceMotion(el, show, 'translateY(12px)', 0.24);
+        return animatePanel(el, show);
+    }
+    if (el.classList.contains('preview-file-list')) {
+        return play(el, { '--panel-open': pair('0', '1'), opacity: pair('0', '1') }, show ? 0.255 : 0.21, {
+            nextFrame: true,
+            ease: panelEase,
+        });
+    }
+    if (el.classList.contains('details-slot')) {
+        const panel = el.querySelector<HTMLElement>('.inspector');
+        if (panel && !initial) return animatePanel(panel, show);
+        return;
+    }
+    if (el.classList.contains('subtree') || el.classList.contains('disclosure')) {
+        return play(
+            el,
+            { 'grid-template-rows': pair('0fr', '1fr'), opacity: pair('0', '1') },
+            show ? 0.225 : 0.175,
+            { nextFrame: true, ease: panelEase },
+        );
+    }
+    if (el.classList.contains('file-menu')) {
+        const sheet = el.dataset.side === 'sheet';
+        if (sheet && el.nextElementSibling instanceof HTMLElement)
+            void play(el.nextElementSibling, { opacity: pair('0', '1') }, show ? 0.205 : 0.155, {
+                nextFrame: show,
+            });
+        const offset = sheet ? 'translateY(32px)' : 'translateY(var(--menu-offset)) scale(0.987)';
+        return surfaceMotion(el, show, offset, sheet ? 0.26 : 0.19);
+    }
+    const wait = el.classList.contains('save-success') && el.parentElement?.querySelector('.save-bar[inert]');
+    return surfaceMotion(el, show, 'translateY(9px) scale(0.986)', 0.215, wait ? 0.085 : 0);
+}
+
+const movingGrids = new WeakMap<HTMLElement, () => void>();
+export const gridWindows = new WeakMap<HTMLElement, (columns: number, ready: () => void) => void>();
+
+function panelGrids(shell: Element) {
+    return Array.from(shell.querySelectorAll<HTMLElement>('.listing.grid-view')).filter(
+        (grid) => grid.clientHeight && grid.querySelector('.entry'),
+    );
+}
+
+function gridPositions(grid: HTMLElement) {
+    const positions = new Map<HTMLElement, DOMRect>();
+    for (const tile of grid.querySelectorAll<HTMLElement>(':scope > .entry'))
+        positions.set(tile, tile.getBoundingClientRect());
+    return positions;
+}
+
+type Movement = 'sort' | 'narrow' | 'widen';
+
+function animateTiles(
+    grid: HTMLElement,
+    starts: Map<HTMLElement, DOMRect>,
+    movement: Movement,
+    duration: number,
+    nextFrame: boolean,
+) {
+    const bounds = grid.getBoundingClientRect();
+    const visible = (rect?: DOMRect) => !!rect && rect.top < bounds.bottom && rect.bottom > bounds.top;
+    const ends = gridPositions(grid);
+    const list = grid.classList.contains('list-view');
+    // Deep in a folder, a column change can replace the entire visible page.
+    // Let new files enter nearby instead of flying through several screens.
+    const shared = Array.from(ends).some(([tile, to]) => visible(to) && visible(starts.get(tile)));
+    const effects = new Map<HTMLElement, ReturnType<typeof play>>();
+    for (const [tile, to] of ends) {
+        const from = shared ? starts.get(tile) : undefined;
+        if (!to.width || !to.height || (!visible(to) && !visible(from))) continue;
+        if (movement === 'sort') {
+            if (!visible(to)) continue;
+            if (from && from.top === to.top && from.left === to.left) continue;
+            if (!visible(from) || (list && from && Math.abs(from.top - to.top) > to.height * 1.5)) {
+                const step = (from && from.top < to.top ? -1 : 1) * to.height * 0.3;
+                effects.set(
+                    tile,
+                    play(
+                        tile,
+                        { transform: [`translateY(${step}px)`, 'none'], opacity: ['0', '1'] },
+                        duration,
+                        { ease: settle },
+                    ),
+                );
+                continue;
+            }
+        }
+        const x = from ? from.left - to.left + (from.width - to.width) / 2 : 0;
+        const y = from
+            ? from.top - to.top + (from.height - to.height) / 2
+            : (movement === 'narrow' ? -1 : 1) * to.height * 0.2;
+        const sx = from ? from.width / to.width : 1;
+        const sy = from ? from.height / to.height : 1;
+        const start = `translate(${x}px, ${y}px) scale(${sx}, ${sy})`;
+        const transform: Frames[string] = [start, 'none'];
+        if (movement === 'sort') {
+            if (!list) {
+                tile.dataset.wrapping = '';
+                transform.splice(1, 0, `translate(${x / 2 - y * 0.24}px, ${y / 2 + x * 0.14}px) scale(0.78)`);
+            }
+            effects.set(
+                tile,
+                play(tile, { transform, opacity: ['1', '0.38', '1'] }, duration, { ease: panelEase }),
+            );
+            continue;
+        }
+        if (Math.abs(y) > to.height * 0.5) {
+            tile.dataset.wrapping = '';
+            transform.splice(1, 0, `translate(${x / 2}px, ${y / 2}px) scale(0.8)`);
+        }
+        effects.set(tile, play(tile, { transform }, duration, { ease: panelEase, nextFrame }));
+    }
+    return effects;
+}
+
+function reflowGrid(
+    grid: HTMLElement,
+    starts: Map<HTMLElement, DOMRect>,
+    movement: Movement,
+    duration: number,
+    columns?: number,
+    panelDone?: Promise<void>,
+) {
+    let effects: ReturnType<typeof animateTiles> | undefined;
+    const clear = () => {
+        if (movingGrids.get(grid) !== clear) return;
+        movingGrids.delete(grid);
+        window.removeEventListener('resize', clear);
+        if (panelDone) grid.style.removeProperty('grid-template-columns');
+        grid.style.removeProperty('overflow-x');
+        if (!effects) return;
+        for (const tile of effects.keys()) {
+            stop(tile, 'transform');
+            delete tile.dataset.wrapping;
+        }
+    };
+    grid.style.overflowX = 'hidden';
+    movingGrids.set(grid, clear);
+    window.addEventListener('resize', clear);
+    void panelDone?.then(clear);
+    const move = () => {
+        if (movingGrids.get(grid) !== clear) return;
+        effects = animateTiles(grid, starts, movement, duration, !!panelDone);
+        if (!panelDone) void Promise.all(effects.values()).then(clear);
+    };
+    const update = gridWindows.get(grid);
+    if (update && columns) update(columns, move);
+    else move();
+}
+
+function moveGridTiles(panel: HTMLElement, open: boolean, duration: number, done: Promise<void>) {
+    const shell = panel.closest<HTMLElement>('.shell');
+    if (!shell) return;
+    const grids = panelGrids(shell).filter((grid) => !panel.contains(grid));
+    const description = shell.querySelector<HTMLElement>('.directory .folder-readme');
+    if (!grids.length && !description) return;
+    const height = description?.getBoundingClientRect().height;
+    const starts = grids.map(gridPositions);
+    for (const grid of grids) movingGrids.get(grid)?.();
+    // Resolve auto-fill once at the panels' destination widths. Lock only
+    // the tracks so the listing edge can still follow the sidebar.
+    shell.dataset.measurePanels = '';
+    const columns = grids.map((grid) => getComputedStyle(grid).gridTemplateColumns);
+    const target = description?.getBoundingClientRect().height;
+    delete shell.dataset.measurePanels;
+    if (description && height && target && height !== target)
+        void play(
+            description,
+            { height: [height + 'px', target + 'px'], overflow: ['clip', 'clip'] },
+            duration,
+            { ease: panelEase, nextFrame: true },
+        );
+    for (const [i, grid] of grids.entries()) grid.style.gridTemplateColumns = columns[i];
+    for (const [i, grid] of grids.entries())
+        reflowGrid(grid, starts[i], open ? 'narrow' : 'widen', duration, columns[i].split(' ').length, done);
+}
+
+export function useGridResizeMotion(ref: RefObject<HTMLElement | null>, width: number, dragging: boolean) {
+    const previous = useRef<Map<HTMLElement, string>>(null);
+    useLayoutEffect(() => {
+        if (reducedMotion()) {
+            previous.current = null;
+            return;
+        }
+        if (!previous.current) {
+            if (!dragging) return;
+            const shell = ref.current?.closest('.shell');
+            if (!shell) return;
+            previous.current = new Map(panelGrids(shell).map((grid) => [grid, '']));
+        }
+        for (const [grid, tracks] of previous.current) {
+            const next = getComputedStyle(grid).gridTemplateColumns;
+            previous.current.set(grid, next);
+            if (!tracks || next === tracks || grid.style.gridTemplateColumns) continue;
+            const before = tracks.split(' ').length;
+            const after = next.split(' ').length;
+            if (before === after) continue;
+            grid.style.gridTemplateColumns = tracks;
+            const starts = gridPositions(grid);
+            grid.style.removeProperty('grid-template-columns');
+            movingGrids.get(grid)?.();
+            reflowGrid(grid, starts, after < before ? 'narrow' : 'widen', 0.21, after);
+        }
+        if (!dragging) previous.current = null;
+    }, [ref, width, dragging]);
+}
+
+function animatePanel(el: HTMLElement, open: boolean, mobile = false) {
+    const time = open ? 0.29 : 0.245;
+    const timing = { ease: panelEase, nextFrame: true };
+    const pair = (closed: string, expanded: string): [string, string] =>
+        open ? [closed, expanded] : [expanded, closed];
+    if (mobile) {
+        if (el.previousElementSibling instanceof HTMLElement)
+            void play(el.previousElementSibling, { opacity: pair('0', '1') }, time, timing);
+        return play(
+            el,
+            { transform: pair('translateX(calc(-100% - var(--gap)))', 'translateX(0px)') },
+            time,
+            timing,
+        );
+    }
+    const info = el.querySelector<HTMLElement>('.storage-info');
+    if (info) void play(info, { 'grid-template-rows': pair('0fr', '1fr') }, time, timing);
+    const done = play(el, { '--panel-open': pair('0', '1') }, time, timing);
+    if (done && !el.matches('.directory[data-split] .inspector')) moveGridTiles(el, open, time, done);
+    return done;
+}
+
+export function useSidebarMotion(ref: RefObject<HTMLElement | null>, mobile: boolean, open: boolean) {
+    const previous = useRef({ mobile, open });
+    useLayoutEffect(() => {
+        const el = ref.current;
+        const last = previous.current;
+        previous.current = { mobile, open };
+        if (!el) return;
+        if (last.mobile !== mobile || reducedMotion()) {
+            stop(el, '--panel-open');
+            stop(el, 'transform');
+            return;
+        }
+        if (open === last.open) return;
+        el.dataset.moving = '';
+        const done = animatePanel(el, open, mobile);
+        let current = true;
+        done?.then(() => {
+            if (current) delete el.dataset.moving;
+        });
+        return () => {
+            current = false;
+            delete el.dataset.moving;
+        };
+    }, [ref, mobile, open]);
+}

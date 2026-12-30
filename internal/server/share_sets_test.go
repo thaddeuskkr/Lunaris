@@ -38,6 +38,7 @@ func TestShareSelection(t *testing.T) {
 		{"ids": ids, "id": ids[0]},
 		{"ids": ids, "permissions": guestWrite},
 		{"ids": ids, "permissions": guestDelete | guestRead},
+		{"ids": ids, "permissions": guestReview | guestRead},
 		{"ids": []string{ids[0], ids[0]}},
 		{"ids": []string{ids[0], page.FolderID}},
 		{"ids": []string{ids[0]}},

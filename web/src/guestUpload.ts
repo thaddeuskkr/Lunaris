@@ -5,7 +5,8 @@ import {
     readCancellation,
     saveCancellation,
 } from './cancellationStorage';
-import { digest, hexBytes, retry, uploadChunk, uploadParts } from './engine';
+import { digest, hexBytes, putChunk, uploadChunk, uploadParts } from './engine';
+import { fileDeadline, retries, withDeadline } from './transferRetry';
 
 type Status = { id: string; state: string; missing: number[] };
 const memory = new Map<string, string>();
@@ -24,13 +25,10 @@ function forget(key: string, secret: string) {
 
 async function cancelGuest(base: string, entry: string, saved: Cancellation) {
     const { key, query, secret } = saved;
-    const result = await retry(
-        () =>
-            api<{ state: 'cancelled' | 'done' }>(base + '/uploads' + query, undefined, 'DELETE', undefined, {
-                'X-Lunaris-Resume': secret,
-            }),
-        new AbortController().signal,
-        'cancel',
+    const result = await retries(new AbortController().signal, 2).run(() =>
+        api<{ state: 'cancelled' | 'done' }>(base + '/uploads' + query, undefined, 'DELETE', undefined, {
+            'X-Lunaris-Resume': secret,
+        }),
     );
     // Keep a completed receipt on reload, so reselecting the file still
     // confirms publication if the previous page never showed the outcome.
@@ -82,6 +80,7 @@ export async function submitGuest(
     file: File,
     signal: AbortSignal,
     progress: (s: string) => void,
+    limit = 6,
 ) {
     const query = params({ path, name: file.name });
     const chunk = uploadChunk(file.size);
@@ -127,39 +126,48 @@ export async function submitGuest(
     };
     signal.addEventListener('abort', cancel);
     try {
-        let job = await retry(
-            () => api<Status>(url + query, { size: file.size, chunk, hashes }, 'POST', signal, headers),
-            signal,
-            'guest',
+        const fileRetry = retries(signal, limit, 'file', progress);
+        const timeout = fileDeadline(file.size);
+        let job = await fileRetry.run(() =>
+            withDeadline(signal, timeout, (attempt) =>
+                api<Status>(url + query, { size: file.size, chunk, hashes }, 'POST', attempt, headers),
+            ),
         );
         const upload = url + '/' + job.id;
-        for (let attempt = 0; job.state !== 'done'; attempt++) {
+        const attempts = new Uint8Array(hashes.length);
+        for (let pass = 0; job.state !== 'done'; pass++) {
             signal.throwIfAborted();
-            if (attempt >= 4) throw new Error('Unable to verify the upload.');
+            if (pass) await fileRetry.wait(new Error('Unable to verify the upload.'));
             let received = parts.received(job.missing);
             const report = () => progress(bytes(received) + ' of ' + bytes(file.size) + ' saved');
             report();
+            // Stop assigning work after the first failure. A sibling PUT
+            // may still commit, so let it finish and preserve its offset.
+            // Explicit cancellation still aborts both workers immediately.
             let next = 0;
+            let failure: { error: unknown } | undefined;
             const worker = async () => {
-                while (next < job.missing.length) {
+                while (!failure && next < job.missing.length) {
                     const n = job.missing[next++],
                         blob = parts.part(n);
-                    await retry(
-                        () => api(upload + '/' + n + query, blob, 'PUT', signal, headers),
-                        signal,
-                        'guest',
+                    await retries(signal, limit, { index: n, attempts }, progress).run(() =>
+                        putChunk(job.id, n, blob, signal, { url, query, headers }),
                     );
+                    signal.throwIfAborted();
                     received += blob.size;
                     report();
                 }
             };
-            const results = await Promise.allSettled([worker(), worker()]);
-            for (const result of results) if (result.status === 'rejected') throw result.reason;
+            const stop = (error: unknown) => {
+                failure ??= { error };
+            };
+            await Promise.all([worker().catch(stop), worker().catch(stop)]);
+            if (failure) throw failure.error;
             progress('Verifying file…');
-            job = await retry(
-                () => api<Status>(upload + '/finish' + query, {}, 'POST', signal, headers),
-                signal,
-                'guest',
+            job = await fileRetry.run(() =>
+                withDeadline(signal, timeout, (attempt) =>
+                    api<Status>(upload + '/finish' + query, {}, 'POST', attempt, headers),
+                ),
             );
         }
     } catch (error) {

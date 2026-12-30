@@ -25,10 +25,11 @@ func TestGuestPermissions(t *testing.T) {
 	}
 	check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&path=private/team", nil, 200).Body.Bytes(), &page))
 	folder, file := page.FolderID, page.Items[1].ID
-	for _, bad := range []int{0, -1, 16, 31} {
+	for _, bad := range []int{0, -1, guestReview, guestReview | guestGet, 32, 63} {
 		f.call("POST", "shares", object{"id": folder, "permissions": bad}, 400)
 	}
 	f.call("POST", "shares", object{"id": file, "permissions": guestWrite}, 400)
+	f.call("POST", "shares", object{"id": file, "permissions": guestRead | guestReview}, 400)
 	id, link := f.shareLink(folder, "")
 	// Simulate a database from before per-link permissions.
 	run(f.s.db, "DROP TABLE share_permissions")

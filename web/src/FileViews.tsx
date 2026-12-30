@@ -1,3 +1,6 @@
+import { usePresence } from './Reveal';
+import { DialogLayer } from './DialogLayer';
+import { arrive, fadeIn, useListingMotion } from './motion';
 import { WindowedRows, focusRow } from './Listing';
 import { FileLabel, type NameHint } from './FileLabel';
 export { FileLabel, nameHints } from './FileLabel';
@@ -14,6 +17,8 @@ import {
     useState,
 } from 'react';
 import { Compare, Histogram } from './Compare';
+import { PreviewFileList, usePreviewFiles } from './PreviewFileList';
+import { ImagePreview, type ImageZoom, useImageZoom, ZoomControls } from './ImagePreview';
 import {
     Images,
     ChartNoAxesColumn,
@@ -22,9 +27,6 @@ import {
     ChevronRight,
     Download,
     Info,
-    Maximize,
-    Minus,
-    Plus,
     RotateCw,
     X,
 } from 'lucide-react';
@@ -39,20 +41,29 @@ import { ArchivePreview, archiveType } from './ArchivePreview';
 import { TextPreview } from './TextPreview';
 
 // A floating toolbar must leave enough scroll range to uncover the last item.
-export function measureSelection(bar: HTMLDivElement | null) {
-    const area = bar?.parentElement;
-    if (!bar || !area) return;
-    const measure = () => {
-        // The viewer hides the listing. Keep its scroll range until focus returns.
-        if (bar.offsetHeight) area.style.setProperty('--selection-height', bar.offsetHeight + 'px');
-    };
-    const observer = new ResizeObserver(measure);
-    measure();
-    observer.observe(bar);
-    return () => {
-        observer.disconnect();
-        area.style.removeProperty('--selection-height');
-    };
+export function SelectionBar({ children, ...attributes }: ComponentProps<'div'>) {
+    const { value, props } = usePresence(children);
+    useLayoutEffect(() => {
+        const bar = props.ref.current;
+        const area = bar?.parentElement;
+        if (!bar || !area) return;
+        const measure = () => {
+            // The viewer hides the listing. Keep its scroll range until focus returns.
+            if (bar.offsetHeight) area.style.setProperty('--selection-height', bar.offsetHeight + 'px');
+        };
+        const observer = new ResizeObserver(measure);
+        measure();
+        observer.observe(bar);
+        return () => {
+            observer.disconnect();
+            area.style.removeProperty('--selection-height');
+        };
+    }, [!!value]);
+    return value ? (
+        <div {...attributes} {...props}>
+            {value}
+        </div>
+    ) : null;
 }
 
 // The listing is size-contained. In a phone split, let its first grid row
@@ -174,6 +185,30 @@ function ResultParent({ path, group }: { path: string; group?: number }) {
     );
 }
 
+export function useSortedListing(
+    root: RefObject<HTMLDivElement | null>,
+    grid: boolean,
+    location: string,
+    items: Item[],
+    total: number,
+    loading: boolean,
+) {
+    const [prior, retain] = useState<{ location: string; items: Item[]; total: number }>();
+    const sorting = prior?.location === location;
+    const pending = sorting && loading && !items.length ? prior : undefined;
+    const displayed = pending?.items ?? items;
+    const windowed = (pending?.total ?? total) > 500;
+    const capture = useListingMotion(root, grid, location, displayed);
+    useLayoutEffect(() => {
+        if (!loading || !sorting) retain(undefined);
+    }, [loading, location]);
+    function captureOrder() {
+        capture();
+        if (items.length) retain({ location, items, total });
+    }
+    return { displayed, windowed, sorting, captureOrder };
+}
+
 // Keep the mounted rows for scroll and focus restoration, but don't recreate
 // hundreds of hidden controls and handlers on each step through the viewer.
 // Always render with fresh handlers when the listing becomes visible again.
@@ -293,6 +328,7 @@ export function NameEditor({
     }, []);
     return (
         <form
+            ref={arrive}
             className="row entry name-editor chosen"
             aria-label={item ? 'Rename' : dir ? 'New folder' : playlist ? 'New playlist' : 'New file'}
             onContextMenu={(e) => e.stopPropagation()}
@@ -588,6 +624,41 @@ type ViewerProps = {
     editMarkings: EditMarkings;
 };
 export function Viewer({
+    files,
+    more,
+    loading,
+    error,
+    ...props
+}: ViewerProps & {
+    files: Item[];
+    more?: () => void;
+    loading: boolean;
+    error?: string;
+}) {
+    const list = usePreviewFiles();
+    const canBrowse = files.length > 1 || !!more;
+    return (
+        <div className="preview-layout">
+            <ViewerBody {...props} listButton={canBrowse && list.button} />
+            <DialogLayer>
+                {canBrowse && list.mounted && (
+                    <PreviewFileList
+                        list={list}
+                        files={files}
+                        current={props.file}
+                        choose={(index) => props.step(index - props.index)}
+                        more={more}
+                        loading={loading}
+                        error={error}
+                    />
+                )}
+            </DialogLayer>
+        </div>
+    );
+}
+
+function ViewerBody({
+    listButton,
     file: original,
     opened,
     back,
@@ -602,7 +673,7 @@ export function Viewer({
     editMarkings,
     play,
     changed,
-}: ViewerProps) {
+}: ViewerProps & { listButton: ReactNode }) {
     const [alternate, switchFile] = useState('');
     const [histogram, display] = useState(false),
         [comparing, compare] = useState(false);
@@ -612,12 +683,10 @@ export function Viewer({
     const pair = original.Photo?.Pair;
     const file = alternate === original.ID && pair ? pair : original;
     const other = file === original ? pair : original;
-    const [image, adjust] = useState({ id: file.ID, zoom: 1 });
+    const zoom = useImageZoom(file.ID);
     const [currentSize, measure] = useState<{ id: string; size: number }>();
-    const zoom = image.id === file.ID ? image.zoom : 1;
-    const scale = (zoom: number) => adjust({ id: file.ID, zoom });
     return (
-        <section className="viewer" tabIndex={-1} aria-label="File viewer">
+        <section ref={arrive} className="viewer" tabIndex={-1} aria-label="File viewer">
             <div className="between flex-wrap viewer-heading">
                 {back}
                 <div className="min-w-0 flex-1 basis-20">
@@ -649,6 +718,7 @@ export function Viewer({
                         <Download />
                         <span>Download</span>
                     </Button>
+                    {listButton}
                     {drawer}
                 </div>
             </div>
@@ -662,7 +732,7 @@ export function Viewer({
                 />
             ) : (
                 <Preview
-                    key={file.ID}
+                    key={kind(file.Name, true) === 'image' ? 'image' : file.ID}
                     file={file}
                     play={play}
                     changed={changed}
@@ -679,7 +749,9 @@ export function Viewer({
             {histogram && kind(file.Name, true) === 'image' && (
                 <Histogram key={'histogram:' + file.ID} file={file} />
             )}
-            {comparing && other && <Compare files={[file, other]} close={() => compare(false)} />}
+            <DialogLayer>
+                {comparing && other && <Compare files={[file, other]} close={() => compare(false)} />}
+            </DialogLayer>
             {original.Photo && <MarkingEditor viewer items={[original]} edit={editMarkings} />}
             <footer>
                 <span>{bytes(currentSize?.id === file.ID ? currentSize.size : file.Size)}</span>
@@ -711,19 +783,7 @@ export function Viewer({
                             aria-pressed={histogram}
                             onClick={() => display(!histogram)}
                         />
-                        <Icon
-                            label="Zoom out"
-                            icon={Minus}
-                            disabled={zoom <= 0.5}
-                            onClick={() => scale(zoom - 0.25)}
-                        />
-                        <Icon label="Fit image" icon={Maximize} onClick={() => scale(1)} />
-                        <Icon
-                            label="Zoom in"
-                            icon={Plus}
-                            disabled={zoom >= 4}
-                            onClick={() => scale(zoom + 0.25)}
-                        />
+                        <ZoomControls zoom={zoom} />
                     </div>
                 )}
             </footer>
@@ -742,7 +802,7 @@ export function Preview({
 }: {
     fallback?: ReactNode;
     file: Item;
-    zoom: number;
+    zoom: ImageZoom;
     source?: string;
     play?: Play;
     changed?: () => void;
@@ -757,6 +817,7 @@ export function Preview({
         src = base + url;
     const [text, set] = useState('Loading…'),
         [error, fail] = useState('');
+    useLayoutEffect(() => fail(''), [src]);
     const mediaError = () => fail('Unable to preview this file.');
     useEffect(() => {
         if (k !== 'text' || !file.Size || changed) return;
@@ -770,16 +831,14 @@ export function Preview({
         return () => c.abort();
     }, [url, file.Size, changed]);
     return (
-        <div className="preview">
+        <div ref={k === 'image' ? undefined : fadeIn} className="preview">
             {error ? (
                 <div className="media-info">
                     <p role="alert">{error}</p>
                     {!source && k === 'image' && fallback}
                 </div>
             ) : k === 'image' ? (
-                <div className="zoom-area" style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}>
-                    <img src={src} alt={file.Name} onError={mediaError} />
-                </div>
+                <ImagePreview src={src} name={file.Name} zoom={zoom} onError={mediaError} />
             ) : k === 'video' && play && !source ? (
                 <VideoPreview file={file} play={play} />
             ) : k === 'audio' && play && !source ? (

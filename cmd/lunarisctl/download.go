@@ -139,13 +139,21 @@ func (c *client) download(ctx context.Context, id, destination string) error {
 		return fmt.Errorf("%s: %w", part, err)
 	}
 	var modified time.Time
-	err = retry(ctx, false, func() error {
+	budget := retryBudget{limit: 4}
+	restart := false
+	err = budget.retry(ctx, false, func() error {
 		headers := http.Header{}
-		if cp.Saved > 0 {
+		if cp.Saved > 0 && !restart {
 			headers.Set("Range", fmt.Sprintf("bytes=%d-", cp.Saved))
 			headers.Set("If-Range", cp.ETag)
 		}
-		r, err := c.request(ctx, "GET", "files/"+url.PathEscape(id), nil, 0, headers)
+		endpoint := "files/" + url.PathEscape(id)
+		r, err := c.request(ctx, "GET", endpoint, nil, 0, headers)
+		if status(err) == http.StatusRequestedRangeNotSatisfiable && headers.Get("Range") != "" {
+			// Keep the checkpoint until the replacement response is validated.
+			restart = true
+			r, err = c.request(ctx, "GET", endpoint, nil, 0, nil)
+		}
 		if err != nil {
 			return err
 		}
@@ -176,6 +184,7 @@ func (c *client) download(ctx context.Context, id, destination string) error {
 			}
 			sum.Reset()
 			cp = checkpoint{ETag: tag, Total: r.ContentLength}
+			restart = false
 		}
 		modified, _ = http.ParseTime(r.Header.Get("Last-Modified"))
 		fmt.Fprintf(c.stderr, "Receiving %q from byte %d of %d\n", destination, cp.Saved, cp.Total)

@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDialog } from './DialogLayer';
+
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, Pencil } from 'lucide-react';
 import { api, request, ApiError, message } from './api';
@@ -121,11 +123,7 @@ export function BatchRename({
         show(undefined);
         limit(100);
     }
-    useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
+    useDialog(ref);
     useEffect(() => {
         if (!settings.template.trim() || (numbered && (!settings.start || !settings.digits))) return;
         const controller = new AbortController();

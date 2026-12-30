@@ -1,32 +1,35 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { reveal } from './motion';
 
-// Keep the outgoing content only for its CSS exit. A reversal cancels the
-// pending unmount, and reduced motion needs no timer or transitionend event.
 export function usePresence<T>(value: T, stacked = false) {
     const ref = useRef<HTMLDivElement>(null);
+    const mounted = useRef(false);
     const [last, setLast] = useState({ value, stacked });
+    const visible = !!value;
+    if (value && (last.value !== value || last.stacked !== stacked)) setLast({ value, stacked });
     useLayoutEffect(() => {
-        if (value) {
-            setLast({ value, stacked });
-            return;
-        }
+        const initial = !mounted.current;
+        mounted.current = true;
         if (!ref.current) return;
+        const done = reveal(ref.current, visible, initial);
+        if (visible) return;
         let cancelled = false;
-        const transitions = ref.current.getAnimations();
-        Promise.allSettled(transitions.map((t) => t.finished)).then(() => {
+        const clear = () => {
             if (!cancelled) setLast({ value, stacked });
-        });
+        };
+        if (done) void done.then(clear);
+        else clear();
         return () => {
             cancelled = true;
         };
-    }, [value, stacked]);
+    }, [visible]);
     return {
         value: value || last.value,
         props: {
             ref,
-            inert: !value,
-            'aria-hidden': !value || undefined,
-            'data-stacked': (value ? stacked : last.stacked) || undefined,
+            inert: !visible,
+            'aria-hidden': !visible || undefined,
+            'data-stacked': (visible ? stacked : last.stacked) || undefined,
         },
     };
 }
@@ -44,6 +47,15 @@ export function Reveal({
     return value ? (
         <div {...props} className={className}>
             {children}
+        </div>
+    ) : null;
+}
+
+export function FoldingBar({ children }: { children: ReactNode }) {
+    const { value, props } = usePresence(children);
+    return value ? (
+        <div className="folding-bar" {...props}>
+            <div>{value}</div>
         </div>
     ) : null;
 }

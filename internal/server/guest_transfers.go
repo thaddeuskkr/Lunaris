@@ -41,6 +41,14 @@ func (s *Server) guestTransferRoutes() {
 		})
 	}
 	route("POST "+base, s.guestStart)
+	route("GET "+base+"/{id}/{index}", func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		j, done := s.guestJob(r, g)
+		if done {
+			respond(w, object{"id": r.PathValue("id"), "state": "done", "confirmed": true, "writing": false, "version": 0})
+			return
+		}
+		s.chunkStatus(w, j, r.PathValue("index"))
+	})
 	route("PUT "+base+"/{id}/{index}", s.guestPart)
 	route("POST "+base+"/{id}/finish", s.guestFinish)
 	route("DELETE "+base, s.guestCancel)
@@ -143,7 +151,7 @@ func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget
 	n, err := strconv.Atoi(r.PathValue("index"))
 	require(err == nil && n >= 0 && n < j.count(), 400, "Invalid chunk")
 	s.checkReservation(r.Context(), g.link.owner, g.drive, j)
-	s.writeChunk(w, r, g.drive, j, n, func() {
+	s.writeChunk(b, g.drive, j, n, func() {
 		s.withGuest(w, r, guestWrite, func(fresh guestTarget) {
 			s.guestJob(r, fresh)
 			s.checkReservation(r.Context(), fresh.link.owner, fresh.drive, j)

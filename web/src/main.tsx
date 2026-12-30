@@ -1,3 +1,6 @@
+import { MotionConfig } from 'motion/react';
+import { arrive, play, reducedMotion } from './motion';
+import { installInteractions } from './interactions';
 import { paletteStyle, wallpaperStyle } from './palette';
 import { LoginHeading, applyMetadata, branding, ProviderLabel, SchemeProvider, useScheme } from './Branding';
 import { Button, Icon, ActionLink, LoadError } from './controls';
@@ -42,7 +45,7 @@ function Login({
             <div className="absolute top-6 right-6">
                 <Themes />
             </div>
-            <div className="glass login-card">
+            <div ref={arrive} className="glass login-card">
                 <LoginHeading brand={brand} />
                 {initialName !== undefined && (
                     <p role="status" className="setup-complete">
@@ -124,6 +127,7 @@ function Login({
     );
 }
 function App() {
+    useLayoutEffect(installInteractions, []);
     // Native fields and script-driven focus can match :focus-visible after a click.
     // Capture before focus moves, including in dialogs and menus outside the workspace.
     useEffect(() => {
@@ -193,7 +197,7 @@ function App() {
                     s = document.documentElement.style;
                 if (p.user.ID) {
                     document.documentElement.dataset.theme = p.preferences.theme;
-                    engine.configure(p.preferences.transfers);
+                    engine.configure(p.preferences.transfers, p.uploadRetries);
                 }
                 for (const key of ['--font', '--heading-font']) s.removeProperty(key);
                 for (const [key, value] of Object.entries(paletteStyle(a))) s.setProperty(key, value);
@@ -293,8 +297,17 @@ function Workspace({ profile, reload }: { profile: Profile; reload: () => void }
         return <LinkNotice back>That item is unavailable or you don’t have access.</LinkNotice>;
     return <Browser profile={profile} reload={reload} initialVolume={volume} initialItem={target?.item} />;
 }
+window.setTimeout(() => {
+    const status = document.querySelector<HTMLElement>('#root:empty + .startup');
+    if (!status) return;
+    if (reducedMotion()) status.style.opacity = '1';
+    else void play(status, { opacity: ['0', '1'] }, 0.16, { retain: true });
+}, 450);
+
 createRoot(document.getElementById('root')!).render(
-    <SchemeProvider>
-        <App />
-    </SchemeProvider>,
+    <MotionConfig reducedMotion="user">
+        <SchemeProvider>
+            <App />
+        </SchemeProvider>
+    </MotionConfig>,
 );

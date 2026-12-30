@@ -1,3 +1,4 @@
+import { fadeIn } from './motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { History, RotateCcw, Trash2, RefreshCw, Folder, File } from 'lucide-react';
 import { api, bytes, message, params, type Volume } from './api';
@@ -56,13 +57,13 @@ export function DriveHistory({
         [busy, working] = useState(false);
     const [selected, select] = useState(() => new Set<string>());
     const [problems, setProblems] = useState(() => new Map<string, string>());
-    const { ask, dialog } = useConfirmation();
+    const { ask, dialog, reviewing } = useConfirmation();
     const request = useRef<AbortController | undefined>(undefined);
     const content = useRef<HTMLDivElement>(null);
     const pendingFocus = useRef<{ index: number; action: 'restore' | 'purge' | 'more' } | null>(null);
     useLayoutEffect(() => {
         const pending = pendingFocus.current;
-        if (!pending || dialog || busy || loading || !content.current) return;
+        if (!pending || reviewing || busy || loading || !content.current) return;
         pendingFocus.current = null;
         // WebKit may return focus to the history pane when a dialog closes.
         // Never pull it back from another control, such as the search field.
@@ -81,7 +82,7 @@ export function DriveHistory({
             if (button) return button.focus();
         }
         content.current.querySelector<HTMLElement>('[data-history-fallback]')?.focus();
-    }, [page, busy, loading, dialog]);
+    }, [page, busy, loading, reviewing]);
     async function load(before?: number) {
         if (!volume) return;
         request.current?.abort();
@@ -195,7 +196,7 @@ export function DriveHistory({
     const counts = new Map<string, number>();
     for (const item of page?.items ?? []) counts.set(copyKey(item), (counts.get(copyKey(item)) ?? 0) + 1);
     return (
-        <div className="admin-page" tabIndex={-1}>
+        <div ref={fadeIn} className="admin-page" tabIndex={-1}>
             <div className="admin-content drive-history" ref={content}>
                 <div className="titlebar">
                     <div className="heading">

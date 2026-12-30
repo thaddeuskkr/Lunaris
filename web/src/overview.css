@@ -51,6 +51,13 @@
 .monitor-row > div {
     min-width: 0;
 }
+.monitor-row:has([role='alert']) {
+    flex-wrap: wrap;
+}
+.monitor-row small[role='alert'] {
+    max-width: 60ch;
+    color: var(--error);
+}
 .monitor-row + .monitor-row,
 .monitor h3 + .monitor-row {
     border-top: 1px solid var(--edge);

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -87,6 +89,47 @@ func TestFileJobs(t *testing.T) {
 		t.Fatal("deleted changed file")
 	}
 }
+func TestJobFailureDetails(t *testing.T) {
+	f := setup(t)
+	for _, name := range []string{"first.txt", "private-name.txt"} {
+		check(os.WriteFile(f.file(name), []byte(name), 0600))
+	}
+	del := f.reviewed(f.op("delete", "first.txt", "private-name.txt"))
+	var id string
+	func() {
+		f.s.mu.Lock()
+		defer f.s.mu.Unlock()
+		id = f.post("jobs", taskRequest{Operation: del})
+		check(os.WriteFile(f.file("private-name.txt"), []byte("replacement"), 0600))
+	}()
+	f.taskState(id, "failed")
+	f.restart()
+	var jobs []struct {
+		Done                    int
+		Label, StoppedAt, Error string
+	}
+	check(json.Unmarshal(f.call("GET", "jobs", nil, 200).Body.Bytes(), &jobs))
+	if len(jobs) != 1 || jobs[0].Done != 1 || jobs[0].Label != "first.txt" || jobs[0].StoppedAt != "private-name.txt" || !strings.Contains(jobs[0].Error, "Source changed") {
+		t.Fatal(jobs)
+	}
+	for _, want := range []string{"The source changed", "Check the server logs"} {
+		body := f.call("GET", "jobs?admin=1", nil, 200).Body.String()
+		if !strings.Contains(body, want) || strings.Contains(body, ".txt") || strings.Contains(body, `"error"`) || strings.Contains(body, `"label"`) || strings.Contains(body, "stoppedAt") {
+			t.Fatal(body)
+		}
+		run(f.s.db, "UPDATE background_jobs SET error=? WHERE id=?", "Permission denied: /private-name.txt", id)
+	}
+}
+
+func TestStorageFaults(t *testing.T) {
+	for err, want := range map[error]int{syscall.EDQUOT: 507, syscall.ENOSPC: 507, syscall.EROFS: 403} {
+		f := asFault(&os.PathError{Op: "write", Path: "private-name.txt", Err: err})
+		if f.Code != want || strings.Contains(f.Message, ".txt") || strings.Contains(adminJobFailure(f.Message), "Check the server logs") {
+			t.Fatal(f)
+		}
+	}
+}
+
 func TestPreparedArchive(t *testing.T) {
 	f := setup(t)
 	check(os.Mkdir(f.file("folder"), 0700))

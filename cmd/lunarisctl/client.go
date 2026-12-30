@@ -24,6 +24,7 @@ type client struct {
 	http          *http.Client
 	out, stderr   io.Writer
 	credential    os.FileInfo
+	uploadRetries *int
 }
 
 func newClient(out, stderr io.Writer) (*client, error) {
@@ -97,30 +98,45 @@ func status(err error) int {
 	}
 	return 0
 }
-func retry(ctx context.Context, chunk bool, fn func() error) error {
-	var err error
-	for i := 0; i < 5; i++ {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After((100 * time.Millisecond) << (i - 1)):
-			}
-		}
+
+type retryBudget struct {
+	limit, used int
+}
+
+func (b *retryBudget) wait(ctx context.Context, err error) error {
+	if b.used >= b.limit {
+		return err
+	}
+	delay := min(8*time.Second, (100*time.Millisecond)<<b.used)
+	b.used++
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
+	}
+}
+
+func (b *retryBudget) retry(ctx context.Context, chunk bool, fn func() error) error {
+	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err = fn()
+		err := fn()
 		if err == nil {
 			return nil
 		}
 		code := status(err)
 		var netErr net.Error
-		if !(code == 408 || code == 429 || code >= 500 || chunk && code == 422 || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
-			break
+		temporary := code == 408 || code == 429 && !strings.Contains(err.Error(), "Hourly upload limit reached") ||
+			code >= 500 && code != 501 && code != 505 && code != 507 || chunk && code == 422
+		if !(temporary || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)) {
+			return err
+		}
+		if err := b.wait(ctx, err); err != nil {
+			return err
 		}
 	}
-	return err
 }
 
 func (c *client) request(ctx context.Context, method, endpoint string, body io.Reader, size int64, headers http.Header) (*http.Response, error) {
@@ -166,6 +182,14 @@ func (c *client) request(ctx context.Context, method, endpoint string, body io.R
 }
 
 func (c *client) api(ctx context.Context, method, endpoint string, payload, result any) error {
+	var budget *retryBudget
+	if method == "GET" {
+		budget = &retryBudget{limit: 4}
+	}
+	return c.jsonRequest(ctx, method, endpoint, payload, result, nil, budget)
+}
+
+func (c *client) jsonRequest(ctx context.Context, method, endpoint string, payload, result any, headers http.Header, budget *retryBudget) error {
 	var data []byte
 	var err error
 	if payload != nil {
@@ -179,7 +203,7 @@ func (c *client) api(ctx context.Context, method, endpoint string, payload, resu
 		if payload != nil {
 			body = bytes.NewReader(data)
 		}
-		r, err := c.request(ctx, method, endpoint, body, int64(len(data)), nil)
+		r, err := c.request(ctx, method, endpoint, body, int64(len(data)), headers)
 		if err != nil {
 			return err
 		}
@@ -201,8 +225,8 @@ func (c *client) api(ctx context.Context, method, endpoint string, payload, resu
 		return json.Unmarshal(b, result)
 	}
 	// Only retry requests whose result can be safely recovered.
-	if method == "GET" || strings.HasPrefix(endpoint, "uploads") {
-		return retry(ctx, false, call)
+	if budget != nil {
+		return budget.retry(ctx, false, call)
 	}
 	return call()
 }

@@ -495,7 +495,12 @@ func (s *Server) fileRoutes() {
 		f, e := v.Root.Open(p)
 		check(e)
 		defer f.Close()
-		serve(w, r, p, st, f, r.URL.Query().Has("preview"))
+		// Bind the range validator to the file we actually opened. A
+		// replacement between inspection and open must not extend an old prefix.
+		opened, e := f.Stat()
+		check(e)
+		require(opened.Mode().IsRegular() && os.SameFile(st, opened), 409, "File changed before download")
+		serve(w, r, p, opened, f, r.URL.Query().Has("preview"))
 		if r.Method == "GET" && !r.URL.Query().Has("preview") {
 			s.auditFile(v, u.ID, "download", p, "")
 		}

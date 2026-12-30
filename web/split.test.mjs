@@ -146,7 +146,8 @@ await exercise('pane-controls', async ({ p, api, url, vid, storage, other, volum
     await feedback.getByText('Project.txt ready to copy').waitFor();
     await btn('Cancel', feedback).tap();
     await feedback.waitFor({ state: 'hidden' });
-    assert.equal(await phone.locator('.clipboard').count(), 0);
+    assert.equal(await phone.getByRole('button', { name: 'Cancel paste' }).count(), 0);
+    await phone.locator('.clipboard').waitFor({ state: 'detached' });
     await btn('Search second pane', phone).tap();
     await btn('Grid view', phone.locator('.titlebar')).tap();
     await btn('Grid view', secondary).tap();

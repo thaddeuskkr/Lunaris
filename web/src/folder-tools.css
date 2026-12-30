@@ -202,9 +202,6 @@
     border-radius: 0.75rem;
     box-shadow: 0 0.5rem 1.6rem var(--shadow);
 }
-#recent-actions:popover-open {
-    animation: arrive 160ms var(--ease);
-}
 #recent-actions small,
 .column-help {
     color: var(--muted);

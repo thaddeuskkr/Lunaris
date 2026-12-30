@@ -1,3 +1,4 @@
+import { play } from './motion';
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
     Eye,
@@ -10,6 +11,18 @@ import {
     type LucideIcon,
 } from 'lucide-react';
 
+export function useMediaQuery(query: string) {
+    const [matches, update] = useState(() => matchMedia(query).matches);
+    useLayoutEffect(() => {
+        const media = matchMedia(query);
+        const resize = () => update(media.matches);
+        resize();
+        media.addEventListener('change', resize);
+        return () => media.removeEventListener('change', resize);
+    }, [query]);
+    return matches;
+}
+
 const noticeIcons = { success: CircleCheck, info: Info, warning: TriangleAlert, error: CircleAlert };
 export type NoticeStatus = keyof typeof noticeIcons;
 
@@ -18,11 +31,43 @@ export function NoticeIcon({ status }: { status: NoticeStatus }) {
     return <Glyph className="notice-icon" data-status={status} aria-hidden="true" />;
 }
 
+export function Progress({
+    value,
+    max = 1,
+    ...props
+}: Omit<ComponentProps<'progress'>, 'value' | 'max'> & { value?: number; max?: number }) {
+    const fill =
+        value === undefined ? undefined : Math.min(100, Math.max(0, (100 * value) / (max || 1))) + '% 100%';
+    const last = useRef(fill);
+    const ref = useRef<HTMLProgressElement>(null);
+    useLayoutEffect(() => {
+        if (ref.current && fill && last.current && fill !== last.current)
+            void play(ref.current, { 'background-size': [last.current, fill] }, 0.14, {
+                ease: 'linear',
+                retain: true,
+            });
+        last.current = fill;
+    }, [fill]);
+    return <progress {...props} ref={ref} max={max} value={value} style={{ backgroundSize: fill }} />;
+}
+
 export function ProgressRing({ percent }: { percent: number }) {
+    const circle = useRef<SVGCircleElement>(null);
+    const previous = useRef(percent);
+    useLayoutEffect(() => {
+        if (circle.current && previous.current !== percent)
+            void play(
+                circle.current,
+                { 'stroke-dasharray': [previous.current + ' 100', percent + ' 100'] },
+                0.14,
+                { ease: 'linear' },
+            );
+        previous.current = percent;
+    }, [percent]);
     return (
         <svg className="progress-ring" viewBox="0 0 36 36" aria-hidden="true">
             <circle cx="18" cy="18" r="16" />
-            <circle cx="18" cy="18" r="16" pathLength="100" strokeDasharray={percent + ' 100'} />
+            <circle ref={circle} cx="18" cy="18" r="16" pathLength="100" strokeDasharray={percent + ' 100'} />
         </svg>
     );
 }
@@ -249,9 +294,20 @@ export function Segments<T extends string>({ label, choices, value, onChange }: 
         0,
         choices.findIndex((choice) => choice.value === value),
     );
+    const indicator = useRef<HTMLSpanElement>(null);
+    const position = 'translateX(' + index * 100 + '%)';
+    const last = useRef(position);
+    useLayoutEffect(() => {
+        if (indicator.current && position !== last.current)
+            void play(indicator.current, { transform: [last.current, position] }, 0.225, {
+                retain: true,
+                nextFrame: true,
+            });
+        last.current = position;
+    }, [position]);
     return (
         <div role="group" className="segments" aria-label={label}>
-            <span aria-hidden="true" style={{ transform: 'translateX(' + index * 100 + '%)' }} />
+            <span ref={indicator} aria-hidden="true" style={{ transform: position }} />
             {choices.map((choice) => (
                 <Icon
                     key={choice.value}

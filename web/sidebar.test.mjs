@@ -86,3 +86,104 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         await p.getByLabel('Toggle sidebar').click();
     }
 });
+
+await exercise('sidebar-navigation', async ({ p, url, vid }) => {
+    await p.emulateMedia({ colorScheme: 'dark', reducedMotion: 'no-preference' });
+    await p.goto(url + '/drive/' + vid);
+    const sidebar = p.locator('#sidebar');
+    const page = sidebar.locator('.sidebar-page:not([inert])');
+    const account = sidebar.locator('.person');
+    const menu = p.locator('#account-menu');
+    const link = (name) => page.getByRole('link', { name, exact: true });
+    await page.locator('.nav .sidebar-highlight').waitFor();
+    const anchor = await account.boundingBox();
+
+    async function select(name, reduced = false) {
+        const moved = await link(name).evaluate(async (row) => {
+            const top = (el) => el.getBoundingClientRect().top;
+            const from = top(row.closest('nav').querySelector('.sidebar-highlight'));
+            row.click();
+            let between = false;
+            for (let i = 0; i < 90; i++) {
+                await new Promise(requestAnimationFrame);
+                const mark = row.querySelector('.sidebar-highlight');
+                if (!mark) continue;
+                const y = top(mark);
+                const to = top(row);
+                if (Math.abs(y - to) < 0.5) return between;
+                if (Math.abs(y - from) > 1 && (y - from) * (y - to) < 0) between = true;
+            }
+            throw Error('Highlight did not reach ' + row.textContent);
+        });
+        assert.equal(moved, !reduced, name);
+    }
+    async function switchArea(name) {
+        await account.click();
+        const entry = menu.getByRole('link', { name, exact: true });
+        const leaving = await entry.evaluate(async (el) => {
+            el.click();
+            await new Promise(requestAnimationFrame);
+            return !!document.querySelector('#sidebar .sidebar-page[inert][aria-hidden=true]');
+        });
+        assert(leaving, 'Outgoing links should be inert during the transition');
+        await page.getByRole('navigation', { name }).waitFor();
+        await p.waitForFunction(() => {
+            const pages = document.querySelectorAll('#sidebar .sidebar-page');
+            return pages.length === 1 && getComputedStyle(pages[0]).opacity === '1';
+        });
+        assert.deepEqual(await account.boundingBox(), anchor);
+    }
+    await select('Favourites');
+    await switchArea('Settings');
+    await select('Keyboard shortcuts');
+    await switchArea('Administration');
+    await select('Appearance');
+    // Reverse an area switch while the previous selection is still in flight.
+    await p.goBack();
+    await link('Users').and(page.locator('[aria-current]')).waitFor();
+    await p.goBack();
+    await link('Keyboard shortcuts').waitFor();
+    await p.goForward();
+    await link('Users').waitFor();
+    await sidebar.locator('.sidebar-page[inert]').waitFor({ state: 'detached' });
+    await link('Back to files').press('Enter');
+    await page.getByRole('navigation', { name: 'Locations' }).waitFor();
+    await sidebar.locator('.sidebar-page[inert]').waitFor({ state: 'detached' });
+
+    await account.click();
+    const appearance = menu.getByRole('button', { name: /^Appearance/ });
+    await appearance.click();
+    await menu.getByRole('group', { name: 'Colour theme' }).waitFor();
+    await p.keyboard.press('ArrowLeft');
+    await p.waitForFunction(() => document.activeElement === document.querySelector('.account-links button'));
+    // Inspect the first frames, before the incoming rows have settled.
+    for (const selector of ['.account-links button', 'button[aria-label^="Appearance"]']) {
+        const overflow = await menu.evaluate(async (panel, selector) => {
+            panel.querySelector(selector).click();
+            await Promise.resolve();
+            const animations = panel.querySelector('.account-links').getAnimations({ subtree: true });
+            for (const animation of animations) {
+                animation.pause();
+                animation.currentTime = 0;
+            }
+            const extra = panel.scrollWidth - panel.clientWidth;
+            for (const animation of animations) animation.finish();
+            return extra;
+        }, selector);
+        assert.equal(overflow, 0, 'The account popup should never scroll sideways');
+    }
+    await p.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await select('Recent', true);
+    await p.setViewportSize({ width: 1000, height: 245 });
+    await account.click();
+    await appearance.click();
+    assert(
+        await menu.evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+            return el.scrollTop > 0 && el.scrollWidth === el.clientWidth;
+        }),
+        'The popup should scroll vertically on very short screens',
+    );
+});

@@ -19,6 +19,7 @@ const (
 	guestGet
 	guestWrite
 	guestDelete
+	guestReview
 )
 
 func guestPermissions(v volume, folder bool) int {
@@ -26,6 +27,9 @@ func guestPermissions(v volume, folder bool) int {
 		return 0
 	}
 	rights := guestRead | guestGet
+	if folder {
+		rights |= guestReview
+	}
 	if folder && v.Rights&Write != 0 {
 		rights |= guestWrite
 	}
@@ -47,7 +51,8 @@ func guestPreviewable(p string) bool {
 }
 
 func checkPermissions(v volume, p string, folder bool, rights int) {
-	require(rights > 0 && rights <= 15, 400, "Select at least one valid permission")
+	require(rights > 0 && rights & ^(guestRead|guestGet|guestWrite|guestDelete|guestReview) == 0, 400, "Select at least one valid permission")
+	require(rights&guestReview == 0 || (folder && rights&guestRead != 0), 400, "Review requires Browse and preview on a folder")
 	require(folder || rights&guestWrite == 0, 400, "Uploads require a folder")
 	require(rights&^guestPermissions(v, folder) == 0, 403, "You cannot grant these permissions")
 	require(folder || rights&guestRead == 0 || rights&guestGet != 0 || guestPreviewable(p), 400, "This file cannot be previewed. Select Download to share its contents.")
@@ -121,10 +126,13 @@ func (s *Server) guestRoutes() {
 		defer v.Root.Close()
 		p := r.URL.Query().Get("path")
 		if st := v.inspect(p, false); !st.IsDir() {
-			respond(w, object{"item": item{Name: st.Name(), Path: p, Size: st.Size(), Modified: st.ModTime().UnixMilli()}})
+			files := []item{liveItem(p, st)}
+			s.guestMarkings(r, g, files)
+			respond(w, object{"item": files[0]})
 			return
 		}
 		page, total, cursor := v.listPage(r, p, "", false, nil)
+		s.guestMarkings(r, g, page)
 		respond(w, object{"items": page, "total": total, "cursor": cursor})
 	})
 	route("GET "+base+"/download", guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
@@ -133,6 +141,7 @@ func (s *Server) guestRoutes() {
 		})
 	})
 	route("GET "+base+"/preview", guestRead, s.guestPreview)
+	s.entryRoute("PUT "+base+"/markings", s.editGuestMarkings)
 	route("DELETE "+base+"/file", guestDelete, s.guestDeleteFile)
 	route("PUT "+base+"/file", guestWrite, s.guestUpload)
 }

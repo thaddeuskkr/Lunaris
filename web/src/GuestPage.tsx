@@ -1,3 +1,4 @@
+import { arrive, fadeIn } from './motion';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft, ChevronRight, Download, File, Folder, Trash2, Upload } from 'lucide-react';
 import {
@@ -5,6 +6,8 @@ import {
     ApiError,
     base,
     bytes,
+    markings,
+    parentPath,
     message,
     params,
     request as send,
@@ -16,11 +19,13 @@ import {
 import { Brand } from './Branding';
 import { useConfirmation } from './Confirmation';
 import { ActionLink, Button, Icon, LoadError, MoreFiles } from './controls';
-import { fileDate, FileLabel, nameHints, Preview } from './FileViews';
+import { fileDate, FileLabel, nameHints } from './FileViews';
 import { FileIcon } from './ui';
+import { GuestPreview, useGuestReview, type GuestReview } from './GuestPreview';
+import { MarkIcons, markSummary } from './Photos';
 import { recoverGuestCancellations, submitGuest } from './guestUpload';
 
-export const guest = { read: 1, get: 2, write: 4, delete: 8 };
+export const guest = { read: 1, get: 2, write: 4, delete: 8, review: 16 };
 export type GuestInfo = {
     locked?: false;
     permissions: number;
@@ -51,7 +56,7 @@ type Submission = {
 
 // The file list remounts on navigation. Submissions and their original
 // destinations stay here, and only the matching directory is refreshed.
-function useSubmissions(apiPath: string) {
+function useSubmissions(apiPath: string, uploadRetries: number) {
     const [results, set] = useState<Submission[]>([]);
     const [uploading, sending] = useState(false);
     const [recoveryError, setRecoveryError] = useState(false);
@@ -77,13 +82,20 @@ function useSubmissions(apiPath: string) {
             const current: Submission = { ...row, status: 'Uploading', controller };
             set((old) => old.map((entry) => (entry === row ? current : entry)));
             try {
-                await submitGuest(apiPath, path, file, controller.signal, (progress) => {
-                    set((old) =>
-                        old.map((entry) =>
-                            entry.controller === controller ? { ...entry, progress } : entry,
-                        ),
-                    );
-                });
+                await submitGuest(
+                    apiPath,
+                    path,
+                    file,
+                    controller.signal,
+                    (progress) => {
+                        set((old) =>
+                            old.map((entry) =>
+                                entry.controller === controller ? { ...entry, progress } : entry,
+                            ),
+                        );
+                    },
+                    uploadRetries,
+                );
                 set((old) =>
                     old.map((entry) =>
                         entry.controller === controller ? { ...row, status: 'File uploaded' } : entry,
@@ -180,7 +192,8 @@ function UploadResults({ submissions, root }: { submissions: Submissions; root: 
 }
 
 export function GuestPage(props: Props) {
-    const submissions = useSubmissions(props.apiPath);
+    const submissions = useSubmissions(props.apiPath, props.profile.uploadRetries);
+    const review = useGuestReview(props.apiPath);
     const [path, set] = useState(currentPath);
     useEffect(() => {
         const sync = () => set(currentPath());
@@ -188,7 +201,7 @@ export function GuestPage(props: Props) {
         return () => window.removeEventListener('hashchange', sync);
     }, []);
     const relative = props.info.folder && props.info.permissions & guest.read ? path : '';
-    return <GuestView {...props} path={relative} key={relative} submissions={submissions} />;
+    return <GuestView {...props} path={relative} key={relative} review={review} submissions={submissions} />;
 }
 
 function focusError(element: HTMLElement | null) {
@@ -201,12 +214,20 @@ function GuestView({
     info,
     path,
     submissions,
-}: Props & { path: string; submissions: Submissions }) {
+    review,
+}: Props & { path: string; submissions: Submissions; review: GuestReview }) {
     const read = !!(info.permissions & guest.read),
         get = !!(info.permissions & guest.get),
         write = !!(info.permissions & guest.write),
         remove = !!(info.permissions & guest.delete);
-    const [result, set] = useState<Pick<Page, 'items' | 'total' | 'cursor'> | { item: Item }>();
+    // Keep the preview and list in place between adjacent files. Still
+    // revalidate the selected path and its review rights on every visit.
+    const [result, set] = useState<Pick<Page, 'items' | 'total' | 'cursor'> | { item: Item } | undefined>(
+        () => {
+            const cached = review.folder?.items.find((item) => !item.Dir && item.Path === path);
+            return cached && { item: cached };
+        },
+    );
     const [loading, busy] = useState(false);
     const [error, fail] = useState('');
     const { uploading, upload, changed } = submissions;
@@ -267,9 +288,26 @@ function GuestView({
             );
             if (current.signal.aborted) return;
             if (cursor && 'items' in page && page.cursor === cursor) throw Error('Folder changed');
-            if (cursor && listing && 'items' in page)
-                set({ ...page, items: [...listing.items, ...page.items] });
-            else set(page);
+            if ('items' in page) {
+                const result =
+                    cursor && listing ? { ...page, items: [...listing.items, ...page.items] } : page;
+                review.remember({ ...result, path });
+                set(result);
+            } else {
+                const directory = parentPath(path);
+                review.remember((previous) => {
+                    if (previous?.path !== directory) return;
+                    const stale = previous.items.some(
+                        (it) => it.Path === path && !!markings(it) !== !!markings(page.item),
+                    );
+                    if (stale) return;
+                    return {
+                        ...previous,
+                        items: previous.items.map((it) => (it.Path === path ? page.item : it)),
+                    };
+                });
+                set(page);
+            }
         } catch (e) {
             if (!current.signal.aborted) {
                 fail(
@@ -277,7 +315,10 @@ function GuestView({
                         ? 'This item is unavailable. Check the path or ask the sender for a new link.'
                         : 'Couldn’t open this folder. Check your connection and try again.',
                 );
-                if (!cursor) set(undefined);
+                if (!cursor) {
+                    set(undefined);
+                    review.remember(undefined);
+                }
             }
         } finally {
             if (!current.signal.aborted) {
@@ -336,17 +377,39 @@ function GuestView({
             </Button>
         </>
     );
+    const viewing = !!file && read;
     const downloadButton = get && (
-        <ActionLink {...downloadProps(path)} tone={write && !file ? 'secondary' : 'primary'}>
+        <ActionLink
+            {...downloadProps(path)}
+            tone={viewing || (write && !file) ? 'secondary' : 'primary'}
+            aria-label={file ? 'Download' : 'Download ZIP'}
+            title={file ? 'Download' : 'Download ZIP'}
+        >
             <Download />
-            {file ? 'Download' : 'Download ZIP'}
+            <span>{file ? 'Download' : 'Download ZIP'}</span>
         </ActionLink>
+    );
+    const fileActions = file && (
+        <>
+            {downloadButton}
+            {remove && (
+                <Button
+                    tone="danger"
+                    onClick={() => confirmDelete(path)}
+                    aria-label="Delete file"
+                    title="Delete file"
+                >
+                    <Trash2 />
+                    <span>Delete file</span>
+                </Button>
+            )}
+        </>
     );
     const brand = <Brand appearance={profile.appearance} />;
     if (deleted)
         return (
             <main className="login">
-                <div className="glass login-card stack">
+                <div ref={arrive} className="glass login-card stack">
                     {brand}
                     <p role="status">File deleted. This link is no longer available.</p>
                 </div>
@@ -367,7 +430,11 @@ function GuestView({
                 {brand}
                 {expires}
             </div>
-            <section className={'guest-directory' + (!read ? ' guest-direct' : '')}>
+            <section
+                className={
+                    'guest-directory' + (!read ? ' guest-direct' : '') + (viewing ? ' guest-viewing' : '')
+                }
+            >
                 {path && (
                     <nav aria-label="Folder path" className="guest-parent">
                         {[info.name, ...parts.slice(0, -1)].map((label, i) => (
@@ -394,6 +461,12 @@ function GuestView({
                         <File />
                     )}
                     <h1>{name}</h1>
+                    {viewing && (
+                        <div className="guest-file-actions">
+                            {fileActions}
+                            {info.folder && review.list.button}
+                        </div>
+                    )}
                 </div>
                 {!read && (
                     <p className="muted">
@@ -408,17 +481,11 @@ function GuestView({
                                   : 'This link doesn’t allow browsing. Use a path relative to this folder for a specific file.'}
                     </p>
                 )}
-                {ready && (
+                {ready && !viewing && (
                     <>
                         <div className="guest-actions">
                             {uploadButton}
-                            {downloadButton}
-                            {file && remove && (
-                                <Button tone="danger" onClick={() => confirmDelete(path)}>
-                                    <Trash2 />
-                                    Delete file
-                                </Button>
-                            )}
+                            {file ? fileActions : downloadButton}
                         </div>
                         {write && !file && (
                             <small>
@@ -471,33 +538,34 @@ function GuestView({
                         {downloadError}
                     </p>
                 )}
-                {loading && !listing && <p role="status">Opening…</p>}
+                {loading && !listing && !file && <p role="status">Opening…</p>}
+                {review.error && <p role="alert">{review.error}</p>}
                 {file && read && (
-                    <Preview
+                    <GuestPreview
+                        apiPath={apiPath}
                         file={file}
-                        zoom={1}
-                        source={apiPath + '/preview' + params({ path })}
-                        fallback={
-                            get ? (
-                                <p>Choose Download above to open this file with another app.</p>
-                            ) : (
-                                <p>Ask the sender to allow downloads for this file.</p>
-                            )
-                        }
+                        review={review}
+                        browse={info.folder}
+                        download={get}
+                        navigate={(next) => {
+                            location.hash = href(next);
+                        }}
                     />
                 )}
                 {listing && (
-                    <div className="guest-files" aria-label="Shared files" role="region">
+                    <div ref={fadeIn} className="guest-files" aria-label="Shared files" role="region">
                         {listing.items.map((item) => (
                             <div className="line" key={item.Path}>
                                 <a
                                     className="guest-name"
                                     href={href(item.Path)}
                                     aria-label={item.Name}
+                                    aria-description={markSummary(markings(item)) || undefined}
                                     title={item.Name}
                                 >
                                     <FileIcon item={item} />
                                     <FileLabel item={item} hint={hints.get(item.Name)} />
+                                    {markings(item) && <MarkIcons marks={markings(item)!} />}
                                 </a>
                                 <small className="guest-modified">{fileDate(item)}</small>
                                 <small className="guest-size">{item.Dir ? 'Folder' : bytes(item.Size)}</small>
@@ -536,13 +604,9 @@ function GuestView({
                     </div>
                 )}
                 {error && <LoadError retry={() => load(listing?.cursor)}>{error}</LoadError>}
-                {read && ready && (
+                {listing && (
                     <div className="guest-total">
-                        {file
-                            ? bytes(file.Size)
-                            : listing?.total === 1
-                              ? '1 item'
-                              : listing?.total + ' items'}
+                        {listing.total === 1 ? '1 item' : listing.total + ' items'}
                     </div>
                 )}
             </section>

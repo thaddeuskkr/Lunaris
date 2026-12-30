@@ -1,7 +1,7 @@
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useState } from 'react';
 import { HardDrive } from 'lucide-react';
-import { Button, ProgressRing, Select } from './controls';
+import { Progress, Button, ProgressRing, Select } from './controls';
 import { pollResource, bytes, type Volume } from './api';
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -195,7 +195,7 @@ export function StorageUsage({
         : usage === null
           ? 'Usage unavailable'
           : 'Checking storage…';
-    const quota = volume?.Quota ? volume.Name + ' limit · ' + bytes(volume.Quota, 2) : '';
+    const quota = volume?.Quota && !volume.Personal ? volume.Name + ' limit · ' + bytes(volume.Quota, 2) : '';
     const reserved =
         usage && usage.reserved > 0 ? bytes(usage.reserved, 2) + ' reserved for full uploads' : '';
     const warning =
@@ -225,7 +225,7 @@ export function StorageUsage({
             <div className="storage-info" id="storage-info">
                 <div>
                     {used !== undefined && (
-                        <progress
+                        <Progress
                             aria-label="Storage used"
                             aria-valuetext={details}
                             value={used}

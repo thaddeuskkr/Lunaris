@@ -28,14 +28,14 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
                 document.querySelector('meta[name="color-scheme"]').content,
                 body.backgroundImage,
                 body.backgroundColor,
-                status.animationDelay,
+                status.opacity,
             ];
         });
         assert.deepEqual(state, [
             theme,
             'none',
             theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(25, 28, 37)',
-            '0.45s',
+            '0',
         ]);
         await page.waitForFunction(
             () => getComputedStyle(document.querySelector('.startup')).opacity === '1',
@@ -67,7 +67,7 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
     await api('preferences/theme', JSON.stringify('light'), 'PUT');
     await p.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     const item = await pending(p, url + '/item/' + folderID, 'items/' + folderID, 'light');
-    assert.equal(await p.locator('.startup').evaluate((el) => getComputedStyle(el).animationDuration), '0s');
+    assert.equal(await p.locator('.startup').evaluate((el) => el.getAnimations().length), 0);
     await item.continue();
     await p.locator('.shell').waitFor();
     assert(await p.locator('.startup').isHidden());

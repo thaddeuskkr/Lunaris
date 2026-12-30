@@ -45,7 +45,18 @@ func TestResumableShare(t *testing.T) {
 	if len(res.Missing) != 2 {
 		t.Fatal("unexpected guest dedup")
 	}
+	if !strings.Contains(call("GET", url+"/0", nil, 200), `"confirmed":false`) {
+		t.Fatal("confirmed unsent guest chunk")
+	}
 	call("PUT", url+"/0", body, 200)
+	if !strings.Contains(call("GET", url+"/0", nil, 200), `"confirmed":true`) {
+		t.Fatal("missing guest acknowledgement")
+	}
+	correct := secret
+	secret = token()
+	call("GET", url+"/0", nil, 404)
+	secret = correct
+	call("GET", url+"/2", nil, 400)
 	call("PUT", url+"/1", []byte("x"), 422)
 	f.restart()
 	check(json.Unmarshal([]byte(call("POST", "", in, 200)), &res))

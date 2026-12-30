@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -62,7 +63,7 @@ type Server struct {
 	liveSlots                  chan struct{}
 	uploadBuffers              [8]uploadBuffer
 	verifySlots                chan struct{}
-	locks                      [256]sync.Mutex
+	chunkWrites                sync.Map // chunkKey -> chan struct{}, closed when the PUT releases the chunk
 	jobs                       [256]sync.RWMutex
 	index                      fileIndex
 	media                      mediaService
@@ -221,6 +222,16 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	check(e)
 	s.db.SetMaxOpenConns(8)
 	run(s.db, schema)
+	// Older public links have a four-bit CHECK constraint. Preserve their
+	// grants verbatim when making room for the opt-in review permission.
+	if s.exists("SELECT 1 FROM sqlite_schema WHERE name='share_permissions' AND sql LIKE '%BETWEEN 1 AND 15%'") {
+		s.tx(func(t *sql.Tx) {
+			run(t, "ALTER TABLE share_permissions RENAME TO old_share_permissions")
+			run(t, sharePermissionsSchema)
+			run(t, "INSERT INTO share_permissions SELECT share,rights FROM old_share_permissions")
+			run(t, "DROP TABLE old_share_permissions")
+		})
+	}
 	if !s.exists("SELECT 1 FROM settings WHERE key='move_right'") {
 		s.tx(func(t *sql.Tx) {
 			run(t, "UPDATE grants SET rights=rights|? WHERE rights&?<>0", Move, Delete)
@@ -487,6 +498,10 @@ func asFault(e any) fault {
 			f = fault{404, "Not found"}
 		case errors.Is(v, fs.ErrPermission):
 			f = fault{403, "Permission denied"}
+		case errors.Is(v, syscall.ENOSPC), errors.Is(v, syscall.EDQUOT):
+			f = fault{507, "Server storage is full"}
+		case errors.Is(v, syscall.EROFS):
+			f = fault{403, "Server storage is read-only"}
 		case errors.Is(v, fs.ErrExist), strings.Contains(v.Error(), "UNIQUE constraint"):
 			f = fault{409, "Name already in use"}
 		case strings.Contains(v.Error(), "FOREIGN KEY constraint"):

@@ -1,7 +1,8 @@
+import { TransferPath } from './TransferPath';
 import { useState, useEffect, useMemo } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw, Upload } from 'lucide-react';
 import { api, pollResource, params, bytes, message, base, download, type Profile } from './api';
-import { Button, Icon, LoadError } from './controls';
+import { Progress, Button, Icon, LoadError } from './controls';
 
 type Incoming = {
     id: string;
@@ -69,35 +70,38 @@ export function IncomingTransfers({
     return (
         <section className="my-5" aria-labelledby="incoming-title">
             <h2 id="incoming-title">Incoming transfers</h2>
-            {error && <p role="alert">{error}</p>}
+            {error && (
+                <p role="alert">Could not load incoming transfers. {error} Trying again automatically.</p>
+            )}
             {rows.map((x) => (
-                <div key={x.id} className="line flex-wrap">
-                    <div className="min-w-[min(100%,14rem)] flex-1">
-                        <bdi className="block truncate">
-                            {location(x.vid)} / {x.path}
-                        </bdi>
+                <div key={x.id} className="transfer-row transfer-entry">
+                    <Upload aria-label="Incoming upload" />
+                    <TransferPath volume={location(x.vid)} path={x.path} size={x.size} />
+                    <div className="transfer-status">
                         <small>
                             {x.received < x.size && bytes(x.received) === bytes(x.size)
                                 ? bytes(x.size - x.received) + ' remaining'
                                 : bytes(x.received) + ' of ' + bytes(x.size)}{' '}
                             · {estimate(x)}
                         </small>
-                        <progress
+                        <Progress
                             aria-label={'Received ' + x.path}
                             className="w-full mt-1"
                             value={x.received}
                             max={x.size}
                         />
                     </div>
-                    <Button
-                        compact
-                        tone="secondary"
-                        disabled={!x.ready}
-                        onClick={() => download(base + '/incoming/' + x.id)}
-                    >
-                        <Download />
-                        Download live
-                    </Button>
+                    <div className="transfer-controls">
+                        <Button
+                            compact
+                            tone="secondary"
+                            disabled={!x.ready}
+                            onClick={() => download(base + '/incoming/' + x.id)}
+                        >
+                            <Download />
+                            Download live
+                        </Button>
+                    </div>
                 </div>
             ))}
             <small className="mt-2">

@@ -235,6 +235,7 @@ func TestAuthorization(t *testing.T) {
 	f.cookie = cookie.Value
 	f.call("GET", "admin", nil, 403)
 	f.call("GET", "uploads/"+id, nil, 404)
+	f.call("GET", "uploads/"+id+"?chunk=0", nil, 404)
 	f.call("DELETE", "uploads/"+id, nil, 404)
 	f.call("POST", "files", f.op("delete", "secret"), 403)
 	f.call("POST", "archive", f.op("", "secret"), 403)
@@ -252,6 +253,7 @@ func TestAuthorization(t *testing.T) {
 	f.cookie = admin
 	grant(uid, Read)
 	f.cookie = cookie.Value
+	f.call("GET", "uploads/"+mine+"?chunk=0", nil, 403)
 	f.call("PUT", "uploads/"+mine+"/0", b, 403)
 	f.call("GET", "files/"+page.Items[0].ID, nil, 200)
 	f.cookie = admin
@@ -317,6 +319,65 @@ func TestParallelUploadVerification(t *testing.T) {
 		}
 	}()
 	s.verifyUpload(ctx, j, f, hashes)
+}
+
+func TestIndependentChunkWrites(t *testing.T) {
+	f := setup(t)
+	// The first hex digit used to select the lock for the entire network
+	// read. Find two real uploads that would share that lock.
+	seen := map[byte]string{}
+	var slow, fast string
+	for i := 0; ; i++ {
+		id := f.post("uploads", f.upload(fmt.Sprintf("photo-%d.jpg", i), []byte("ab")))
+		if prior := seen[id[0]]; prior != "" {
+			slow, fast = prior, id
+			break
+		}
+		seen[id[0]] = id
+	}
+	rd, wr := io.Pipe()
+	r := f.request("PUT", "uploads/"+slow+"/0", nil)
+	r.Body, r.ContentLength = rd, 2
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer wr.Close()
+	wg.Go(func() {
+		defer rd.Close()
+		w := httptest.NewRecorder()
+		f.s.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Errorf("slow upload: %d %s", w.Code, w.Body)
+		}
+	})
+	_, err := wr.Write([]byte("a"))
+	check(err)
+	status := func(id string, writing, confirmed bool) {
+		t.Helper()
+		var result struct {
+			Writing, Confirmed bool
+			Version            int64
+		}
+		check(json.Unmarshal(f.call("GET", "uploads/"+id+"?chunk=0", nil, 200).Body.Bytes(), &result))
+		if result.Writing != writing || result.Confirmed != confirmed || result.Version != f.s.status(f.s.load(id))["version"] {
+			t.Errorf("unexpected chunk status: %+v", result)
+		}
+	}
+	status(slow, true, false)
+	status(fast, false, false)
+	f.call("GET", "uploads/"+slow+"?chunk=1", nil, 400)
+	done := make(chan struct{})
+	wg.Go(func() {
+		defer close(done)
+		f.call("PUT", "uploads/"+fast+"/0", []byte("ab"), 200)
+	})
+	select {
+	case <-done:
+		status(fast, false, true)
+	case <-time.After(2 * time.Second):
+		t.Error("another upload blocked an independent chunk")
+	}
+	_, err = wr.Write([]byte("b"))
+	check(err)
 }
 
 func TestLargeOffsetsAndParallel(t *testing.T) {

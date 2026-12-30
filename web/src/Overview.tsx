@@ -1,8 +1,9 @@
+import { fadeIn } from './motion';
 import { useJobs, ServerJobs } from './Jobs';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, CheckCircle2, ChevronRight, CircleAlert, RefreshCw, ArrowUpLeft } from 'lucide-react';
 import { api, pollResource, parentPath, bytes, join, message, params, type Profile } from './api';
-import { Button, Icon, Select } from './controls';
+import { Progress, Button, Icon, Select } from './controls';
 import type { Workspace } from './navigation';
 import './overview.css';
 
@@ -171,7 +172,7 @@ function Storage() {
                                         </span>
                                         <span>{bytes(row.bytes)}</span>
                                     </div>
-                                    <progress
+                                    <Progress
                                         aria-label={row.name || 'No extension'}
                                         max={data.totals.bytes || 1}
                                         value={row.bytes}
@@ -259,7 +260,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
         history.replaceState(next === 'Jobs' ? { entity: 'jobs' } : null, '');
     }
     const [error, fail] = useState('');
-    const [action, report] = useState('');
+    const [action, report] = useState<{ text: string; failed?: boolean }>();
     const [busy, setBusy] = useState(false);
     const [version, reload] = useState(0);
     useEffect(
@@ -282,13 +283,17 @@ export function Overview({ workspace }: { workspace: Workspace }) {
     );
     async function rescan(volume: string, check: boolean) {
         setBusy(true);
-        report('');
+        report(undefined);
         try {
             await api('/index', { volume, check });
-            report(check ? 'Integrity check queued.' : 'Index refresh queued.');
+            report({ text: check ? 'Integrity check queued.' : 'Index refresh queued.' });
             reload((x) => x + 1);
         } catch (e) {
-            report(message(e));
+            const name = current?.indexes.find((i) => i.id === volume)?.name ?? 'this drive';
+            report({
+                failed: true,
+                text: `Could not queue ${check ? 'verification' : 'a rescan'} for ${name}. ${message(e).replace(/[.]$/, '')}. Check the drive and try again.`,
+            });
         } finally {
             setBusy(false);
         }
@@ -307,6 +312,14 @@ export function Overview({ workspace }: { workspace: Workspace }) {
     }
     const thumbs = current?.thumbnails;
     const job = thumbs?.job;
+    const thumbnailIssue =
+        !thumbs?.available || thumbs.paused
+            ? 'Check free space and write access to the thumbnail cache on the server.'
+            : job?.state === 'failed'
+              ? 'Check the server logs, then use Manage cache to generate missing thumbnails.'
+              : job?.failed
+                ? 'Some previews could not be generated. Check that the source images are readable and supported.'
+                : '';
     const warnings = current
         ? current.indexes.filter((i) => i.failed || i.suspect).length +
           current.private.failed +
@@ -315,7 +328,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
         : 0;
     return (
         <div className="admin-page" tabIndex={-1}>
-            <div className="admin-content monitor">
+            <div ref={fadeIn} className="admin-content monitor">
                 <div className="admin-heading">
                     <div className="admin-icon">
                         <Activity />
@@ -340,7 +353,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                 </div>
                 {error && (
                     <p role="alert">
-                        {error} {current && 'Showing the last sample.'}
+                        Could not refresh the server overview. {error} {current && 'Showing the last sample.'}
                     </p>
                 )}
                 {tab === 'Storage' ? (
@@ -435,7 +448,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                                     <span role="alert">Unavailable</span>
                                 ) : (
                                     <>
-                                        <progress
+                                        <Progress
                                             aria-label={disk.name + ' disk used'}
                                             max={disk.total || 1}
                                             value={disk.total - disk.free}
@@ -473,6 +486,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                                               ' queued'}
                                     {!!job?.failed && ' · ' + job.failed + ' failed'}
                                 </small>
+                                {thumbnailIssue && <small role="alert">{thumbnailIssue}</small>}
                             </div>
                             <Button
                                 tone="secondary"
@@ -504,6 +518,18 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                                               (i.suspect === 1 ? 'issue' : 'issues')
                                             : ''}
                                     </small>
+                                    {!!i.failed && (
+                                        <small role="alert">
+                                            The index may be out of date. Check that the server can read this
+                                            drive, then choose Rescan.
+                                        </small>
+                                    )}
+                                    {!!i.suspect && (
+                                        <small role="alert">
+                                            File contents differ from the previous check. Compare with a
+                                            backup before replacing files.
+                                        </small>
+                                    )}
                                 </div>
                                 <div className="flex gap-2 flex-wrap">
                                     <Button
@@ -529,9 +555,11 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                             <small>
                                 Private drives · {current.private.total} indexed or pending ·{' '}
                                 {current.private.failed} failed
+                                {!!current.private.failed &&
+                                    '. Check the server logs and access to private storage.'}
                             </small>
                         )}
-                        {action && <p role="status">{action}</p>}
+                        {action && <p role={action.failed ? 'alert' : 'status'}>{action.text}</p>}
                     </>
                 )}
             </div>

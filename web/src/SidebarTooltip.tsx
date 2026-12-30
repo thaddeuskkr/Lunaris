@@ -1,3 +1,4 @@
+import { fadeIn } from './motion';
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -39,6 +40,7 @@ export function useSidebarTooltip(compact: boolean) {
         if (!sidebar || !target.isConnected) return hide();
         const rect = target.getBoundingClientRect();
         const height = tip.current.offsetHeight;
+        fadeIn(tip.current);
         tip.current.style.left = sidebar.getBoundingClientRect().right + 8 + 'px';
         tip.current.style.top =
             Math.max(8, Math.min(rect.top + (rect.height - height) / 2, innerHeight - height - 8)) + 'px';

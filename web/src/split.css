@@ -1,8 +1,22 @@
 .directory[data-split] {
-    gap: 1.125rem;
+    --pane-gap: 1.125rem;
+}
+.directory[data-split]:not([data-stacked]) {
+    overflow: clip;
+}
+.directory:not([data-stacked]) > .second-pane {
+    --pane-width: calc(50% + 0.5px);
+    flex: none;
+    width: var(--pane-width);
+    margin-inline-start: var(--pane-gap);
+    margin-inline-end: calc((var(--pane-width) + var(--pane-gap)) * (var(--panel-open) - 1));
+    opacity: var(--panel-open);
+}
+.second-pane[inert] {
+    --panel-open: 0;
 }
 .second-pane {
-    padding-inline-start: 1.125rem;
+    padding-inline-start: var(--pane-gap);
     border-inline-start: 1px solid var(--edge);
 }
 .second-pane :is(.other-toolbar, .other-path, .other-sort, .other-query) {

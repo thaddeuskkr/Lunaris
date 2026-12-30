@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { api, pollResource, bytes, message, base } from './api';
-import { Button, ActionLink, Icon } from './controls';
-import { Download, X } from 'lucide-react';
+import { Progress, Button, ActionLink, Icon } from './controls';
+import { Download, RotateCw, X } from 'lucide-react';
+import { TransferIssue } from './TransferIssue';
 
 type Job = {
     id: string;
@@ -13,6 +14,8 @@ type Job = {
     done: number;
     bytes: number;
     error?: string;
+    failure?: string;
+    stoppedAt?: string;
     phase?: string;
     size?: number;
     verified?: number;
@@ -22,6 +25,21 @@ type Job = {
 const reference = (job: Job) => '#' + job.id.slice(0, 8);
 const submitted = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
 const active = (j: Job) => j.state === 'running' || j.state === 'queued';
+export function filterJobs(jobs: Job[], term: string) {
+    const ongoing: Job[] = [],
+        finished: Job[] = [];
+    for (const j of jobs) {
+        if (
+            term &&
+            ![j.label, j.kind, j.state, reference(j), j.stoppedAt].join(' ').toLowerCase().includes(term)
+        )
+            continue;
+        if (active(j) || j.state === 'failed') ongoing.push(j);
+        else finished.push(j);
+    }
+    return { ongoing, finished };
+}
+
 export async function queueJob(spec: object) {
     await api('/jobs', spec);
     window.dispatchEvent(new Event('lunaris-jobs'));
@@ -117,7 +135,12 @@ function PrivateMoveJob({
                             : (state === 'cancelled' ? 'Cancelled' : 'Failed') + ' · Original locations kept'}
                     </small>
                 )}
-                {job.error && <small>{job.error}</small>}
+                {job.state === 'failed' && (
+                    <TransferIssue
+                        reason={job.error || 'The server could not complete the move.'}
+                        operation="move storage"
+                    />
+                )}
             </div>
             {running ? (
                 !finishing && (
@@ -149,7 +172,7 @@ function PrivateMoveJob({
                         </small>
                         {percent !== undefined && !finishing && <b>{percent}%</b>}
                     </div>
-                    <progress
+                    <Progress
                         className="mt-2"
                         aria-label={'Private storage move ' + ref}
                         max={100}
@@ -161,8 +184,14 @@ function PrivateMoveJob({
     );
 }
 
-export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof useJobs>; filter?: string }) {
-    const { jobs, admin } = source;
+export function ServerJobs({
+    source,
+    list = source.jobs,
+}: {
+    source: ReturnType<typeof useJobs>;
+    list?: Job[];
+}) {
+    const { admin } = source;
     const [busy, wait] = useState('');
     const [error, fail] = useState('');
     async function change(id: string, action: string) {
@@ -170,21 +199,31 @@ export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof 
         fail('');
         try {
             await api('/jobs/' + id, { action });
-            source.reload();
         } catch (e) {
-            fail(message(e));
+            const reason = message(e).replace(/[.]$/, '');
+            fail(
+                `Could not ${action} job #${id.slice(0, 8)}. ${reason}. Check the latest status before trying again.`,
+            );
         } finally {
+            source.reload();
             wait('');
         }
     }
-    const list = jobs.filter((j) =>
-        [j.label, j.kind, j.state, reference(j)].join(' ').toLowerCase().includes(filter),
-    );
-    if (!list.length && !source.error && !admin) return null;
+    if (!list.length && !error && !source.error && !admin) return null;
     return (
         <section className="server-jobs">
             {!admin && <h2>Server jobs</h2>}
-            {(error || source.error) && <p role="alert">{error || source.error}</p>}
+            {error && (
+                <p role="alert">
+                    {error} <Icon icon={X} label="Dismiss job action error" onClick={() => fail('')} />
+                </p>
+            )}
+            {source.error && (
+                <p role="alert">
+                    Could not refresh server jobs. {source.error}{' '}
+                    {list.length ? 'Showing the last known status.' : 'Trying again automatically.'}
+                </p>
+            )}
             {list.map((j) => {
                 if (j.kind === 'private-storage')
                     return <PrivateMoveJob key={j.id} job={j} busy={!!busy} change={change} />;
@@ -192,35 +231,37 @@ export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof 
                 const who = admin ? j.owner : j.label;
                 const ref = reference(j);
                 return (
-                    <div key={j.id} className="line flex-wrap">
-                        <div className="flex-1 min-w-[min(100%,12rem)] wrap-anywhere">
+                    <div key={j.id} className="line job-row">
+                        <div className="min-w-0 wrap-anywhere">
                             <strong>
                                 {j.kind.charAt(0).toUpperCase() + j.kind.slice(1)} · <bdi>{who}</bdi>
+                                {!admin && j.total > 1 && ' + ' + (j.total - 1) + ' more'}
                             </strong>
                             <JobTime job={j} />
-                            <small className="block muted">
+                        </div>
+                        <div className="transfer-status">
+                            <b data-failed={j.state === 'failed' || undefined}>
                                 {j.state === 'done'
                                     ? 'Completed'
                                     : j.state.charAt(0).toUpperCase() + j.state.slice(1)}
-                                {j.total > 1 ? ' · ' + j.done + ' of ' + j.total : ''}
-                                {j.bytes ? ' · ' + bytes(j.bytes) : ''}
-                                {archive
-                                    ? ' · Available until ' +
-                                      new Date((j.updated + 86400) * 1000).toLocaleString()
-                                    : ''}
-                            </small>
-                            {j.error && <small className="block">{j.error}</small>}
+                            </b>
+                            {j.total > 1 ? ' · ' + j.done + ' of ' + j.total + ' completed' : ''}
+                            {j.bytes ? ' · ' + bytes(j.bytes) : ''}
+                            {archive
+                                ? ' · Available until ' + submitted.format((j.updated + 86400) * 1000)
+                                : ''}
                             {active(j) && j.total > 1 && (
-                                <progress
+                                <Progress
                                     aria-label={'Items completed for job ' + ref}
                                     max={j.total}
                                     value={j.done}
                                 />
                             )}
                         </div>
-                        <div className="flex items-center flex-wrap gap-1">
+                        <div className="transfer-controls">
                             {active(j) ? (
                                 <Button
+                                    compact
                                     tone="secondary"
                                     disabled={!!busy}
                                     aria-label={'Cancel job ' + ref}
@@ -233,6 +274,7 @@ export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof 
                                     <>
                                         {archive && (
                                             <ActionLink
+                                                compact
                                                 tone="secondary"
                                                 aria-label={'Download archive ' + ref}
                                                 href={base + '/jobs/' + j.id + '/archive'}
@@ -244,12 +286,13 @@ export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof 
                                         )}
                                         {['failed', 'cancelled'].includes(j.state) && (
                                             <Button
+                                                compact
                                                 tone="secondary"
                                                 disabled={!!busy}
                                                 aria-label={'Retry job ' + ref}
                                                 onClick={() => change(j.id, 'retry')}
                                             >
-                                                Retry
+                                                <RotateCw /> Retry
                                             </Button>
                                         )}
                                         <Icon
@@ -268,6 +311,22 @@ export function ServerJobs({ source, filter = '' }: { source: ReturnType<typeof 
                                 )
                             )}
                         </div>
+                        {j.state === 'failed' && (
+                            <TransferIssue
+                                reason={
+                                    admin
+                                        ? j.failure || 'Ask the owner to check the error in Transfers.'
+                                        : j.error || 'Operation failed'
+                                }
+                                operation={admin ? undefined : 'job'}
+                            >
+                                {!admin && j.stoppedAt && (
+                                    <>
+                                        Stopped at <bdi>{j.stoppedAt}</bdi>.{' '}
+                                    </>
+                                )}
+                            </TransferIssue>
+                        )}
                     </div>
                 );
             })}

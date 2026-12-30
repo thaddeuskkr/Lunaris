@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react';
 import { api, ApiError, type Item } from './api';
+import { gridWindows } from './motion';
 type Root = RefObject<HTMLDivElement | null>;
 
 function layout(el: HTMLElement) {
@@ -7,7 +8,8 @@ function layout(el: HTMLElement) {
     const cols = style.display === 'grid' ? style.gridTemplateColumns.split(' ').length : 1;
     const gap = parseFloat(style.rowGap) || 0;
     const first = el.querySelector<HTMLElement>('[data-file-index]');
-    const stride = (first?.getBoundingClientRect().height ?? 0) + gap;
+    // The moving tile's transform must not change the virtual row height.
+    const stride = (first ? parseFloat(getComputedStyle(first).height) : 0) + gap;
     return { cols, gap, stride };
 }
 
@@ -30,6 +32,11 @@ export function WindowedRows({
     hidden: boolean;
 }) {
     const [view, set] = useState({ start: 0, end: 80, cols: 1, gap: 0, stride: 56 });
+    const afterLayout = useRef<() => void>(undefined);
+    useLayoutEffect(() => {
+        afterLayout.current?.();
+        afterLayout.current = undefined;
+    }, [view.cols]);
     useLayoutEffect(() => {
         const el = root.current;
         if (!el || !windowed || hidden || freeze) return;
@@ -53,16 +60,24 @@ export function WindowedRows({
             );
         }
         update();
+        // Commit the new spacers before measuring tile destinations. Waiting
+        // for ResizeObserver here would paint a frame with the old rows.
+        gridWindows.set(el, (columns, ready) => {
+            if (columns === view.cols) return ready();
+            afterLayout.current = ready;
+            update();
+        });
         const observer = new ResizeObserver(update);
         observer.observe(el);
         const first = el.querySelector('[data-file-index]');
         if (first) observer.observe(first);
         el.addEventListener('scroll', update, { passive: true });
         return () => {
+            gridWindows.delete(el);
             observer.disconnect();
             el.removeEventListener('scroll', update);
         };
-    }, [root, windowed, freeze, hidden, items.length, view.start]);
+    }, [root, windowed, freeze, hidden, items.length, view.start, view.cols]);
     if (!windowed) return items.map(children);
     const { cols, stride, gap } = view;
     const start = view.start >= items.length ? 0 : view.start;

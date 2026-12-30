@@ -1,0 +1,351 @@
+.admin-content.transfers {
+    container: transfers / inline-size;
+}
+.transfers .titlebar {
+    margin-bottom: 0.375rem;
+}
+.transfers .statistics-toggle {
+    color: var(--muted);
+    gap: 0.45rem;
+}
+.statistics-toggle svg:last-child,
+.transfer-path summary > svg {
+    width: 1rem;
+    height: 1rem;
+}
+.statistics-toggle[aria-expanded='true'] svg:last-child {
+    rotate: 180deg;
+}
+.transfer-statistics {
+    padding: 0.75rem 0 1.5rem;
+    border-bottom: 1px solid var(--edge);
+}
+.transfer-views {
+    display: flex;
+    gap: 1.5rem;
+    border-bottom: 1px solid var(--edge);
+}
+.transfer-views button {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: max(44px, var(--control-height));
+    padding-inline: 0.25rem;
+    font-weight: var(--font-weight-label);
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+}
+.transfer-views button:hover {
+    color: var(--ink);
+}
+.transfer-views button[aria-pressed='true'] {
+    color: var(--link);
+    border-color: var(--control);
+}
+.transfer-views button span {
+    font-variant-numeric: tabular-nums;
+    font-size: var(--caption-size);
+    font-weight: var(--font-weight-medium);
+}
+.queue-heading,
+.transfer-actions,
+.transfer-summary,
+.transfer-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+.queue-heading {
+    margin-block: 1rem 0.375rem;
+    justify-content: space-between;
+}
+.queue-heading > div:first-child {
+    flex: 1 1 20rem;
+}
+.transfer-summary {
+    margin-top: 1rem;
+}
+.transfer-actions,
+.transfer-controls {
+    justify-content: flex-end;
+    gap: 0.375rem;
+}
+.transfer-controls {
+    color: var(--muted);
+    gap: 0.125rem;
+}
+.transfer-controls .transfer-delete:hover,
+.transfer-controls .transfer-delete:focus-visible {
+    color: var(--error);
+}
+.transfer-row {
+    border-bottom: 1px solid var(--edge);
+    content-visibility: auto;
+    contain-intrinsic-size: auto 3.75rem;
+}
+.transfer-row:focus {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+    border-radius: 0.55rem;
+}
+.transfer-entry,
+.server-jobs .job-row {
+    display: grid;
+    grid-template-columns: 1.375rem minmax(0, 1fr) minmax(0, 1.1fr) auto;
+    align-items: center;
+    gap: 0.375rem 1rem;
+    padding: 0.5rem 0.25rem;
+    min-height: var(--row-height);
+}
+.transfer-entry > svg {
+    color: var(--muted);
+    justify-self: center;
+}
+.transfer-entry:has(progress) > svg {
+    color: var(--link);
+}
+.transfer-entry > *,
+.job-row > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.transfer-path summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    cursor: pointer;
+    list-style: none;
+    padding-block: 0;
+    column-gap: 0.25rem;
+}
+.transfer-path summary::-webkit-details-marker {
+    display: none;
+}
+.transfer-path .file-label {
+    font-size: var(--filename-size);
+    font-weight: var(--font-weight-medium);
+    flex-wrap: nowrap;
+}
+.transfer-path small {
+    grid-column: 1;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+}
+.transfer-path summary > svg {
+    grid-area: 1 / 2 / 3;
+    color: var(--muted);
+}
+.transfer-path[open] summary > svg {
+    rotate: 90deg;
+}
+.transfer-path[open] .file-label,
+.transfer-path[open] .file-label span,
+.transfer-path[open] small {
+    display: inline;
+    white-space: pre-wrap;
+    overflow: visible;
+    direction: inherit;
+}
+.transfer-path summary:hover .file-label,
+.transfer-path[open] .file-label {
+    color: var(--link);
+}
+.transfer-status,
+.transfer-record,
+.transfer-issue {
+    font-size: var(--label-size);
+    font-variant-numeric: tabular-nums;
+}
+.transfer-status,
+.transfer-record {
+    color: var(--muted);
+}
+.transfer-status b {
+    font-weight: var(--font-weight-label);
+    color: var(--ink);
+}
+.transfer-status b[data-failed] {
+    color: var(--error);
+}
+.transfer-metrics,
+.transfer-record {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.125rem 0.75rem;
+    justify-content: space-between;
+}
+.transfer-record > span {
+    text-align: right;
+    width: 6.25rem;
+}
+.transfer-record > div {
+    width: 14rem;
+}
+.transfer-finished .transfer-controls {
+    min-width: calc(var(--compact-height) * 2 + 0.125rem);
+}
+.transfer-entry progress,
+.job-row progress {
+    height: 0.3rem;
+    margin-top: 0.3rem;
+}
+.transfer-entry .pick {
+    position: relative;
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    min-height: var(--compact-height);
+    border-radius: 0.55rem;
+    padding: 0.375rem 0.75rem;
+    background: var(--focus);
+    font-weight: var(--font-weight-action);
+    font-size: var(--label-size);
+    cursor: pointer;
+}
+.transfer-entry .pick:hover {
+    background: var(--hover);
+}
+.transfer-issue {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.5rem;
+    line-height: 1.45;
+    padding-block: 0.125rem;
+}
+.transfer-issue > svg {
+    flex: none;
+    width: 1.1rem;
+    height: 1.1rem;
+    margin-top: 0.15rem;
+}
+.transfer-issue > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.transfer-entry > :is(.transfer-issue, .transfer-retry) {
+    grid-column: 2 / -1;
+}
+.transfers .server-jobs {
+    margin-top: 1.25rem;
+}
+.server-jobs .job-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    padding-block: 0.625rem;
+}
+.job-row .transfer-issue {
+    grid-column: 1 / -1;
+}
+.job-row strong {
+    white-space: normal;
+}
+.server-jobs .job-row small {
+    margin-top: 0;
+}
+.server-jobs [role='alert'] {
+    overflow-wrap: anywhere;
+}
+@container transfers (max-width: 53rem) {
+    .transfer-record {
+        justify-content: flex-start;
+    }
+    .transfer-record > span,
+    .transfer-record > div {
+        width: auto;
+        text-align: start;
+    }
+}
+@container (max-width: 42rem) {
+    .transfer-entry,
+    .server-jobs .job-row {
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0.25rem 0.5rem;
+        padding-inline: 0;
+    }
+    .transfer-entry {
+        grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+        row-gap: 0;
+        padding-block: 0.375rem 0.5rem;
+    }
+    .transfer-entry > svg {
+        align-self: start;
+        margin-top: 0.375rem;
+    }
+    .transfer-path summary {
+        min-height: 44px;
+        align-content: center;
+    }
+    .transfer-entry > :is(.transfer-status, .transfer-record, .transfer-issue, .transfer-retry) {
+        grid-column: 2 / -1;
+    }
+    .transfer-entry > .transfer-issue {
+        margin-top: 0.375rem;
+    }
+    .job-row .transfer-status {
+        grid-column: 1 / -1;
+    }
+    .job-row > .transfer-controls {
+        grid-area: 1 / 2;
+    }
+    .transfer-entry > .transfer-controls {
+        grid-area: 1 / 3;
+    }
+    .transfer-entry:has(.pick + button + button) .transfer-controls {
+        grid-area: auto / 1 / auto / -1;
+    }
+    .transfer-entry:has(.pick + button + button) .transfer-file {
+        grid-column: 2 / -1;
+    }
+    .transfer-record {
+        gap: 0.5rem;
+    }
+    .transfer-record > span::after {
+        content: ' ·';
+    }
+    .transfer-status,
+    .transfer-record {
+        font-size: var(--caption-size);
+    }
+    .queue-heading {
+        margin-top: 0.75rem;
+    }
+    .transfer-actions {
+        width: 100%;
+    }
+    .transfer-actions .btn {
+        flex: 1 1 auto;
+        padding-inline: 0.5rem;
+    }
+}
+@container transfers (max-width: 26rem) {
+    .statistics-toggle span span {
+        display: none;
+    }
+    .statistics-toggle > span {
+        text-transform: capitalize;
+    }
+    .transfers .statistics-toggle {
+        padding-inline: 0.375rem;
+    }
+    .transfer-actions .btn > svg {
+        display: none;
+    }
+}
+@container (max-width: 21rem) {
+    .transfers .statistics-toggle > span,
+    .statistics-toggle svg:last-child {
+        display: none;
+    }
+    .transfers .statistics-toggle {
+        width: 44px;
+    }
+    .server-jobs .job-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .job-row > .transfer-controls {
+        grid-area: auto / 1;
+    }
+}

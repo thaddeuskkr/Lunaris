@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -257,6 +259,17 @@ func (c *client) upload(ctx context.Context, root *os.Root, e localEntry, vid, d
 		return err
 	}
 	defer f.Close()
+	// Fetch the policy once per command. Pre-policy servers omitted it.
+	if c.uploadRetries == nil {
+		profile := struct{ UploadRetries int }{4}
+		if err := c.api(ctx, "GET", "me", nil, &profile); err != nil {
+			return err
+		}
+		if profile.UploadRetries < 0 || profile.UploadRetries > 10 {
+			return errors.New("invalid upload retry limit")
+		}
+		c.uploadRetries = &profile.UploadRetries
+	}
 	fmt.Fprintf(c.stderr, "Checking %q (%d bytes)\n", dest, e.info.Size())
 	m, err := hashReader(ctx, f, e.info.Size())
 	if err != nil {
@@ -267,18 +280,25 @@ func (c *client) upload(ctx context.Context, root *os.Root, e localEntry, vid, d
 	}
 	m.Volume, m.Path, m.Policy, m.Mtime = vid, dest, policy, max(int64(0), e.info.ModTime().UnixMilli())
 	var s uploadStatus
-	if err = c.api(ctx, "POST", "uploads?strict=1", m, &s); err != nil {
+	budget := retryBudget{limit: *c.uploadRetries}
+	var start [24]byte
+	rand.Read(start[:])
+	headers := http.Header{"X-Lunaris-Start": {hex.EncodeToString(start[:])}}
+	if err = c.jsonRequest(ctx, "POST", "uploads?strict=1", m, &s, headers, &budget); err != nil {
 		return err
 	}
 	id := s.ID
+	attempts := make([]uint8, len(m.Hashes))
 	for pass := 0; s.State != "done"; pass++ {
-		if pass >= 4 {
-			return errors.New("verification repeatedly failed; re-run to resume")
-		}
 		if !validID(s.ID) || s.ID != id || s.State != "active" {
 			return errors.New("unexpected upload status")
 		}
-		err = c.sendParts(ctx, f, m, s, chunks, pass < 3)
+		if pass > 0 {
+			if err = budget.wait(ctx, errors.New("verification failed; re-run to resume")); err != nil {
+				return err
+			}
+		}
+		err = c.sendParts(ctx, f, m, s, chunks, pass == 0 || budget.used < budget.limit, attempts)
 		if err != nil {
 			return err
 		}
@@ -286,7 +306,7 @@ func (c *client) upload(ctx context.Context, root *os.Root, e localEntry, vid, d
 			return err
 		}
 		s = uploadStatus{}
-		if err = c.api(ctx, "POST", "uploads/"+url.PathEscape(id)+"/finish", struct{}{}, &s); err != nil {
+		if err = c.jsonRequest(ctx, "POST", "uploads/"+url.PathEscape(id)+"/finish", struct{}{}, &s, nil, &budget); err != nil {
 			return err
 		}
 	}
@@ -301,7 +321,7 @@ func (c *client) upload(ctx context.Context, root *os.Root, e localEntry, vid, d
 	return nil
 }
 
-func (c *client) sendParts(ctx context.Context, f *os.File, m manifest, s uploadStatus, chunks int, reuse bool) error {
+func (c *client) sendParts(ctx context.Context, f *os.File, m manifest, s uploadStatus, chunks int, reuse bool, attempts []uint8) error {
 	queue := make(chan int, len(s.Missing))
 	missing := make([]bool, len(m.Hashes))
 	for _, n := range s.Missing {
@@ -336,7 +356,15 @@ func (c *client) sendParts(ctx context.Context, f *os.File, m manifest, s upload
 				base := int64(n) * m.Chunk
 				length := min(m.Chunk, m.Size-base)
 				endpoint := "uploads/" + url.PathEscape(s.ID) + "/" + strconv.Itoa(n)
-				err := retry(ctx, true, func() error {
+				// The missing list contains unique offsets, so each worker
+				// owns its counter through all retries in this pass.
+				budget := retryBudget{limit: *c.uploadRetries, used: int(attempts[n])}
+				if budget.used > budget.limit {
+					cancel(fmt.Errorf("chunk %d failed verification", n))
+					return
+				}
+				err := budget.retry(ctx, true, func() error {
+					attempts[n]++
 					r, e := c.request(ctx, "PUT", endpoint, io.NewSectionReader(f, base, length), length, nil)
 					if e != nil {
 						return e

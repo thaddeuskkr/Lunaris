@@ -1,4 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useDialog, DialogLayer } from './DialogLayer';
+
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button } from './controls';
@@ -15,12 +17,25 @@ type Review = {
 
 // Keep the reviewed target and its action together for forms with several critical actions.
 export function useConfirmation() {
-    const [review, set] = useState<Review>();
+    const [review, set] = useState<{ id: number; prompt: Review }>();
+    const next = useRef(0);
+    const ask = useCallback((prompt: Review) => set({ id: ++next.current, prompt }), []);
     const dismiss = () => set(undefined);
     return {
-        ask: set,
+        ask,
         dismiss,
-        dialog: review && <Confirmation {...review} onCancel={dismiss} />,
+        reviewing: !!review,
+        dialog: (
+            <DialogLayer>
+                {review && (
+                    <Confirmation
+                        key={review.id}
+                        {...review.prompt}
+                        onCancel={() => set((current) => (current === review ? undefined : current))}
+                    />
+                )}
+            </DialogLayer>
+        ),
     };
 }
 
@@ -37,15 +52,14 @@ export function Confirmation({
     const id = useId();
     const [busy, setBusy] = useState(false),
         [error, fail] = useState('');
+    useDialog(ref);
     useLayoutEffect(() => {
         const dialog = ref.current!;
-        dialog.showModal();
         // Optional controls in the description must not take initial focus
         // away from the safe action when Enter follows a keyboard shortcut.
         dialog
             .querySelector<HTMLButtonElement>('.confirmation-actions button')
             ?.focus({ preventScroll: true });
-        return () => dialog.close();
     }, []);
     useLayoutEffect(() => {
         if (error) ref.current?.querySelector('button')?.focus();

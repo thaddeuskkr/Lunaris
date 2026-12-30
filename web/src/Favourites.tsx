@@ -1,3 +1,4 @@
+import { useListingMotion, useTurn } from './motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useConfirmation } from './Confirmation';
 import { ArrowUp, FolderOpen, RefreshCw, Star, X, Library, Clock3, Eraser } from 'lucide-react';
@@ -136,6 +137,8 @@ export function Favourites({
         return rows;
     }, [items, drives, term, sort, descending]);
     const listing = useRef<HTMLDivElement>(null);
+    const captureOrder = useListingMotion(listing, grid, term, rows);
+    const sortArrow = useTurn(descending ? 180 : 0);
     const restoreFocus = useRef<number | null>(null);
     useLayoutEffect(() => {
         const index = restoreFocus.current;
@@ -220,12 +223,15 @@ export function Favourites({
                                         : undefined
                                 }
                                 onClick={() => {
+                                    captureOrder();
                                     reverse(k === sort && !descending);
                                     order(k);
                                 }}
                             >
                                 {k}
-                                {sort === k && <ArrowUp className={descending ? 'descending' : ''} />}
+                                {sort === k && (
+                                    <ArrowUp ref={sortArrow} className={descending ? 'descending' : ''} />
+                                )}
                             </button>
                         ))}
                     </div>

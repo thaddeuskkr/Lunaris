@@ -61,3 +61,30 @@ await exercise('resume', async ({ p, api, vid, url, storage, shot }) => {
     assert.deepEqual(await readFile(join(storage, path)), buffer);
     await shot(p, 'done');
 });
+
+await exercise('resume-repeated', async ({ p, url, api, vid, storage }) => {
+    const block = randomBytes(1048576);
+    const parts = [block, block, randomBytes(313)];
+    const path = 'repeat.bin';
+    const buffer = Buffer.concat(parts);
+    const { id } = await api('uploads', {
+        volume: vid,
+        path,
+        size: buffer.length,
+        chunk: block.length,
+        hashes: parts.map((b) => createHash('sha256').update(b).digest('hex')),
+        policy: 'fail',
+    });
+    await api('uploads/' + id + '/0', block, 'PUT');
+    const sent = [];
+    p.on('request', (r) => {
+        if (r.method() === 'PUT' && r.url().includes('/uploads/')) sent.push(r.url());
+    });
+    await p.goto(url + '/transfers');
+    await p
+        .locator('.pick input')
+        .setInputFiles({ name: path, mimeType: 'application/octet-stream', buffer });
+    await p.getByText('1 upload completed').waitFor();
+    assert.deepEqual(sent, [url + '/api/v1/uploads/' + id + '/2']);
+    assert.deepEqual(await readFile(join(storage, path)), buffer);
+});

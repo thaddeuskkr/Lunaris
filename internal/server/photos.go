@@ -98,7 +98,7 @@ func (s *Server) pairPhotos(ctx context.Context, v volume, items []item) {
 	}
 	consider := func(p string) {
 		c := dirs[parent(p)][photoStem(path.Base(p))]
-		if c == nil || c.ambiguous || len(p) > 4096 || !v.permits(p, List|Read) {
+		if c == nil || c.ambiguous || len(p) > 4096 || !v.permits(p, v.required|List|Read) {
 			return
 		}
 		slot := &c.jpeg
@@ -339,8 +339,12 @@ func validTag(t string) bool {
 }
 
 type photoChange struct {
-	Volume                  string
-	IDs                     []string
+	Volume string
+	IDs    []string
+	markingPatch
+}
+
+type markingPatch struct {
 	SharedFlags, SharedTags bool
 	Flag, Colour            *string
 	AddTags, RemoveTags     []string
@@ -349,23 +353,11 @@ type photoChange struct {
 func (s *Server) markFiles(w http.ResponseWriter, r *http.Request, u user) {
 	var in photoChange
 	decode(r, &in)
-	flags := in.Flag != nil || in.Colour != nil
-	tags := len(in.AddTags) + len(in.RemoveTags)
 	require(len(in.IDs) > 0 && len(in.IDs) <= 500, 400, "Select 1–500 files")
-	require(flags || tags > 0, 400, "Choose a flag, colour or tag")
-	require(in.Flag == nil || validFlag(*in.Flag), 400, "Choose pick, reject or no flag")
-	require(in.Colour == nil || validColour(*in.Colour), 400, "Choose a label colour")
-	require(tags <= 64, 400, "Change up to 64 tags at a time")
-	for _, list := range [][]string{in.AddTags, in.RemoveTags} {
-		for i, t := range list {
-			list[i] = strings.TrimSpace(t)
-			require(validTag(list[i]), 400, "Use a single line of 1–80 characters per tag")
-		}
-	}
+	in.validate()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := s.access(u, in.Volume, List|Read)
-	require((!flags || v.rules.SharePhotoFlags == in.SharedFlags) && (tags == 0 || v.rules.SharePhotoTags == in.SharedTags), 409, "Marking visibility changed. Refresh before editing.")
 	files := make([]item, 0, len(in.IDs))
 	for _, row := range s.rows("SELECT id,path FROM files WHERE vid=? AND id IN (SELECT value FROM json_each(?))", v.ID, jsonText(in.IDs)) {
 		p := row["path"].(string)
@@ -376,7 +368,30 @@ func (s *Server) markFiles(w http.ResponseWriter, r *http.Request, u user) {
 		files = append(files, it)
 	}
 	require(len(files) == len(in.IDs), 409, "Selection changed. Refresh and try again.")
-	s.loadMarkings(r.Context(), v, u.ID, files, false)
+	respond(w, s.saveMarkings(r.Context(), v, u.ID, files, in.markingPatch))
+}
+
+func (in markingPatch) validate() {
+	flags := in.Flag != nil || in.Colour != nil
+	tags := len(in.AddTags) + len(in.RemoveTags)
+	require(flags || tags > 0, 400, "Choose a flag, colour or tag")
+	require(in.Flag == nil || validFlag(*in.Flag), 400, "Choose pick, reject or no flag")
+	require(in.Colour == nil || validColour(*in.Colour), 400, "Choose a label colour")
+	require(tags <= 64, 400, "Change up to 64 tags at a time")
+	for _, list := range [][]string{in.AddTags, in.RemoveTags} {
+		for i, t := range list {
+			list[i] = strings.TrimSpace(t)
+			require(validTag(list[i]), 400, "Use a single line of 1–80 characters per tag")
+		}
+	}
+}
+
+// Caller holds s.mu. Only the caller resolves targets, including guest paths.
+func (s *Server) saveMarkings(ctx context.Context, v volume, uid string, files []item, in markingPatch) map[string]*fileMarks {
+	flags := in.Flag != nil || in.Colour != nil
+	tags := len(in.AddTags) + len(in.RemoveTags)
+	require((!flags || v.rules.SharePhotoFlags == in.SharedFlags) && (tags == 0 || v.rules.SharePhotoTags == in.SharedTags), 409, "Marking visibility changed. Refresh before editing.")
+	s.loadMarkings(ctx, v, uid, files, false)
 	removed := map[string]bool{}
 	for _, t := range in.RemoveTags {
 		removed[foldPath(t)] = true
@@ -400,10 +415,13 @@ func (s *Server) markFiles(w http.ResponseWriter, r *http.Request, u user) {
 	s.tx(func(tx *sql.Tx) {
 		for i := range files {
 			it := &files[i]
+			if it.ID == "" {
+				it.ID = fileID(tx, v.ID, it.Path)
+			}
 			if changed[it.ID] != nil {
 				continue
 			}
-			check(r.Context().Err())
+			check(ctx.Err())
 			photoIDs(tx, v.ID, it)
 			info := it.markings()
 			for _, file := range []*item{it, info.Pair} {
@@ -413,15 +431,15 @@ func (s *Server) markFiles(w http.ResponseWriter, r *http.Request, u user) {
 				if flags && it.Photo == nil {
 					// A renamed photo may still have a flag. Leave it untouched.
 					run(tx, `INSERT INTO photo_marks(fid,scope,colour) VALUES(?,?,?)
-      ON CONFLICT(fid,scope) DO UPDATE SET colour=excluded.colour`, file.ID, photoScope(info.SharedFlags, u.ID), info.Colour)
+      ON CONFLICT(fid,scope) DO UPDATE SET colour=excluded.colour`, file.ID, photoScope(info.SharedFlags, uid), info.Colour)
 				} else if flags {
 					run(tx, `INSERT INTO photo_marks(fid,scope,flag,colour) VALUES(?,?,?,?)
       ON CONFLICT(fid,scope) DO UPDATE SET flag=excluded.flag,colour=excluded.colour`,
-						file.ID, photoScope(info.SharedFlags, u.ID), info.Flag, info.Colour)
+						file.ID, photoScope(info.SharedFlags, uid), info.Flag, info.Colour)
 				}
 				if tags > 0 {
 					run(tx, `INSERT INTO photo_marks(fid,scope,tags) VALUES(?,?,?)
-      ON CONFLICT(fid,scope) DO UPDATE SET tags=excluded.tags`, file.ID, photoScope(info.SharedTags, u.ID), jsonText(info.Tags))
+      ON CONFLICT(fid,scope) DO UPDATE SET tags=excluded.tags`, file.ID, photoScope(info.SharedTags, uid), jsonText(info.Tags))
 				}
 				result := *info
 				result.Pair = nil
@@ -429,7 +447,7 @@ func (s *Server) markFiles(w http.ResponseWriter, r *http.Request, u user) {
 			}
 		}
 	})
-	respond(w, changed)
+	return changed
 }
 
 type photoQuery struct {

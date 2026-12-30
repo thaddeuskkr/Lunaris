@@ -209,6 +209,7 @@ async function checkPanelResize(p) {
     const details = p.locator('.inspector');
     const right = details.getByRole('separator', { name: 'Resize details' });
     await right.waitFor();
+    await settleMotion(details);
     const initial = (await details.boundingBox()).width;
     await dragPanel(p, details, right, -80);
     await p.reload();
@@ -1007,7 +1008,10 @@ async function checkViewerPaging(p) {
     assert(before > 0);
     await filename('sample-image.png').click();
     await p.getByLabel('Zoom in').click();
-    const overflow = () => p.locator('.preview').evaluate((el) => el.scrollWidth > el.clientWidth);
+    const overflow = () =>
+        p
+            .locator('.preview')
+            .evaluate((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
     await settleMotion(p.locator('.zoom-area'));
     assert(await overflow());
     await p.getByLabel('Fit image').click();
@@ -1734,11 +1738,13 @@ async function openTransfers(p) {
     assert.equal(await p.getByRole('dialog').count(), 0);
     await transferLink(p).click();
     await p.waitForURL(url + '/transfers');
-    await p.getByRole('heading', { name: 'Upload history' }).waitFor();
+    const views = p.getByRole('group', { name: 'Transfer view' });
+    await views.getByRole('button', { name: /^Active / }).waitFor();
+    await views.getByRole('button', { name: /^History / }).waitFor();
     const back = p.getByRole('link', { name: 'Back to files' });
     assert(await back.isVisible());
     assert.equal(await p.getByRole('link', { name: 'Transfer settings' }).count(), 0);
-    assert.equal(await p.locator('aside .back-link').count(), 0);
+    await p.locator('aside .back-link').waitFor({ state: 'detached' });
     assert(await p.locator('.transfer-heading .back-link + h1').isVisible());
     assert.equal(await back.getAttribute('href'), '/');
     assert.equal(await p.getByRole('heading', { name: 'Transfers', exact: true }).count(), 1);
@@ -1917,6 +1923,7 @@ async function checkUploadTitle(p) {
     await p.locator('input[type=file]').first().setInputFiles(batch);
     await expectPrefix('↑ 60% · ');
     await p.locator('.toast svg[data-status="success"]').waitFor();
+    await transferLink(p).getByText(/60%/).first().waitFor();
     release();
     await expectPrefix('Upload failed · ');
     await p.locator('header .failed').waitFor();
@@ -1929,6 +1936,10 @@ async function checkUploadTitle(p) {
     await p.locator('.toast').waitFor({ state: 'detached' });
     await p.locator('.transfer-row:focus').getByText('batch-4.bin', { exact: true }).waitFor();
     await p.locator('.transfer-row').getByText('Storage limit exceeded', { exact: true }).waitFor();
+    await p
+        .locator('.transfer-row')
+        .getByText(/Free up account storage/)
+        .waitFor();
     const search = p.getByLabel('Search transfers');
     await p.keyboard.press('Control+k');
     assert(await search.evaluate((el) => el === document.activeElement));

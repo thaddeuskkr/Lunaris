@@ -135,7 +135,7 @@ func (s *Server) authRoutes() {
 		u := s.current(r)
 		s.accountProfile(&u)
 		c := s.settings.Load()
-		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance}
+		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance, "uploadRetries": c.UploadRetries}
 		if c.Revision == 0 {
 			result["callback"] = callbackURL(r)
 			result["hasVolumes"] = s.exists("SELECT 1 FROM volumes LIMIT 1")

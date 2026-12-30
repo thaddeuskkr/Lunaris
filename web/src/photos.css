@@ -8,7 +8,6 @@
     border-radius: 50%;
     border: 1px solid color-mix(in srgb, var(--ink) 25%, transparent);
     background: var(--swatch);
-    transition: transform var(--feedback) var(--ease);
 }
 .colour-dot[data-colour='red'] {
     --swatch: #eb5757;
@@ -373,9 +372,6 @@ body:has(.viewer-review) .toast {
     .viewer-markings .marking-label {
         display: none;
     }
-}
-.file-popover:popover-open {
-    animation: appear 150ms var(--ease);
 }
 .file-popover > .between {
     position: sticky;

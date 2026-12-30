@@ -15,6 +15,7 @@ import {
     readCancellation,
     saveCancellation,
 } from './cancellationStorage';
+import { retries, withDeadline, fileDeadline, LocalSaveError } from './transferRetry';
 
 export type History = {
     version: number;
@@ -67,6 +68,8 @@ export type Task = {
     needsSource?: boolean;
     speed: number;
     error?: string;
+    failedStep?: 'File check' | 'Upload setup' | 'Upload' | 'Verification' | 'Download' | 'Local save';
+    retrying?: string;
     controller?: AbortController;
     settled?: Promise<void>;
     output?: FileSystemWritableFileStream;
@@ -105,7 +108,7 @@ export const digest = (s: string) => hash(new TextEncoder().encode(s).buffer);
 
 // Uploads and file searches use the same ordered chunk hashes.
 // Progress includes every missing offset, even when sending one copy of a
-// repeated chunk on the first signed-in attempt.
+// repeated chunk. A previously acknowledged copy can also supply it.
 export function uploadParts(file: File, chunk: number) {
     const part = (n: number) => file.slice(n * chunk, (n + 1) * chunk);
     const length = (n: number) =>
@@ -126,54 +129,98 @@ export function uploadParts(file: File, chunk: number) {
         },
         received: (missing: number[]) => file.size - missing.reduce((sum, n) => sum + length(n), 0),
         unique(missing: number[], hashes: string[]) {
+            if (!missing.length) return missing;
             const seen = new Set<string>();
+            const key = (n: number) => (length(n) === chunk ? hashes[n] : hashes[n] + '/' + length(n));
+            if (missing.length < hashes.length) {
+                const absent = new Set(missing);
+                for (let n = 0; n < hashes.length; n++) if (!absent.has(n)) seen.add(key(n));
+            }
             return missing.filter((n) => {
-                const size = length(n);
-                const key = size === chunk ? hashes[n] : hashes[n] + '/' + size;
-                if (seen.has(key)) return false;
-                seen.add(key);
+                const value = key(n);
+                if (seen.has(value)) return false;
+                seen.add(value);
                 return true;
             });
         },
     };
 }
 
-class LocalSaveError extends Error {}
+type ChunkStatus = Pick<Status, 'id' | 'state'> & { confirmed: boolean; writing: boolean; version: number };
 
-export async function retry<T>(
-    fn: () => Promise<T>,
+// A lost PUT reply can occupy a worker indefinitely. Check only delayed
+// chunks and let a slow writer finish, including the server's disk sync.
+export async function putChunk(
+    id: string,
+    n: number,
+    blob: Blob,
     signal: AbortSignal,
-    mode?: 'guest' | 'cancel',
-): Promise<T> {
-    const guest = mode === 'guest';
-    for (let i = 0; ; i++) {
-        signal.throwIfAborted();
-        try {
-            return await fn();
-        } catch (e) {
-            if (
-                signal.aborted ||
-                e instanceof LocalSaveError ||
-                i >= (mode === 'cancel' ? 2 : guest ? 4 : 6) ||
-                (e instanceof ApiError &&
-                    e.status < 500 &&
-                    e.status !== 408 &&
-                    e.status !== 422 &&
-                    (guest || e.status !== 429))
-            )
-                throw e;
-            await new Promise<void>((resolve) => {
-                function finish() {
-                    clearTimeout(timer);
-                    signal.removeEventListener('abort', finish);
-                    resolve();
-                }
-                const timer = setTimeout(finish, Math.min(8000, (guest ? 350 : 400) * 2 ** i));
-                signal.addEventListener('abort', finish);
-            });
+    guest?: { url: string; query: string; headers: HeadersInit },
+) {
+    signal.throwIfAborted();
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort);
+    const path = (guest?.url ?? '/uploads') + '/' + id;
+    const part = path + '/' + n + (guest?.query ?? '');
+    const checkPath = guest ? part : path + '?chunk=' + n;
+    const interval = 20_000;
+    let timer = 0;
+    const probe = new Promise<number>((resolve, reject) => {
+        let missing = false;
+        let failures = 0;
+        async function checkChunk() {
+            const check = new AbortController();
+            const stop = () => check.abort();
+            controller.signal.addEventListener('abort', stop);
+            const deadline = window.setTimeout(stop, interval);
+            try {
+                const status = await api<ChunkStatus>(
+                    checkPath,
+                    undefined,
+                    'GET',
+                    check.signal,
+                    guest?.headers,
+                );
+                failures = 0;
+                if (status.id === id && status.confirmed === true) return resolve(status.version);
+                if (status.state === 'abandoned') return reject(new ApiError('Upload cancelled', 409));
+                const idle =
+                    status.id === id &&
+                    status.state === 'active' &&
+                    status.confirmed === false &&
+                    status.writing === false;
+                // Allow a request still waiting for a browser connection to start.
+                if (idle && missing) return reject(new Error('Upload stalled before reaching the server'));
+                missing = idle;
+            } catch (e) {
+                if (e instanceof ApiError && [401, 403, 404, 409, 410].includes(e.status)) return reject(e);
+                // Tolerate transient probe failures. If both the PUT and
+                // repeated checks go silent, use the bounded retry loop.
+                if (++failures >= 3) return reject(new Error('Upload and status checks stopped responding'));
+                missing = false;
+            } finally {
+                clearTimeout(deadline);
+                controller.signal.removeEventListener('abort', stop);
+            }
+            if (!controller.signal.aborted) timer = window.setTimeout(checkChunk, interval);
         }
+        timer = window.setTimeout(checkChunk, interval);
+    });
+    const send = async () => {
+        const response = await request(part, blob, 'PUT', controller.signal, guest?.headers);
+        if ((await response.json()) !== true) throw new Error('Server did not confirm chunk');
+        return Number(response.headers.get('X-Lunaris-Upload-Version'));
+    };
+    try {
+        return await Promise.race([send(), probe]);
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        abort();
     }
 }
+
 export type Upload = {
     file: File;
     path: string;
@@ -184,6 +231,15 @@ export type Upload = {
 };
 
 type Cancellation = { ids: string[]; starts: string[]; versions: Record<string, number>; expires?: number };
+
+// Keep a connection available for status checks, finish and cancellation
+// when PUTs share an HTTP/1 connection pool. Multiplexed connections can
+// use the full configured file and chunk concurrency.
+function uploadSlots() {
+    const navigation = performance.getEntriesByType('navigation')[0] as
+        PerformanceNavigationTiming | undefined;
+    return navigation?.nextHopProtocol === 'h2' || navigation?.nextHopProtocol === 'h3' ? Infinity : 5;
+}
 
 class Engine {
     private cancellationKey = '';
@@ -196,6 +252,35 @@ class Engine {
     uploadFailed = (_name: string, _reason: string, _key: number) => {};
     private sequence = 0;
     private running = 0;
+    private uploadRetries = 6;
+    private slots = uploadSlots();
+    private waiting = new Set<() => void>();
+    private async sendChunk(id: string, n: number, blob: Blob, signal: AbortSignal) {
+        signal.throwIfAborted();
+        if (this.slots > 0) this.slots--;
+        else {
+            await new Promise<void>((resolve, reject) => {
+                const start = () => {
+                    this.waiting.delete(start);
+                    signal.removeEventListener('abort', cancel);
+                    resolve();
+                };
+                const cancel = () => {
+                    this.waiting.delete(start);
+                    reject(signal.reason);
+                };
+                this.waiting.add(start);
+                signal.addEventListener('abort', cancel, { once: true });
+            });
+        }
+        try {
+            return await putChunk(id, n, blob, signal);
+        } finally {
+            const next = this.waiting.values().next().value;
+            if (next) next();
+            else this.slots++;
+        }
+    }
     // Skip the already dispatched prefix. Filtering tasks or resuming a
     // paused task can put queued work before this cursor.
     private nextQueued = 0;
@@ -239,7 +324,8 @@ class Engine {
         if (states.has('Paused')) return 'Upload paused';
         return '';
     }
-    configure(next: TransferPreferences) {
+    configure(next: TransferPreferences, uploadRetries = 6) {
+        this.uploadRetries = uploadRetries;
         const before = this.settings.parallel;
         this.settings = next;
         if (next.parallel > before) this.pump();
@@ -317,6 +403,7 @@ class Engine {
         for (const t of tasks) {
             if (!canPause(t)) continue;
             t.state = 'Paused';
+            t.retrying = undefined;
             t.controller?.abort();
         }
         this.notify(true);
@@ -337,6 +424,7 @@ class Engine {
             this.nextQueued = 0;
             t.state = 'Queued';
             t.error = undefined;
+            t.failedStep = undefined;
         }
         this.pump();
     }
@@ -404,10 +492,8 @@ class Engine {
                       }
                     : batch;
                 try {
-                    const { failed } = await retry(
-                        () => api<{ failed: Record<string, string> }>('/uploads/cancel', body),
-                        leaving.signal,
-                        'cancel',
+                    const { failed } = await retries(leaving.signal, 2).run(() =>
+                        api<{ failed: Record<string, string> }>('/uploads/cancel', body),
                     );
                     for (const id of keys) if (failed[id]) errors.set(id, failed[id]);
                 } catch (e) {
@@ -467,7 +553,7 @@ class Engine {
             );
         }
     }
-    pump() {
+    private pump(immediate = true) {
         while (this.running < this.settings.parallel && this.nextQueued < this.tasks.length) {
             const t = this.tasks[this.nextQueued++];
             if (t.state !== 'Queued' || t.controller) continue;
@@ -479,7 +565,7 @@ class Engine {
                 t.settled = undefined;
                 // Resume may have raced with this attempt's abort.
                 if (t.state === 'Queued') this.nextQueued = 0;
-                this.pump();
+                this.pump(false);
                 if (!t.source) this.changed();
                 if (
                     !this.running &&
@@ -489,7 +575,7 @@ class Engine {
                 }
             });
         }
-        this.notify(true);
+        this.notify(immediate || !this.running);
     }
     private async run(t: Task) {
         const c = (t.controller = new AbortController());
@@ -497,6 +583,12 @@ class Engine {
         let last = performance.now(),
             sent = 0;
         t.speed = 0;
+        let step: Task['failedStep'] = 'File check';
+        const report = (text: string) => {
+            t.retrying = text;
+            t.speed = 0;
+            this.notify();
+        };
         const meter = (n: number) => {
             if (t.file) signal.throwIfAborted();
             t.progress += n;
@@ -513,7 +605,9 @@ class Engine {
         try {
             if (t.save) {
                 t.state = 'Downloading';
+                step = 'Local save';
                 const output = (t.output ??= await t.save.createWritable());
+                step = 'Download';
                 // A failed writable cannot be resumed. A manual retry opens
                 // a new stream, while network retries keep the saved prefix.
                 const failedWrite = async (error: unknown): Promise<never> => {
@@ -528,49 +622,72 @@ class Engine {
                     await output.seek(0).catch(failedWrite);
                     t.progress = 0;
                 };
-                await retry(async () => {
-                    if (t.archive) await reset();
-                    // A prefix is resumable only against the same representation.
-                    const offset = t.progress && t.progress < t.size && t.etag ? t.progress : 0;
-                    const res = await request(
-                        t.source!,
-                        t.archive ? { volume: t.volume, paths: t.archive, format: t.format } : undefined,
-                        undefined,
-                        signal,
-                        offset ? { Range: 'bytes=' + offset + '-', 'If-Range': t.etag! } : {},
-                    );
-                    const tag = res.headers.get('ETag');
-                    const range = res.headers.get('Content-Range');
-                    const length = res.headers.get('Content-Length');
-                    const valid =
-                        res.status === 206
-                            ? offset > 0 &&
-                              t.etag === tag &&
-                              range === `bytes ${offset}-${t.size - 1}/${t.size}` &&
-                              (length === null || Number(length) === t.size - offset)
-                            : res.status === 200 && range === null;
-                    if (!valid || !res.body) {
-                        t.etag = undefined;
-                        await res.body?.cancel().catch(() => {});
-                        throw new Error('Invalid download response');
-                    }
-                    const reader = res.body.getReader();
-                    try {
-                        if (t.progress && res.status === 200) await reset();
-                        t.etag = tag?.startsWith('"') && tag.endsWith('"') ? tag : undefined;
-                        if (!t.archive && length !== null) t.size = t.progress + Number(length);
-                        for (;;) {
-                            const { value, done } = await reader.read();
-                            if (done) break;
-                            signal.throwIfAborted();
-                            await output.write(value).catch(failedWrite);
-                            meter(value.length);
+                await retries(signal, 6, 'download', report).run(() =>
+                    withDeadline(signal, 60_000, async (attempt, progress) => {
+                        if (t.archive) await reset();
+                        // A prefix is resumable only against the same representation.
+                        const offset = t.progress && t.progress < t.size && t.etag ? t.progress : 0;
+                        const res = await request(
+                            t.source!,
+                            t.archive ? { volume: t.volume, paths: t.archive, format: t.format } : undefined,
+                            undefined,
+                            attempt,
+                            offset ? { Range: 'bytes=' + offset + '-', 'If-Range': t.etag! } : {},
+                        ).catch((error) => {
+                            // A shorter replacement can invalidate the entire prefix.
+                            if (offset && error instanceof ApiError && error.status === 416) {
+                                t.etag = undefined;
+                                throw new Error('Download range no longer available');
+                            }
+                            throw error;
+                        });
+                        progress();
+                        const tag = res.headers.get('ETag');
+                        const range = res.headers.get('Content-Range');
+                        const length = res.headers.get('Content-Length');
+                        const encoded = res.headers.has('Content-Encoding');
+                        const validLength =
+                            length === null || (/^\d+$/.test(length) && Number.isSafeInteger(Number(length)));
+                        const valid =
+                            validLength &&
+                            (res.status === 206
+                                ? offset > 0 &&
+                                  !encoded &&
+                                  t.etag === tag &&
+                                  range === `bytes ${offset}-${t.size - 1}/${t.size}` &&
+                                  (length === null || Number(length) === t.size - offset)
+                                : res.status === 200 && range === null);
+                        if (!valid || !res.body) {
+                            t.etag = undefined;
+                            await res.body?.cancel().catch(() => {});
+                            throw new Error('Invalid download response');
                         }
-                    } finally {
-                        await reader.cancel().catch(() => {});
-                    }
-                    if (!t.archive && t.size !== t.progress) throw new Error('Incomplete download');
-                }, signal);
+                        const reader = res.body.getReader();
+                        try {
+                            if (t.progress && res.status === 200) await reset();
+                            t.etag = !encoded && tag && /^"[^"\s]*"$/.test(tag) ? tag : undefined;
+                            if (!t.archive && length !== null && !encoded)
+                                t.size = t.progress + Number(length);
+                            for (;;) {
+                                const { value, done } = await reader.read();
+                                attempt.throwIfAborted();
+                                if (done) break;
+                                if (!t.archive && value.length > t.size - t.progress) {
+                                    t.etag = undefined;
+                                    throw new Error('Download exceeded the expected size');
+                                }
+                                progress();
+                                t.retrying = undefined;
+                                await output.write(value).catch(failedWrite);
+                                progress();
+                                meter(value.length);
+                            }
+                        } finally {
+                            await reader.cancel().catch(() => {});
+                        }
+                        if (!t.archive && t.size !== t.progress) throw new Error('Incomplete download');
+                    }),
+                );
                 signal.throwIfAborted();
                 await output.close().catch(failedWrite);
                 t.output = undefined;
@@ -579,17 +696,17 @@ class Engine {
                 t.state = 'Hashing';
                 t.progress = 0;
                 const file = t.file!;
+                const limit = this.uploadRetries;
+                const fileRetry = retries(signal, limit, 'file', report);
+                const timeout = fileDeadline(file.size);
                 // The original client may have used different boundaries.
                 const chunk = t.chunk ?? uploadChunk(file.size);
                 const parts = uploadParts(file, chunk);
                 // Protect a saved job during a long local hash pass before
                 // the resume manifest can reach the server.
                 const touch = async () => {
-                    const result = await api<{ version: number }>(
-                        '/uploads/' + t.id + '/touch',
-                        {},
-                        'POST',
-                        signal,
+                    const result = await withDeadline(signal, 20_000, (attempt) =>
+                        api<{ version: number }>('/uploads/' + t.id + '/touch', {}, 'POST', attempt),
                     );
                     t.version = Math.max(t.version ?? 0, result.version);
                 };
@@ -598,6 +715,7 @@ class Engine {
                     ? window.setInterval(() => void touch().catch(() => {}), 5 * 60_000)
                     : undefined;
                 const hashes = await parts.hashes(signal, meter).finally(() => window.clearInterval(renewal));
+                step = 'Upload setup';
                 const manifest = {
                     volume: t.volume,
                     path: t.path,
@@ -616,17 +734,18 @@ class Engine {
                     t.start ??= hexBytes(crypto.getRandomValues(new Uint8Array(24)));
                     t.registering = new AbortController();
                 }
-                let status = await retry(
-                    () =>
+                let status = await fileRetry.run(() =>
+                    withDeadline(t.registering?.signal ?? signal, timeout, (attempt) =>
                         api<Status>(
                             '/uploads' + (t.id ? '?resume=' + t.id : ''),
                             manifest,
                             'POST',
-                            t.registering?.signal ?? signal,
+                            attempt,
                             t.start ? { 'X-Lunaris-Start': t.start } : undefined,
                         ),
-                    signal,
+                    ),
                 );
+                t.retrying = undefined;
                 if (!t.id && !status.skipped) this.changed();
                 if (status.skipped) t.skipped = status.identical ? 'identical' : 'newer';
                 if (
@@ -639,33 +758,36 @@ class Engine {
                 t.start = undefined;
                 t.registering = undefined;
                 signal.throwIfAborted();
+                const attempts = new Uint8Array(hashes.length);
                 for (let attempt = 0; status.state !== 'done'; attempt++) {
-                    if (attempt >= 4) throw new Error('File verification failed');
-                    const missing = attempt ? status.missing : parts.unique(status.missing, hashes);
                     t.uploaded = t.progress = parts.received(status.missing);
+                    if (attempt) await fileRetry.wait(new Error('File verification failed'));
+                    t.retrying = undefined;
+                    // A bad source may prevent the server from materializing
+                    // repeated chunks. Send every missing offset on the final repair.
+                    const missing =
+                        attempt && fileRetry.exhausted
+                            ? status.missing
+                            : parts.unique(status.missing, hashes);
+                    step = 'Upload';
                     t.state = 'Uploading';
                     t.speed = 0;
                     sent = 0;
                     last = performance.now();
-                    this.notify(true);
+                    this.notify();
                     let next = 0;
                     const worker = async () => {
                         while (next < missing.length) {
                             const n = missing[next++],
                                 blob = parts.part(n);
-                            await retry(async () => {
-                                const response = await request(
-                                    '/uploads/' + t.id + '/' + n,
-                                    blob,
-                                    'PUT',
-                                    signal,
-                                );
-                                await response.json();
-                                t.version = Math.max(
-                                    t.version ?? 0,
-                                    Number(response.headers.get('X-Lunaris-Upload-Version')),
-                                );
-                            }, signal);
+                            let notice: string | undefined;
+                            const version = await retries(signal, limit, { index: n, attempts }, (text) => {
+                                notice = text;
+                                report(text);
+                            }).run(() => this.sendChunk(t.id!, n, blob, signal));
+                            if (notice && t.retrying === notice) t.retrying = undefined;
+                            signal.throwIfAborted();
+                            t.version = Math.max(t.version ?? 0, version);
                             t.sent = (t.sent ?? 0) + blob.size;
                             meter(blob.size);
                         }
@@ -674,11 +796,13 @@ class Engine {
                         Array.from({ length: Math.min(this.settings.chunks, missing.length) }, worker),
                     );
                     signal.throwIfAborted();
+                    step = 'Verification';
                     t.state = 'Verifying';
-                    this.notify(true);
-                    status = await retry(
-                        () => api<Status>('/uploads/' + t.id + '/finish', {}, 'POST', signal),
-                        signal,
+                    this.notify();
+                    status = await fileRetry.run(() =>
+                        withDeadline(signal, timeout, (attempt) =>
+                            api<Status>('/uploads/' + t.id + '/finish', {}, 'POST', attempt),
+                        ),
                     );
                     if (status.version) t.version = status.version;
                 }
@@ -686,6 +810,7 @@ class Engine {
                 t.uploaded = t.size;
             }
             t.progress = t.size;
+            t.retrying = undefined;
             t.state = 'Completed';
             t.file = undefined;
             t.save = undefined;
@@ -693,8 +818,10 @@ class Engine {
         } catch (e) {
             if (!signal.aborted) {
                 c.abort();
+                t.retrying = undefined;
+                t.failedStep = e instanceof LocalSaveError ? 'Local save' : step;
                 t.state = 'Failed';
-                t.error = message(e);
+                t.error = message(e) || 'Operation failed';
                 if (
                     t.id &&
                     t.file &&

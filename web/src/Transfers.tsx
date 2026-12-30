@@ -1,9 +1,27 @@
-import { ServerJobs, type useJobs } from './Jobs';
+import { DialogLayer } from './DialogLayer';
+import { Reveal } from './Reveal';
+import { fadeIn, useTurn, useTabIndicator } from './motion';
+import { ServerJobs, filterJobs, type useJobs } from './Jobs';
+import { TransferIssue } from './TransferIssue';
+import { TransferPath } from './TransferPath';
+import './transfers.css';
 import { IncomingTransfers, useIncoming } from './Activity';
-import { memo, useEffect, useMemo, useLayoutEffect, useState, useRef, type ReactNode } from 'react';
+import {
+    memo,
+    useEffect,
+    useMemo,
+    useLayoutEffect,
+    useState,
+    useRef,
+    type ReactNode,
+    type RefObject,
+} from 'react';
 import {
     ArrowDownUp,
+    ChartNoAxesColumn,
     CircleAlert,
+    ChevronDown,
+    FolderOpen,
     Download,
     Ellipsis,
     Pause,
@@ -14,7 +32,7 @@ import {
     X,
 } from 'lucide-react';
 import { api, bytes, message, type Profile, type Volume } from './api';
-import { ActionLink, Button, Icon, LoadError, ProgressRing } from './controls';
+import { Progress, ActionLink, Button, Icon, LoadError, ProgressRing } from './controls';
 import { Confirmation, useConfirmation } from './Confirmation';
 import { canPause, canRetry, downloadSource, engine, type Task, type History } from './engine';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
@@ -80,6 +98,15 @@ export function TransferIndicator({
         total += task.size;
         done += task.source ? task.progress : (task.uploaded ?? 0);
     }
+    // Completed uploads leave the active list. Keep their bytes in this
+    // batch's percentage, just as the tab title does.
+    if (downloads < active.length) {
+        for (const task of engine.tasks) {
+            if (task.source || task.state !== 'Completed') continue;
+            total += task.size;
+            done += task.size;
+        }
+    }
     const percent = total ? Math.min(99, Math.floor((done * 100) / total)) : 0;
     const label =
         failed || paused
@@ -117,7 +144,7 @@ export function TransferIndicator({
                 </strong>
             )}
             {badge}
-            <progress aria-label="Transfer progress" max={100} value={unknown ? undefined : percent} />
+            <Progress aria-label="Transfer progress" max={100} value={unknown ? undefined : percent} />
             <ProgressRing percent={percent} />
         </ActionLink>
     );
@@ -160,21 +187,6 @@ function SourcePicker({
     );
 }
 
-function TransferPath({ volume, path }: { volume: string; path: string }) {
-    const parts = path.split('/');
-    const name = parts.pop();
-    return (
-        <>
-            <strong>
-                <bdi>{name}</bdi>
-            </strong>
-            <small>
-                <bdi>{[volume, ...parts].join(' / ')}</bdi>
-            </small>
-        </>
-    );
-}
-
 type Ask = ReturnType<typeof useConfirmation>['ask'];
 
 function archiveLabel(t: Task) {
@@ -204,26 +216,31 @@ function pause(tasks: Task[], ask: Ask) {
 }
 
 function confirmed(received: number, size: number) {
-    if (received === size) return bytes(size) + ' received · Final verification pending';
-    const progress = bytes(received) + ' confirmed by server';
-    return bytes(received) === bytes(size)
-        ? progress + ' · ' + bytes(size - received) + ' remaining'
-        : bytes(received) + ' of ' + bytes(size) + ' confirmed by server';
+    if (received === size) return bytes(size) + ' received · Verification pending';
+    if (bytes(received) === bytes(size))
+        return bytes(received) + ' confirmed · ' + bytes(size - received) + ' remaining';
+    return bytes(received) + ' of ' + bytes(size) + ' confirmed';
 }
 
 function taskProgress(t: Task, received: number) {
     if (!t.source && !t.id) return (t.state === 'Hashing' ? '' : bytes(t.size) + ' · ') + 'Only in this tab';
+    if (!t.source && t.state === 'Failed' && received === t.size)
+        return bytes(received) + ' received · Completion unconfirmed';
     if (!t.source)
-        return t.state === 'Verifying'
-            ? bytes(received) + ' confirmed by server'
-            : confirmed(received, t.size);
-    const total = t.size && t.state !== 'Completed' ? ' / ' + bytes(t.size) : '';
-    return bytes(received) + total;
+        return t.state === 'Verifying' ? bytes(received) + ' confirmed' : confirmed(received, t.size);
+    return bytes(received) + (t.size && t.state !== 'Completed' ? ' of ' + bytes(t.size) : '');
 }
 
-function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; volume: string; ask: Ask }) {
+const TaskRow = memo(function TaskRow({
+    task,
+    drive,
+    refresh,
+    ask,
+    ...status
+}: Omit<Task, 'key'> & { task: Task; refresh: () => void; drive: string; ask: Ask }) {
+    const t = { key: task.key, ...status };
     const { cancel, trigger, close, open } = useReview();
-    const source = t.source ? downloadSource(t, volume) : volume + '/' + t.path;
+    const source = t.source ? downloadSource(t, drive) : drive + '/' + t.path;
     const renamed = t.localName && !t.archive && t.localName !== t.path.split('/').pop();
     const destination = renamed || t.archive ? t.localName + ' · ' + source : source;
     const received = t.source ? t.progress : (t.uploaded ?? 0);
@@ -231,28 +248,32 @@ function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; vo
         retry = t.state === 'Failed',
         restart = t.archive && (retry || t.state === 'Paused'),
         running = ['Uploading', 'Downloading', 'Hashing'].includes(t.state);
+    const stage =
+        t.state === 'Hashing'
+            ? 'Checking ' + bytes(t.progress) + ' of ' + bytes(t.size)
+            : t.failedStep
+              ? t.failedStep + ' failed'
+              : t.state;
+    const progress = restart ? 'Restarts from the beginning' : taskProgress(t, received);
     return (
         <div
             className="transfer-row"
-            id={'transfer-' + t.key}
+            id={'transfer-' + task.key}
             tabIndex={-1}
             role="group"
             aria-label={destination}
         >
-            <div className="line">
-                {t.source ? <Download /> : <Upload />}
-                <div className="flex-1 min-w-0">
+            <div className="transfer-entry">
+                {t.source ? <Download aria-label="Download" /> : <Upload aria-label="Upload" />}
+                <div className="transfer-file">
                     {t.archive ? (
-                        <>
-                            <strong>
-                                <bdi>{t.localName}</bdi>
-                            </strong>
-                            <small>
-                                {archiveLabel(t)} from <bdi>{source}</bdi>
-                            </small>
-                        </>
+                        <TransferPath
+                            volume={archiveLabel(t) + ' from ' + source}
+                            path={t.localName!}
+                            size={completed ? t.size : undefined}
+                        />
                     ) : (
-                        <TransferPath volume={volume} path={t.path} />
+                        <TransferPath volume={drive} path={t.path} size={t.size} />
                     )}
                     {renamed && (
                         <small>
@@ -260,114 +281,119 @@ function TaskRow({ t, volume, refresh, ask }: { refresh: () => void; t: Task; vo
                             <bdi>{t.localName}</bdi>
                         </small>
                     )}
-                    <small>
-                        {t.state === 'Hashing'
-                            ? 'Checking ' + bytes(t.progress) + ' of ' + bytes(t.size)
-                            : t.state}
-                        {' · ' + (restart ? 'Restarts from the beginning' : taskProgress(t, received))}
-                        {t.speed > 0 && running
-                            ? ' · ' +
-                              bytes(t.speed) +
-                              '/s' +
-                              (t.size ? ' · ' + left((t.size - t.progress) / t.speed) + ' left' : '')
-                            : ''}
-                    </small>
-                    {t.error && <small role="alert">{t.error}</small>}
-                    {t.error === 'Storage limit exceeded' && (
-                        <small>
-                            Free up account storage or cancel unused uploads to release reserved space. Then
-                            retry.
-                        </small>
-                    )}
-                    {t.error === 'Volume quota exceeded' && (
-                        <small>
-                            Free up space on this drive or ask an administrator to raise its limit. Then
-                            retry.
-                        </small>
-                    )}
-                    {!completed && !restart && (
-                        <progress
+                </div>
+                <div className="transfer-status">
+                    <div className="transfer-metrics">
+                        <span>
+                            <b data-failed={retry || undefined}>{stage}</b>
+                            {' · ' + progress}
+                        </span>
+                        {t.speed > 0 && running && (
+                            <span>
+                                {bytes(t.speed)}/s
+                                {t.size ? ' · ' + left((t.size - t.progress) / t.speed) + ' left' : ''}
+                            </span>
+                        )}
+                    </div>
+                    {!completed && !restart && (t.id || t.source) && (
+                        <Progress
                             aria-label={destination}
+                            aria-valuetext={progress}
                             max={t.size || 1}
                             value={t.archive ? undefined : received}
                         />
                     )}
                 </div>
-                {completed ? (
-                    <Icon
-                        aria-description={destination}
-                        label="Dismiss completed transfer"
-                        icon={X}
-                        onClick={() => engine.dismiss(t)}
-                    />
-                ) : (
-                    <div className="transfer-controls">
-                        {t.needsSource ? (
-                            <>
-                                <SourcePicker
-                                    destination={destination}
-                                    label="Choose original file"
-                                    choose={(file) => engine.chooseSource(t, file)}
-                                />
-                                <Icon
-                                    label="Refresh upload history"
-                                    icon={RotateCw}
-                                    onClick={() => {
-                                        engine.dismiss(t);
-                                        refresh();
-                                    }}
-                                />
-                            </>
-                        ) : restart ? (
-                            <Button
-                                compact
-                                tone="secondary"
-                                aria-description={destination}
-                                onClick={() => engine.resume([t])}
-                            >
-                                <RotateCw /> Restart {archiveLabel(t)}
-                            </Button>
-                        ) : retry || t.state === 'Paused' ? (
-                            <Icon
-                                aria-description={destination}
-                                label={retry ? 'Retry' : 'Resume'}
-                                icon={retry ? RotateCw : Play}
-                                onClick={() => engine.resume([t])}
-                            />
-                        ) : (
-                            <Icon
-                                aria-description={destination}
-                                label="Pause"
-                                icon={Pause}
-                                onClick={() => pause([t], ask)}
-                            />
-                        )}
+                <div className="transfer-controls">
+                    {completed ? (
                         <Icon
-                            ref={trigger}
                             aria-description={destination}
-                            label="Cancel transfer"
+                            label="Dismiss completed transfer"
                             icon={X}
-                            onClick={open}
+                            onClick={() => engine.dismiss(task)}
                         />
-                    </div>
+                    ) : (
+                        <>
+                            {t.needsSource ? (
+                                <>
+                                    <SourcePicker
+                                        destination={destination}
+                                        label="Choose original file"
+                                        choose={(file) => engine.chooseSource(task, file)}
+                                    />
+                                    <Icon
+                                        label="Refresh upload history"
+                                        icon={RotateCw}
+                                        onClick={() => {
+                                            engine.dismiss(task);
+                                            refresh();
+                                        }}
+                                    />
+                                </>
+                            ) : restart ? (
+                                <Button
+                                    compact
+                                    tone="secondary"
+                                    aria-description={destination}
+                                    onClick={() => engine.resume([task])}
+                                >
+                                    <RotateCw /> Restart {archiveLabel(t)}
+                                </Button>
+                            ) : retry || t.state === 'Paused' ? (
+                                <Icon
+                                    aria-description={destination}
+                                    label={retry ? 'Retry' : 'Resume'}
+                                    icon={retry ? RotateCw : Play}
+                                    onClick={() => engine.resume([task])}
+                                />
+                            ) : (
+                                <Icon
+                                    aria-description={destination}
+                                    label="Pause"
+                                    icon={Pause}
+                                    onClick={() => pause([task], ask)}
+                                />
+                            )}
+                            <Icon
+                                ref={trigger}
+                                aria-description={destination}
+                                label="Cancel transfer"
+                                icon={X}
+                                onClick={open}
+                            />
+                        </>
+                    )}
+                </div>
+                {t.retrying && (
+                    <small className="transfer-retry" role="status">
+                        {t.retrying}
+                    </small>
+                )}
+                {t.error && (
+                    <TransferIssue
+                        reason={t.error}
+                        operation={t.failedStep === 'Local save' ? 'save' : t.source ? 'download' : 'upload'}
+                    />
                 )}
             </div>
-            {cancel && !completed && (
-                <Confirmation
-                    title={t.source ? 'Cancel download?' : 'Cancel upload?'}
-                    icon={X}
-                    action="Discard"
-                    cancel="Keep transfer"
-                    onCancel={close}
-                    confirm={() => engine.cancel([t])}
-                >
-                    Cancel <bdi>{destination}</bdi> and discard{' '}
-                    {t.source ? 'the partial download' : 'any uploaded chunks'}?
-                </Confirmation>
-            )}
+            <DialogLayer>
+                {cancel && !completed && (
+                    <Confirmation
+                        title={t.source ? 'Cancel download?' : 'Cancel upload?'}
+                        icon={X}
+                        action="Discard"
+                        cancel="Keep transfer"
+                        onCancel={close}
+                        confirm={() => engine.cancel([task])}
+                    >
+                        Cancel <bdi>{destination}</bdi> and discard{' '}
+                        {t.source ? 'the partial download' : 'any uploaded chunks'}?
+                    </Confirmation>
+                )}
+            </DialogLayer>
         </div>
     );
-}
+});
 
 function UploadMenu({ options }: { options: FileAction[] }) {
     const { menu, trigger, close } = useFileMenu();
@@ -380,6 +406,7 @@ function UploadMenu({ options }: { options: FileAction[] }) {
     );
 }
 
+const finishedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
 const HistoryRow = memo(function HistoryRow({
     h,
     volume,
@@ -392,7 +419,7 @@ const HistoryRow = memo(function HistoryRow({
     volume: string;
     rights: number;
     retained?: boolean;
-    showInFolder?: (path: string, volume: string) => void;
+    showInFolder?: RefObject<(path: string, volume: string) => void>;
     refresh: () => void;
 }) {
     const { cancel, trigger, open, close } = useReview();
@@ -402,93 +429,102 @@ const HistoryRow = memo(function HistoryRow({
         destination = volume + '/' + name;
     return (
         <div className="transfer-row">
-            <div className="line">
-                <Upload />
-                <div className="flex-1 min-w-0">
-                    <TransferPath volume={volume} path={name} />
-                    <small>
-                        {done
-                            ? new Date(h.finished * 1000).toLocaleString() + ' · ' + bytes(h.size)
-                            : confirmed(h.received, h.size)}
-                        {done && h.ttl
-                            ? ' · Expires ' + new Date((h.finished + h.ttl) * 1000).toLocaleString()
-                            : ''}
-                    </small>
-                    {error && <small role="alert">{error}</small>}
-                </div>
-
-                {done && (
-                    <div className="upload-actions">
-                        {showInFolder && !!(rights & 1) && (
-                            <Button
-                                compact
-                                tone="secondary"
-                                aria-description={destination}
-                                onClick={() => showInFolder(name, h.vid)}
-                            >
-                                Show in folder
-                            </Button>
-                        )}
-                        {!!(rights & 8) && Date.now() / 1000 - h.finished < 86400 && (
-                            <Button
-                                compact
-                                tone="quiet"
-                                className="destructive"
+            <div className={'transfer-entry' + (done ? ' transfer-finished' : '')}>
+                <Upload aria-label="Upload" />
+                <TransferPath volume={volume} path={name} size={h.size} />
+                {done ? (
+                    <>
+                        <div className="transfer-record">
+                            <span>{bytes(h.size)}</span>
+                            <div>
+                                <time
+                                    dateTime={new Date(h.finished * 1000).toISOString()}
+                                    title={new Date(h.finished * 1000).toLocaleString()}
+                                >
+                                    {finishedTime.format(h.finished * 1000)}
+                                </time>
+                                {!!h.ttl && (
+                                    <small>Expires {finishedTime.format((h.finished + h.ttl) * 1000)}</small>
+                                )}
+                            </div>
+                        </div>
+                        <div className="transfer-controls">
+                            {showInFolder && !!(rights & 1) && (
+                                <Icon
+                                    icon={FolderOpen}
+                                    label="Show in folder"
+                                    aria-description={destination}
+                                    onClick={() => showInFolder.current(name, h.vid)}
+                                />
+                            )}
+                            {!!(rights & 8) && Date.now() / 1000 - h.finished < 86400 && (
+                                <Icon
+                                    icon={Trash2}
+                                    label="Delete file"
+                                    className="icon-btn transfer-delete"
+                                    ref={trigger}
+                                    aria-description={destination}
+                                    onClick={open}
+                                />
+                            )}
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="transfer-status">
+                            {confirmed(h.received, h.size)}
+                            <Progress aria-label={destination} value={h.received} max={h.size || 1} />
+                        </div>
+                        <div className="transfer-controls">
+                            <SourcePicker
+                                destination={destination}
+                                label="Resume"
+                                choose={(f) => {
+                                    if (f.size !== h.size)
+                                        return fail('The size differs. Choose the original file.');
+                                    fail('');
+                                    engine.add(h.vid, [{ file: f, path: h.path, saved: h }]);
+                                }}
+                            />
+                            <Icon
                                 ref={trigger}
                                 aria-description={destination}
+                                label="Cancel upload"
+                                icon={X}
                                 onClick={open}
-                            >
-                                <Trash2 /> Delete file
-                            </Button>
-                        )}
-                    </div>
-                )}
-                {!done && (
-                    <>
-                        <SourcePicker
-                            destination={destination}
-                            label="Resume"
-                            choose={(f) => {
-                                if (f.size !== h.size)
-                                    return fail('The size differs. Choose the original file.');
-                                engine.add(h.vid, [{ file: f, path: h.path, saved: h }]);
-                            }}
-                        />
-                        <Icon
-                            ref={trigger}
-                            aria-description={destination}
-                            label="Cancel upload"
-                            icon={X}
-                            onClick={open}
-                        />
+                            />
+                        </div>
                     </>
                 )}
+                {error && <TransferIssue reason={error} />}
             </div>
-            {cancel && (
-                <Confirmation
-                    title={done ? 'Delete uploaded file?' : 'Cancel upload?'}
-                    icon={done ? Trash2 : X}
-                    action={done ? 'Delete' : 'Discard'}
-                    cancel={done ? 'Cancel' : 'Keep transfer'}
-                    onCancel={close}
-                    confirm={async () => {
-                        if (!done) return engine.cancel([h]);
-                        try {
-                            await api('/uploads/' + h.id, undefined, 'DELETE');
-                        } finally {
-                            refresh();
-                        }
-                    }}
-                >
-                    {done
-                        ? (retained ? 'Move to Trash · ' : 'Permanently delete ') +
-                          destination +
-                          '? This action is available for 24 hours after upload. It cannot restore overwritten contents.'
-                        : 'Discard the uploaded chunks for ' +
-                          destination +
-                          '? This may interrupt an upload in another tab or on another device.'}
-                </Confirmation>
-            )}
+            <DialogLayer>
+                {cancel && (
+                    <Confirmation
+                        title={done ? 'Delete uploaded file?' : 'Cancel upload?'}
+                        icon={done ? Trash2 : X}
+                        action={done ? 'Delete' : 'Discard'}
+                        cancel={done ? 'Cancel' : 'Keep transfer'}
+                        onCancel={close}
+                        confirm={async () => {
+                            if (!done) return engine.cancel([h]);
+                            try {
+                                await api('/uploads/' + h.id, undefined, 'DELETE');
+                            } finally {
+                                refresh();
+                            }
+                        }}
+                    >
+                        {done
+                            ? (retained ? 'Move to Trash · ' : 'Permanently delete ') +
+                              destination +
+                              '? This action is available for 24 hours after upload. It cannot restore overwritten contents.'
+                            : 'Discard the uploaded chunks for ' +
+                              destination +
+                              '? This may interrupt an upload in another tab or on another device.'}
+                    </Confirmation>
+                )}
+            </DialogLayer>
         </div>
     );
 });
@@ -521,26 +557,27 @@ function BulkActions({ tasks, filtered, ask }: { tasks: Task[]; filtered: boolea
     return (
         <div className="transfer-actions" role="group" aria-label="Active transfer actions">
             {!!pausable.length && (
-                <Button tone="secondary" onClick={() => pause(pausable, ask)}>
+                <Button compact tone="secondary" onClick={() => pause(pausable, ask)}>
                     <Pause /> Pause {filtered ? pausable.length : 'all'}
                 </Button>
             )}
             {!!paused.length && (
-                <Button tone="secondary" onClick={() => engine.resume(paused)}>
+                <Button compact tone="secondary" onClick={() => engine.resume(paused)}>
                     <Play /> Resume {showCounts ? paused.length : 'all'}
                 </Button>
             )}
             {!!failed.length && (
-                <Button tone="secondary" onClick={() => engine.resume(failed)}>
+                <Button compact tone="secondary" onClick={() => engine.resume(failed)}>
                     <RotateCw /> Retry {showCounts ? failed.length : 'all'}
                 </Button>
             )}
             {!!archives.length && (
-                <Button tone="secondary" onClick={() => engine.resume(archives)}>
+                <Button compact tone="secondary" onClick={() => engine.resume(archives)}>
                     <RotateCw /> Restart {archives.length} {archives.length === 1 ? 'archive' : 'archives'}
                 </Button>
             )}
             <Button
+                compact
                 tone="quiet"
                 className="destructive"
                 onClick={() =>
@@ -604,12 +641,10 @@ type Totals = {
     sendMS: number;
     receiveMS: number;
 };
-function TransferStatistics({ profile, version }: { profile: Profile; version: number }) {
-    const [open, toggle] = useState(false),
-        [stats, set] = useState<Totals>(),
+function TransferStatistics({ profile, busy }: { profile: Profile; busy: boolean }) {
+    const [stats, set] = useState<Totals>(),
         [error, fail] = useState('');
     useEffect(() => {
-        if (!open) return;
         const c = new AbortController();
         let timer: number;
         async function load() {
@@ -629,26 +664,23 @@ function TransferStatistics({ profile, version }: { profile: Profile; version: n
             c.abort();
             clearTimeout(timer);
         };
-    }, [open, version]);
+    }, [busy]);
     const { uploadLimit, downloadLimit } = profile.preferences.transfers;
     const rate = (n: number, ms: number) => (ms ? bytes(Math.round((n * 1000) / ms)) + '/s average' : '');
     return (
-        <details className="transfer-statistics" onToggle={(e) => toggle(e.currentTarget.open)}>
-            <summary>
-                Transfer statistics
-                {(!!uploadLimit || !!downloadLimit) && (
-                    <small>
-                        {[
-                            uploadLimit && uploadLimit.toLocaleString() + ' KiB/s up',
-                            downloadLimit && downloadLimit.toLocaleString() + ' KiB/s down',
-                        ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                    </small>
-                )}
-            </summary>
+        <section className="transfer-statistics" aria-label="Transfer statistics">
+            {(!!uploadLimit || !!downloadLimit) && (
+                <small>
+                    {[
+                        uploadLimit && uploadLimit.toLocaleString() + ' KiB/s up',
+                        downloadLimit && downloadLimit.toLocaleString() + ' KiB/s down',
+                    ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                </small>
+            )}
             {error ? (
-                <p role="alert">{error}</p>
+                <p role="alert">Could not load transfer statistics. {error}</p>
             ) : stats ? (
                 <>
                     <dl>
@@ -683,7 +715,7 @@ function TransferStatistics({ profile, version }: { profile: Profile; version: n
             ) : (
                 <small>Loading statistics…</small>
             )}
-        </details>
+        </section>
     );
 }
 export function Transfers({
@@ -715,19 +747,32 @@ export function Transfers({
 }) {
     const { history, error } = uploads;
     const page = useRef<HTMLDivElement>(null);
+    // The workspace supplies a new navigation callback on each progress tick.
+    const locate = useRef(showInFolder);
+    useLayoutEffect(() => {
+        locate.current = showInFolder;
+    }, [showInFolder]);
     const { ask, dialog } = useConfirmation();
     const term = query.trim().toLowerCase();
-    useLayoutEffect(() => {
-        if (page.current) page.current.scrollTop = 0;
-    }, [term]);
-    useEffect(() => {
-        if (focusKey === undefined) return;
-        const row = document.getElementById('transfer-' + focusKey);
-        row?.focus({ preventScroll: true });
-        row?.scrollIntoView({ block: 'center' });
-    }, [focusKey]);
+    const [statistics, showStatistics] = useState(false);
+    const [selection, select] = useState<{ view: 'Active' | 'History'; term: string }>();
     const volumes = useMemo(() => new Map(profile.volumes?.map((v) => [v.ID, v])), [profile.volumes]);
     const location = (id: string) => volumes.get(id)?.Name ?? 'Unavailable volume';
+    // Snapshot the mutable task fields for memoization. Actions still need
+    // the original engine object to pause, resume or cancel the right file.
+    function taskRow(task: Task) {
+        const { key, ...status } = task;
+        return (
+            <TaskRow
+                key={key}
+                task={task}
+                {...status}
+                refresh={refresh}
+                drive={location(task.volume)}
+                ask={ask}
+            />
+        );
+    }
     const rights = (id: string) => volumes.get(id)?.Rights ?? 0;
     const matches = (id: string, path: string) =>
         !term || (location(id) + '/' + path).toLowerCase().includes(term);
@@ -739,7 +784,7 @@ export function Transfers({
     const shared = term ? incoming.data.filter((x) => matches(x.vid, x.path)) : incoming.data;
     const planning = term ? checks.filter((c) => matches(c.drive.ID, c.dest + '/' + c.name)) : checks;
     const current = term ? active.filter(matchesTask) : active;
-    const recorded = current.some((t) => t.id);
+
     const downloads: Task[] = [];
     let skipped = 0,
         uploaded = 0,
@@ -766,183 +811,250 @@ export function Transfers({
         if (row.state === 'done') past?.push(row);
         else waiting.push(row);
     }
-    const empty =
-        term &&
-        !error &&
-        history &&
-        !jobs.jobs.some((j) => [j.kind, j.state, j.label].join(' ').toLowerCase().includes(term)) &&
-        !waiting.length &&
-        !past?.length &&
-        !shared.length &&
-        !planning.length &&
-        !current.length &&
-        !downloads.length &&
-        !completed;
+    const { ongoing, finished } = filterJobs(jobs.jobs, term);
+    const activeCount = planning.length + current.length + waiting.length + shared.length + ongoing.length;
+    const historyCount = (past?.length ?? 0) + downloads.length + finished.length;
+    // Open on work that needs attention. A manual choice stays put during polling.
+    // A new search can reveal matches in either view, and a failure link always opens Active.
+    const view =
+        focusKey !== undefined
+            ? 'Active'
+            : selection?.term === term
+              ? selection.view
+              : activeCount || (!historyCount && !completed)
+                ? 'Active'
+                : 'History';
+    const indicator = useTabIndicator(view);
+    const statsArrow = useTurn(statistics ? 180 : 0);
+    const inHistory = view === 'History';
+    const empty = inHistory ? !historyCount && !completed : !activeCount;
+    useLayoutEffect(() => {
+        if (page.current) page.current.scrollTop = 0;
+    }, [term, view]);
+    // Let the workspace focus the pane first when following a failure notice.
+    useEffect(() => {
+        if (focusKey === undefined) return;
+        select(undefined);
+        const row = document.getElementById('transfer-' + focusKey);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: 'center' });
+    }, [focusKey]);
     return (
         <div className="admin-page" tabIndex={-1} ref={page}>
-            <div className="admin-content transfers">
-                <div className="titlebar">
-                    <div className="heading transfer-heading">
+            <div ref={fadeIn} className="admin-content transfers">
+                <div className="titlebar transfer-heading">
+                    <div className="heading">
                         {back}
                         <h1>Transfers</h1>
                     </div>
+                    <Button
+                        tone="quiet"
+                        compact
+                        aria-expanded={statistics}
+                        className="statistics-toggle"
+                        aria-label="Transfer statistics"
+                        onClick={() => showStatistics(!statistics)}
+                    >
+                        <ChartNoAxesColumn />
+                        <span>
+                            <span>Transfer </span>statistics
+                        </span>
+                        <ChevronDown ref={statsArrow} />
+                    </Button>
+                </div>
+                <Reveal open={statistics} className="disclosure">
+                    <TransferStatistics profile={profile} busy={active.some(canPause)} />
+                </Reveal>
+                <div role="group" className="transfer-views" aria-label="Transfer view">
+                    {(['Active', 'History'] as const).map((name) => (
+                        <button
+                            key={name}
+                            aria-pressed={view === name}
+                            onClick={() => select({ view: name, term })}
+                        >
+                            {name} <span>{name === 'Active' ? activeCount : historyCount}</span>
+                        </button>
+                    ))}
                 </div>
                 {dialog}
-                {planning.map(({ id, name, drive, dest, failure }) => (
-                    <div
-                        key={id}
-                        className="transfer-row"
-                        id={'transfer-' + id}
-                        tabIndex={-1}
-                        role="group"
-                        aria-label={name}
-                    >
-                        <div className="line">
-                            {failure ? <CircleAlert /> : <Upload />}
-                            <div className="flex-1 min-w-0" role="status">
-                                <TransferPath volume={drive.Name} path={dest ? dest + '/' + name : name} />
+                {error ? (
+                    <LoadError retry={refresh}>
+                        Could not refresh unfinished uploads or upload history. {error}
+                    </LoadError>
+                ) : !past ? (
+                    <p className="muted my-4" role="status">
+                        Loading uploads…
+                    </p>
+                ) : (
+                    empty &&
+                    !jobs.error &&
+                    (inHistory || !incoming.error) && (
+                        <p className="muted my-4" role="status">
+                            {term
+                                ? 'No matching transfers'
+                                : inHistory
+                                  ? 'Completed transfers and cancelled jobs will appear here.'
+                                  : 'No active transfers. Upload a file or start a download to track it here.'}
+                        </p>
+                    )
+                )}
+                {inHistory && !!active.length && (
+                    <small className="mt-3">Keep this tab open while files transfer.</small>
+                )}
+                {!inHistory && (
+                    <>
+                        {planning.map(({ id, name, drive, dest, failure }) => (
+                            <div
+                                key={id}
+                                className="transfer-row"
+                                id={'transfer-' + id}
+                                tabIndex={-1}
+                                role="group"
+                                aria-label={name}
+                            >
+                                <div className="transfer-entry">
+                                    <Upload aria-label="Upload" />
+                                    <TransferPath
+                                        volume={drive.Name}
+                                        path={dest ? dest + '/' + name : name}
+                                    />
+                                    <div className="transfer-status" role="status">
+                                        <b data-failed={!!failure || undefined}>
+                                            {failure ? 'Upload not started' : 'Checking files…'}
+                                        </b>{' '}
+                                        · Only in this tab
+                                    </div>
+                                    {failure && (
+                                        <>
+                                            <div className="transfer-controls">
+                                                <Icon
+                                                    icon={RotateCw}
+                                                    label="Retry"
+                                                    onClick={() => retryCheck(id)}
+                                                />
+                                                <Icon
+                                                    label="Dismiss upload"
+                                                    icon={X}
+                                                    onClick={() => forgetCheck(id)}
+                                                />
+                                            </div>
+                                            <TransferIssue reason={failure} operation="upload" />
+                                        </>
+                                    )}
+                                </div>
+                            </div>
+                        ))}
+                        {!!current.length && (
+                            <div className="queue-heading">
+                                <div>
+                                    <h2>
+                                        Transfer queue ·{' '}
+                                        {current.length === active.length
+                                            ? active.length
+                                            : current.length + ' of ' + active.length}
+                                    </h2>
+                                    <small>
+                                        Keep this tab open.
+                                        {current.some((t) => t.id)
+                                            ? ' Only saved uploads can resume later.'
+                                            : ' Closing it clears these transfers.'}
+                                        {term && active.length > 1 && ' Actions apply to matches only.'}
+                                    </small>
+                                </div>
+                                {active.length > 1 && (
+                                    <BulkActions tasks={current} filtered={!!term} ask={ask} />
+                                )}
+                            </div>
+                        )}
+                        {!current.length && !!active.length && (
+                            <small>
+                                Search hides {active.length} {active.length === 1 ? 'transfer' : 'transfers'}.
+                                {active.some(canPause) && ' Keep this tab open while files transfer.'}
+                            </small>
+                        )}
+                        {current.map(taskRow)}
+                    </>
+                )}
+                <ServerJobs source={jobs} list={inHistory ? finished : ongoing} />
+                {!inHistory ? (
+                    <>
+                        <IncomingTransfers rows={shared} error={incoming.error} location={location} />
+                        {!!waiting.length && (
+                            <section className="mt-5">
+                                <div className="between">
+                                    <h2>Unfinished uploads · {waiting.length}</h2>
+                                    {waiting.length > 1 && (
+                                        <UploadMenu
+                                            options={[
+                                                [
+                                                    term
+                                                        ? `Cancel ${waiting.length} waiting uploads`
+                                                        : 'Cancel waiting uploads',
+                                                    X,
+                                                    () => cancelWaiting(waiting, !!term, ask),
+                                                    true,
+                                                    'danger',
+                                                ],
+                                            ]}
+                                        />
+                                    )}
+                                </div>
                                 <small>
-                                    {failure ? 'Upload not started · ' + failure : 'Checking files…'} · Only
-                                    in this tab
+                                    Choose Resume and select the original file. The server keeps verified
+                                    chunks.
+                                </small>
+                                {waiting.map((h) => (
+                                    <HistoryRow
+                                        key={h.id}
+                                        h={h}
+                                        volume={location(h.vid)}
+                                        rights={rights(h.vid)}
+                                        refresh={refresh}
+                                    />
+                                ))}
+                                <small className="mt-3">
+                                    Uploads may still be running in another tab or on another device.
+                                </small>
+                            </section>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        {completed > 0 && (
+                            <div className="transfer-summary" role="status">
+                                <strong>
+                                    {uploaded
+                                        ? uploaded +
+                                          (uploaded === 1 ? ' upload completed' : ' uploads completed')
+                                        : skipped + ' skipped'}
+                                </strong>
+                                <small>
+                                    {[
+                                        uploaded && skipped && skipped + ' skipped',
+                                        resumed && resumed + ' resumed',
+                                        avoided && bytes(avoided) + ' saved in transfers',
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
                                 </small>
                             </div>
-                            {failure && (
-                                <>
-                                    <Button compact onClick={() => retryCheck(id)}>
-                                        <RotateCw /> Retry
-                                    </Button>
-                                    <Icon label="Dismiss upload" icon={X} onClick={() => forgetCheck(id)} />
-                                </>
-                            )}
-                        </div>
-                    </div>
-                ))}
-                <TransferStatistics
-                    profile={profile}
-                    version={active.length * 2 + completed + downloads.length + (history?.length ?? 0)}
-                />
-                {completed > 0 && (
-                    <div className="line mb-4" role="status">
-                        <div>
-                            <strong>
-                                {uploaded
-                                    ? uploaded + (uploaded === 1 ? ' upload completed' : ' uploads completed')
-                                    : skipped + ' skipped'}
-                            </strong>
-                            <small>
-                                {[
-                                    uploaded && skipped && skipped + ' skipped',
-                                    resumed && resumed + ' resumed',
-                                    avoided && bytes(avoided) + ' saved in transfers',
-                                ]
-                                    .filter(Boolean)
-                                    .join(' · ')}
-                            </small>
-                        </div>
-                    </div>
-                )}
-                <ServerJobs source={jobs} filter={term} />
-                <IncomingTransfers rows={shared} error={incoming.error} location={location} />
-                {empty && (
-                    <p className="muted my-4" role="status">
-                        No matching transfers
-                    </p>
-                )}
-                {!!current.length && (
-                    <div className="between flex-wrap">
-                        <div>
-                            <h2>
-                                Transfer queue ·{' '}
-                                {current.length === active.length
-                                    ? active.length
-                                    : current.length + ' of ' + active.length}
-                            </h2>
-                            <small className="transfer-help">
-                                Keep this tab open.
-                                {recorded &&
-                                    ' To resume saved uploads later, select the original files under Unfinished uploads.'}
-                                {current.some((t) => !t.id) &&
-                                    (recorded
-                                        ? ' Other transfers must restart.'
-                                        : ' Closing it clears these transfers.')}
-                                {term && active.length > 1 && ' Actions apply to matching transfers only.'}
-                            </small>
-                        </div>
-                        {active.length > 1 && <BulkActions tasks={current} filtered={!!term} ask={ask} />}
-                    </div>
-                )}
-                {!current.length && !!active.length && (
-                    <small>
-                        Search hides {active.length} {active.length === 1 ? 'transfer' : 'transfers'}.
-                        {active.some(canPause) && ' Keep this tab open while files transfer.'}
-                    </small>
-                )}
-                {current.map((t) => (
-                    <TaskRow refresh={refresh} key={t.key} t={t} volume={location(t.volume)} ask={ask} />
-                ))}
-                {!!waiting.length && (
-                    <section className="mt-5">
-                        <div className="between">
-                            <h2>Unfinished uploads · {waiting.length}</h2>
-                            {waiting.length > 1 && (
-                                <UploadMenu
-                                    options={[
-                                        [
-                                            term
-                                                ? `Cancel ${waiting.length} waiting uploads`
-                                                : 'Cancel waiting uploads',
-                                            X,
-                                            () => cancelWaiting(waiting, !!term, ask),
-                                            true,
-                                            'danger',
-                                        ],
-                                    ]}
-                                />
-                            )}
-                        </div>
-                        <small>
-                            Choose Resume and select the original file. The server keeps verified chunks.
-                        </small>
-                        {waiting.map((h) => (
+                        )}
+                        {!!downloads.length && <h2 className="mt-5">Completed downloads</h2>}
+                        {downloads.map(taskRow)}
+                        {!!past?.length && <h2 className="mt-5">Upload history</h2>}
+                        {past?.map((h) => (
                             <HistoryRow
-                                key={h.id}
+                                key={h.id + h.state}
+                                retained={!!volumes.get(h.vid)?.Retention}
+                                showInFolder={locate}
                                 h={h}
                                 volume={location(h.vid)}
                                 rights={rights(h.vid)}
                                 refresh={refresh}
                             />
                         ))}
-                        <small className="mt-3">
-                            Uploads may still be running in another tab or on another device.
-                        </small>
-                    </section>
+                    </>
                 )}
-                {!!downloads.length && <h2 className="mt-6">Completed downloads</h2>}
-                {downloads.map((t) => (
-                    <TaskRow refresh={refresh} key={t.key} t={t} volume={location(t.volume)} ask={ask} />
-                ))}
-                {(!term || error || !past || past.length > 0) && <h2 className="mt-6">Upload history</h2>}
-                {error ? (
-                    <LoadError retry={refresh}>{error}</LoadError>
-                ) : !past ? (
-                    <p className="muted my-4" role="status">
-                        Loading upload history…
-                    </p>
-                ) : (
-                    !term &&
-                    !past.length && <p className="muted my-4">Your recent uploads will appear here.</p>
-                )}
-                {past?.map((h) => (
-                    <HistoryRow
-                        key={h.id + h.state}
-                        retained={!!volumes.get(h.vid)?.Retention}
-                        showInFolder={showInFolder}
-                        h={h}
-                        volume={location(h.vid)}
-                        rights={rights(h.vid)}
-                        refresh={refresh}
-                    />
-                ))}
             </div>
         </div>
     );

@@ -47,15 +47,48 @@ func (s *Server) taskRoutes() {
 	s.storageRoute("GET /api/v1/jobs/{id}/archive", s.downloadBundle)
 }
 
+// Never interpolate a worker error, path or job specification into the
+// cross-account view. Unrecognized failures must also be safe to disclose.
+func adminJobFailure(reason string) string {
+	switch reason {
+	case "Permission denied", "Folder permission denied", "Destination permission denied", "Folder contains restricted paths", "List permission required", "Read access required":
+		return "Access denied. Check the owner's drive and folder permissions and the server's file access."
+	case "Account no longer active":
+		return "The owner's account is inactive. Check the account and sign-in settings."
+	case "Storage limit exceeded":
+		return "Account storage limit reached. Review the owner's usage and reserved space."
+	case "Volume quota exceeded", "Drive free-space reserve reached", "Drive file limit reached", "File outside destination size limits":
+		return "A drive limit blocked the job. Check drive usage and upload rules."
+	case "Insufficient space on the server data disk", "Server storage is full":
+		return "The server ran out of usable space. Check free space and disk quotas."
+	case "Server storage is read-only", "Storage disconnected", "Personal storage unavailable":
+		return "Storage is unavailable for this job. Check the server's storage mounts and permissions."
+	case "Not found":
+		return "A required file or folder was unavailable. Ask the owner to check the selection."
+	case "Destination exists. Resolve the name conflict first.", "Name already in use", "Destination exists", "Already exists":
+		return "A name is already in use. Ask the owner to resolve the conflict at the destination."
+	case "Source changed. Review the selection again.", "Source changed. Select the files again.", "Source file changed", "Archive changed", "Archive changed. Reopen it.", "File changed. Original kept.", "Item changed. Original kept.":
+		return "The source changed. Ask the owner to review the files and start a new job."
+	case "Sharing changed. Review the selection again.", "This folder is now shared. Reopen the archive to review access.", "Move would expose a restricted path":
+		return "Sharing rules blocked the job. Review access with the owner before trying again."
+	case "Copy verification failed. Original kept.", "Copy incomplete. Original kept.", "Copy changed. Original kept.":
+		return "The server could not verify the copy. Check storage health and ask the owner to inspect the destination."
+	case "Damaged or unsupported archive", "Unsafe archive entry", "Archive exceeds safe expansion limits", "Too many archive entries", "Select fewer files to archive":
+		return "The archive failed a format or safety check. Ask the owner to review the archive and selection."
+	case "Server restarted. Check the destination before retrying.":
+		return "A server restart interrupted the job. Ask the owner to check for partial changes before retrying."
+	default:
+		return "The server could not complete the job. Check the server logs at the time of failure and ask the owner to review Transfers."
+	}
+}
+
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, u user) {
 	const fields = `j.id,j.kind,j.state,j.created,j.updated,j.done,j.total,j.bytes`
 	if r.URL.Query().Has("admin") {
 		require(u.Admin, 403, "Administrator required")
-		// Ordinary jobs contain private paths and raw errors. Only storage moves
-		// provide an admin-safe progress summary and failure message.
 		rows := s.rows("SELECT " + fields + `,u.name owner,
  CASE WHEN j.kind='private-storage' THEN j.label END label,
- CASE WHEN j.kind='private-storage' THEN j.error END error,
+ j.error,
  CASE WHEN j.kind='private-storage' THEN j.spec END progress
  FROM background_jobs j JOIN users u ON u.id=j.uid
  ORDER BY j.state='running' DESC,j.state='queued' DESC,j.updated DESC,j.rowid DESC LIMIT 100`)
@@ -65,6 +98,10 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, u user) {
 				check(json.Unmarshal([]byte(row["progress"].(string)), &p))
 				row["phase"], row["size"], row["verified"] = p.Phase, p.Size, p.Verified
 			} else {
+				if row["state"] == "failed" {
+					reason, _ := row["error"].(string)
+					row["failure"] = adminJobFailure(reason)
+				}
 				delete(row, "label")
 				delete(row, "error")
 			}
@@ -73,7 +110,12 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, u user) {
 		respond(w, rows)
 		return
 	}
-	respond(w, s.rows("SELECT "+fields+`,j.label,j.error FROM background_jobs j WHERE j.uid=? AND j.kind<>'private-storage'
+	// The label names the first selection, which can already be complete.
+	// Show the owner the first unconfirmed item without returning the plan.
+	respond(w, s.rows("SELECT "+fields+`,j.label,j.error,
+ CASE WHEN j.state='failed' AND j.total>1 AND j.kind IN ('move','copy','delete')
+ THEN json_extract(j.spec,'$.Operation.Paths[' || j.done || ']') END stoppedAt
+ FROM background_jobs j WHERE j.uid=? AND j.kind<>'private-storage'
  ORDER BY j.state IN ('running','queued') DESC,j.updated DESC,j.rowid DESC LIMIT 100`, u.ID))
 }
 func (s *Server) submitTask(w http.ResponseWriter, r *http.Request, u user) {

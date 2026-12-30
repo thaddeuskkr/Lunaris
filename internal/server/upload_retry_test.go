@@ -253,3 +253,45 @@ func TestFailedStagingCleanup(t *testing.T) {
 		t.Fatal("did not retry failed cleanup", err)
 	}
 }
+
+func TestUploadRetryPolicy(t *testing.T) {
+	f := setup(t)
+	publicLimit := func() int {
+		t.Helper()
+		cookie := f.cookie
+		f.cookie = ""
+		defer func() { f.cookie = cookie }()
+		var profile struct{ UploadRetries *int }
+		check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &profile))
+		if profile.UploadRetries == nil {
+			t.Fatal("missing public retry setting")
+		}
+		return *profile.UploadRetries
+	}
+	if publicLimit() != 6 {
+		t.Fatal("unexpected default")
+	}
+	c := *f.s.settings.Load()
+	for _, invalid := range []int{-1, 11} {
+		c.UploadRetries = invalid
+		f.call("PUT", "admin/settings", c, 400)
+	}
+	for _, limit := range []int{10, 0} {
+		c = *f.s.settings.Load()
+		c.UploadRetries = limit
+		f.call("PUT", "admin/settings", c, 200)
+		f.restart()
+		var view struct{ Settings object }
+		check(json.Unmarshal(f.call("GET", "admin/settings", nil, 200).Body.Bytes(), &view))
+		delete(view.Settings, "UploadRetries")
+		f.call("PUT", "admin/settings", view.Settings, 200)
+		if publicLimit() != limit {
+			t.Fatal("lost saved retry count", limit)
+		}
+	}
+	run(f.s.db, "UPDATE settings SET value=json_remove(value,'$.UploadRetries') WHERE key='runtime'")
+	f.restart()
+	if publicLimit() != 6 {
+		t.Fatal("missing default on upgrade")
+	}
+}

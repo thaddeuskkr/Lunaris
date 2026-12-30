@@ -1,3 +1,4 @@
+import { fadeIn } from './motion';
 import { useEffect, useState } from 'react';
 import { ScrollText, RefreshCw } from 'lucide-react';
 import { api, params, message } from './api';
@@ -50,7 +51,7 @@ export function AuditLog() {
     }, [query, version, cursor]);
     return (
         <div className="admin-page" tabIndex={-1}>
-            <div className="admin-content audit-log">
+            <div ref={fadeIn} className="admin-content audit-log">
                 <div className="admin-heading">
                     <div className="admin-icon">
                         <ScrollText />

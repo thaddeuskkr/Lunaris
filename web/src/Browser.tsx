@@ -1,3 +1,7 @@
+import { motion } from 'motion/react';
+import { SidebarHighlight, SidebarNavigation } from './SidebarNavigation';
+import { DialogLayer } from './DialogLayer';
+import { arrive, useTurn } from './motion';
 import { UndoList, useUndoList } from './UndoList';
 import { Compare } from './Compare';
 import { Images } from 'lucide-react';
@@ -29,10 +33,18 @@ import { DriveHistory } from './DriveHistory';
 import { Star, StarOff, History } from 'lucide-react';
 import { useSidebarTooltip } from './SidebarTooltip';
 import { StorageUsage, useStorageUsage } from './Storage';
-import { Reveal, usePresence } from './Reveal';
+import { Reveal, FoldingBar, usePresence } from './Reveal';
 import { ResizablePanel } from './ResizablePanel';
 import { Brand } from './Branding';
-import { Button, Icon, ActionLink, MoreFiles, NoticeIcon, type NoticeStatus } from './controls';
+import {
+    Button,
+    Icon,
+    ActionLink,
+    MoreFiles,
+    NoticeIcon,
+    useMediaQuery,
+    type NoticeStatus,
+} from './controls';
 import {
     useState,
     useEffect,
@@ -102,6 +114,7 @@ import {
     type Profile,
     type Volume,
 } from './api';
+import { retries, withDeadline } from './transferRetry';
 import { engine, dropEntries, downloadSource, canPause, type Upload, type ArchiveFormat } from './engine';
 import { notifyTransfers } from './TransferAlerts';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
@@ -136,7 +149,8 @@ import {
     navigateFiles,
     FileCells,
     FileRows,
-    measureSelection,
+    useSortedListing,
+    SelectionBar,
     useStackedGridRow,
     FileLabel,
     nameHints,
@@ -155,18 +169,6 @@ import { createPortal } from 'react-dom';
 const drawerQuery = '(max-width: 800px), (pointer: coarse) and (max-height: 480px)';
 // Keep both folders in view on wider phones rotated to landscape.
 const stackedQuery = '(max-width: 739px), (max-width: 800px) and (min-height: 481px)';
-function useMediaQuery(query: string) {
-    const [matches, update] = useState(() => matchMedia(query).matches);
-    useLayoutEffect(() => {
-        const media = matchMedia(query);
-        const resize = () => update(media.matches);
-        resize();
-        media.addEventListener('change', resize);
-        return () => media.removeEventListener('change', resize);
-    }, [query]);
-    return matches;
-}
-
 const openOverlay =
     '#account-menu:popover-open, #search-options:popover-open, .file-popover:popover-open, #recent-actions:popover-open, dialog[open]';
 
@@ -191,6 +193,10 @@ type TreeProps = {
     version: number;
     drop: (e: DragEvent, p: string) => void;
 };
+function BranchArrow({ open }: { open: boolean }) {
+    const ref = useTurn(open ? 90 : 0);
+    return <ChevronRight ref={ref} />;
+}
 function Tree(props: TreeProps) {
     const { path, volume, current, open, version, drop } = props;
     const [items, set] = useState<Pick<Item, 'Path' | 'Name' | 'HasSubfolders'>[]>([]),
@@ -256,6 +262,7 @@ function Tree(props: TreeProps) {
                             onDragOver={(e) => e.preventDefault()}
                             onDrop={(e) => drop(e, f.Path)}
                         >
+                            {current === f.Path && <SidebarHighlight folder />}
                             {f.HasSubfolders && (
                                 <button
                                     aria-label={(on ? 'Collapse ' : 'Expand ') + f.Name}
@@ -267,7 +274,7 @@ function Tree(props: TreeProps) {
                                         toggle(next);
                                     }}
                                 >
-                                    <ChevronRight />
+                                    <BranchArrow open={on} />
                                 </button>
                             )}
                             <button
@@ -577,10 +584,13 @@ export default function Browser({
     const mobile = useMediaQuery(drawerQuery);
     const compact = collapsed && !mobile;
     const { hint, tooltip } = useSidebarTooltip(compact);
-    const [second, setSecond] = useState<PaneLocation>();
+    const [targetPane, setSecond] = useState<PaneLocation>();
+    const paneMotion = usePresence(targetPane);
+    const second = paneMotion.value;
     const incoming = useRef<PaneLocation | undefined>(undefined);
     const otherDrive = volumes.find((v) => v.ID === second?.id && v.Rights & 1);
-    const split = !!(second && otherDrive && list);
+    const showingSplit = !!(second && otherDrive && list);
+    const split = showingSplit && !!targetPane;
     const foldTools = useMediaQuery(
         split && !stacked ? '(max-height: 360px)' : '(min-width: 520px) and (max-height: 288px)',
     );
@@ -769,7 +779,9 @@ export default function Browser({
     const workspacePane = useRef<HTMLElement>(null);
     useLayoutEffect(() => {
         if (!settings || (mobile && !side)) return;
-        document.querySelector('#sidebar .admin-links [aria-current]')?.scrollIntoView({ block: 'nearest' });
+        document
+            .querySelector('#sidebar .sidebar-page:not([inert]) .admin-links [aria-current]')
+            ?.scrollIntoView({ block: 'nearest' });
     }, [settings, mobile, side]);
     const drawerOpen = useRef(false);
     useLayoutEffect(() => {
@@ -778,7 +790,8 @@ export default function Browser({
         drawerOpen.current = side;
     }, [side, mobile]);
     const hidden = !!(section || preview || detailView);
-    useStackedGridRow(scroll, split && stacked && grid && !hidden, items);
+    const sortArrow = useTurn(desc ? 180 : 0);
+    useStackedGridRow(scroll, showingSplit && stacked && grid && !hidden, items);
     useLayoutEffect(() => {
         if (!hidden && scroll.current) scroll.current.scrollTop = scrollPosition.current;
     }, [hidden]);
@@ -804,6 +817,25 @@ export default function Browser({
             if (index >= 0) focusRow(root, index, '.filename', true);
         }
     }, [loadedScope, scopeKey, loading, items, hidden, revealTarget]);
+    const { displayed, windowed, sorting, captureOrder } = useSortedListing(
+        scroll,
+        grid,
+        JSON.stringify([
+            id,
+            path,
+            q,
+            filters,
+            hidden,
+            folderFilters,
+            showHidden,
+            hideRaw,
+            list,
+            volume?.RulesRevision,
+        ]),
+        items,
+        total,
+        loading,
+    );
     // Move focus with the active pane. Keep the initiating file focused on return.
     const mounted = useRef(false);
     const pane = preview
@@ -1168,14 +1200,21 @@ export default function Browser({
         return () => clearTimeout(t);
     }, [input]);
     useEffect(() => {
-        // A folder upload can finish many files in one burst. Refresh the
-        // listing, history and quota together instead of restarting all three per file.
+        // Refreshing the workspace also walks account storage and reloads
+        // the folder tree. Keep one timer during a batch, then flush promptly
+        // when the last upload finishes, pauses or fails.
         let refresh: number | undefined;
         engine.changed = () => {
-            refresh ??= window.setTimeout(() => {
-                refresh = undefined;
-                refreshHistory();
-            }, 200);
+            const busy = engine.tasks.some((t) => !t.source && canPause(t));
+            if (busy && refresh !== undefined) return;
+            clearTimeout(refresh);
+            refresh = window.setTimeout(
+                () => {
+                    refresh = undefined;
+                    refreshHistory();
+                },
+                busy ? 2000 : 200,
+            );
         };
         return () => {
             clearTimeout(refresh);
@@ -1698,13 +1737,24 @@ export default function Browser({
         // Only planning is safe to retry as a batch. Nothing has been enqueued yet.
         try {
             for (let i = 0; i < batch.length; i += 200) {
-                const page = await api<Plan & { reviews: string[]; keep: string[] }>('/uploads/plan', {
+                const planRequest = {
                     volume: drive.ID,
                     policy,
                     files: batch
                         .slice(i, i + 200)
                         .map(({ file, path }) => ({ path, size: file.size, mtime: file.lastModified })),
-                });
+                };
+                const signal = new AbortController().signal;
+                const page = await retries(signal, profile.uploadRetries).run(() =>
+                    withDeadline(signal, 90_000, (attempt) =>
+                        api<Plan & { reviews: string[]; keep: string[] }>(
+                            '/uploads/plan',
+                            planRequest,
+                            'POST',
+                            attempt,
+                        ),
+                    ),
+                );
                 proofs.push(...page.reviews);
                 keep.push(...page.keep);
                 plan.conflicts.push(...page.conflicts.map((c) => ({ ...c, index: c.index + i })));
@@ -1968,6 +2018,7 @@ export default function Browser({
         },
     };
     function changeSort(k: string) {
+        captureOrder();
         browsing.save({ sort: k, desc: k === sort ? !desc : false });
     }
     const [sharing, share] = useState<{
@@ -2364,18 +2415,20 @@ export default function Browser({
             </ActionLink>
         ) : null;
     function driveButton(v: Volume) {
+        const active = v.ID === id && !section;
         return (
             <button
                 key={v.ID}
                 aria-label={v.Name}
                 {...hint(v.Name)}
-                className={v.ID === id && !section ? 'selected' : ''}
-                aria-current={v.ID === id && !path && !section ? 'location' : undefined}
+                className={active ? 'selected' : ''}
+                aria-current={active && !path ? 'location' : undefined}
                 onClick={() => {
                     localStorage.setItem('volume:' + profile.user.ID, v.ID);
                     open('', v.ID);
                 }}
             >
+                {active && <SidebarHighlight />}
                 {v.Personal ? (
                     <Lock />
                 ) : (
@@ -2429,71 +2482,74 @@ export default function Browser({
                     />
                 )}
             </div>
-            {settings && back}
-            {settings ? (
-                <nav className="nav admin-links" aria-label={workspace.area}>
-                    <p className="nav-label">{workspace.area}</p>
-                    <SettingsLinks {...workspace} hint={hint} />
-                </nav>
-            ) : (
-                <div className="sidebar-files">
-                    <div className="sidebar-scroll">
-                        {(volumes.length > 0 || saved) && (
-                            <nav className="nav" aria-label="Locations">
-                                <p className="nav-label">Locations</p>
-                                {sharedDrives.map(driveButton)}
-                                {home && driveButton(home)}
-                                {(past || historyDrives.length > 0) && (
-                                    <a
-                                        {...link('history', historyID)}
-                                        {...hint('Trash and versions')}
-                                        aria-label="Trash and versions"
-                                        aria-current={past ? 'page' : undefined}
-                                    >
-                                        <History />
-                                        <span className="truncate">Trash and versions</span>
-                                    </a>
-                                )}
-                                {(saved || volumes.some((v) => v.Rights & 1)) && (
-                                    <LibraryLinks
-                                        library={library}
-                                        workspace={workspace}
-                                        active={favourites}
-                                        hint={hint}
-                                        refresh={refreshHistory}
-                                        apply={(row) => {
-                                            if (!row.search || !open(row.path, row.volume, true)) return;
-                                            search(row.search.query);
-                                            query(row.search.query);
-                                            filter(row.search.filters);
+            <SidebarNavigation area={settings && workspace.area}>
+                {settings && back}
+                {settings ? (
+                    <motion.nav layoutScroll className="nav admin-links" aria-label={workspace.area}>
+                        <p className="nav-label">{workspace.area}</p>
+                        <SettingsLinks {...workspace} hint={hint} />
+                    </motion.nav>
+                ) : (
+                    <div className="sidebar-files">
+                        <motion.div layoutScroll className="sidebar-scroll">
+                            {(volumes.length > 0 || saved) && (
+                                <nav className="nav" aria-label="Locations">
+                                    <p className="nav-label">Locations</p>
+                                    {sharedDrives.map(driveButton)}
+                                    {home && driveButton(home)}
+                                    {(past || historyDrives.length > 0) && (
+                                        <a
+                                            {...link('history', historyID)}
+                                            {...hint('Trash and versions')}
+                                            aria-label="Trash and versions"
+                                            aria-current={past ? 'page' : undefined}
+                                        >
+                                            {past && <SidebarHighlight />}
+                                            <History />
+                                            <span className="truncate">Trash and versions</span>
+                                        </a>
+                                    )}
+                                    {(saved || volumes.some((v) => v.Rights & 1)) && (
+                                        <LibraryLinks
+                                            library={library}
+                                            workspace={workspace}
+                                            active={favourites}
+                                            hint={hint}
+                                            refresh={refreshHistory}
+                                            apply={(row) => {
+                                                if (!row.search || !open(row.path, row.volume, true)) return;
+                                                search(row.search.query);
+                                                query(row.search.query);
+                                                filter(row.search.filters);
+                                            }}
+                                        />
+                                    )}
+                                </nav>
+                            )}
+                            <div className="tree-wrap" hidden={collection} inert={!treeVisible}>
+                                {list && (
+                                    <Tree
+                                        {...{
+                                            path: '',
+                                            volume: id,
+                                            current: path,
+                                            open,
+                                            version,
+                                            drop,
+                                            showHidden,
                                         }}
+                                        listingFailed={!!loadError}
+                                        currentHasSubfolders={folderWithChildren === path}
+                                        visible={treeVisible}
+                                        key={id}
                                     />
                                 )}
-                            </nav>
-                        )}
-                        <div className="tree-wrap" hidden={collection} inert={!treeVisible}>
-                            {list && (
-                                <Tree
-                                    {...{
-                                        path: '',
-                                        volume: id,
-                                        current: path,
-                                        open,
-                                        version,
-                                        drop,
-                                        showHidden,
-                                    }}
-                                    listingFailed={!!loadError}
-                                    currentHasSubfolders={folderWithChildren === path}
-                                    visible={treeVisible}
-                                    key={id}
-                                />
-                            )}
-                        </div>
+                            </div>
+                        </motion.div>
+                        <StorageUsage volume={volume} usage={usage} hint={compact ? hint : undefined} />
                     </div>
-                    <StorageUsage volume={volume} usage={usage} hint={compact ? hint : undefined} />
-                </div>
-            )}
+                )}
+            </SidebarNavigation>
             <div className="lower">
                 <AccountMenu {...{ profile, error, workspace, reload, signOut, hint }} />
             </div>
@@ -2511,6 +2567,7 @@ export default function Browser({
             <div className="scrim" onClick={() => toggle(false)} />
             <ResizablePanel
                 panel="sidebar"
+                collapsed={compact}
                 inert={mobile && !side}
                 resizable={!collapsed && !mobile}
                 close={() => toggle(false)}
@@ -2743,19 +2800,21 @@ export default function Browser({
                         )}
                     </>
                 )}
-                {library.draft && (
-                    <CollectionEditor
-                        {...library}
-                        draft={library.draft}
-                        close={() => library.edit(undefined)}
-                        done={(text, deleted) => {
-                            library.edit(undefined);
-                            if (favourites && deleted === libraryID) go('favourites');
-                            refreshHistory();
-                            say({ status: 'success', title: text });
-                        }}
-                    />
-                )}
+                <DialogLayer>
+                    {library.draft && (
+                        <CollectionEditor
+                            {...library}
+                            draft={library.draft}
+                            close={() => library.edit(undefined)}
+                            done={(text, deleted) => {
+                                library.edit(undefined);
+                                if (favourites && deleted === libraryID) go('favourites');
+                                refreshHistory();
+                                say({ status: 'success', title: text });
+                            }}
+                        />
+                    )}
+                </DialogLayer>
                 {preview && viewerDrive && (
                     <Viewer
                         opened={(p) => open(p, viewerDrive.ID)}
@@ -2765,6 +2824,10 @@ export default function Browser({
                         changed={refreshHistory}
                         play={play}
                         volume={viewerDrive.Name}
+                        files={previewFiles}
+                        more={cursor && !standalone ? () => void load(cursor) : undefined}
+                        loading={loading}
+                        error={loadError?.message}
                         index={previewIndex}
                         count={standalone ? 1 : total - items.length + previewFiles.length}
                         disabledNext={!retryNext && previewIndex === previewFiles.length - 1}
@@ -2869,13 +2932,15 @@ export default function Browser({
                             </>
                         }
                     />
-                    {viewOptions && list && (
-                        <FolderOptions
-                            {...{ grid, density, columns }}
-                            save={browsing.save}
-                            close={() => showOptions(false)}
-                        />
-                    )}
+                    <FoldingBar>
+                        {viewOptions && list && (
+                            <FolderOptions
+                                {...{ grid, density, columns }}
+                                save={browsing.save}
+                                close={() => showOptions(false)}
+                            />
+                        )}
+                    </FoldingBar>
                     {(filters || folderFilters || sort === 'captured') && list && (
                         <div className="search-summary">
                             {folderFilters && (
@@ -2922,89 +2987,94 @@ export default function Browser({
                                 />
                             </div>
                         )}
-                    {clip && (
-                        <div className="clipboard" ref={clipboardBar} tabIndex={-1}>
-                            <div className="min-w-0 flex-1">
-                                {clipName ? (
-                                    <details className="clip-name" key={clip.paths[0]}>
-                                        <summary aria-label={clipAction + ' ' + clipName} title={clipName}>
-                                            {clipAction}
-                                            <FileLabel
-                                                item={{ Name: clipName, Dir: clip.directory }}
-                                                compact
-                                            />
-                                            <ChevronRight />
-                                        </summary>
-                                        <bdi>{clipName}</bdi>
-                                    </details>
-                                ) : (
-                                    <strong>
-                                        {clipAction} {clip.paths.length} items
-                                    </strong>
-                                )}
-                                <div className="clip-location">
-                                    <label className="flex gap-2 items-center">
-                                        <input
-                                            type="checkbox"
-                                            checked={later}
-                                            onChange={(e) => runLater(e.target.checked)}
-                                        />
-                                        Run in background
-                                    </label>
-                                    <small>
-                                        From <bdi>{clip.source}</bdi>
-                                        {!split &&
-                                            !canPaste &&
-                                            !pasteHint &&
-                                            (clip.volume !== id &&
-                                            clip.op === 'move' &&
-                                            (sourceRights & pasteRights) !== pasteRights
-                                                ? ' · Moving across drives also requires Read and Delete on the source.'
-                                                : ' · Pasting is unavailable here.')}
-                                    </small>
-                                    {(!split || mobile) && pasteHint && (
-                                        <small role="status">{pasteHint}</small>
-                                    )}
-                                    {(split || searching || clip.volume !== id) && canPaste && (
-                                        <small>
-                                            To <bdi>{destination}</bdi>
-                                        </small>
-                                    )}
-                                </div>
-                            </div>
-                            {canPaste && (
-                                <Button
-                                    ref={pasteButton}
-                                    compact
-                                    onClick={paste}
-                                    disabled={pasting}
-                                    aria-label={
-                                        split && !pasting
-                                            ? 'Paste into ' + (path.split('/').at(-1) || volume.Name)
-                                            : undefined
-                                    }
-                                    title={split ? 'Paste into ' + destination : undefined}
-                                >
-                                    <ClipboardPaste />
-                                    {pasting ? (
-                                        'Pasting…'
-                                    ) : split && mobile ? (
-                                        'Paste'
-                                    ) : split ? (
-                                        <span className="truncate">
-                                            Paste into {path.split('/').at(-1) || volume.Name}
-                                        </span>
+                    <FoldingBar>
+                        {clip && (
+                            <div className="clipboard" ref={clipboardBar} tabIndex={-1}>
+                                <div className="min-w-0 flex-1">
+                                    {clipName ? (
+                                        <details className="clip-name" key={clip.paths[0]}>
+                                            <summary
+                                                aria-label={clipAction + ' ' + clipName}
+                                                title={clipName}
+                                            >
+                                                {clipAction}
+                                                <FileLabel
+                                                    item={{ Name: clipName, Dir: clip.directory }}
+                                                    compact
+                                                />
+                                                <ChevronRight />
+                                            </summary>
+                                            <bdi>{clipName}</bdi>
+                                        </details>
                                     ) : (
-                                        'Paste here'
+                                        <strong>
+                                            {clipAction} {clip.paths.length} items
+                                        </strong>
                                     )}
-                                </Button>
-                            )}
-                            <Icon label="Cancel paste" icon={X} onClick={() => copy(undefined)} />
-                        </div>
-                    )}
+                                    <div className="clip-location">
+                                        <label className="flex gap-2 items-center">
+                                            <input
+                                                type="checkbox"
+                                                checked={later}
+                                                onChange={(e) => runLater(e.target.checked)}
+                                            />
+                                            Run in background
+                                        </label>
+                                        <small>
+                                            From <bdi>{clip.source}</bdi>
+                                            {!split &&
+                                                !canPaste &&
+                                                !pasteHint &&
+                                                (clip.volume !== id &&
+                                                clip.op === 'move' &&
+                                                (sourceRights & pasteRights) !== pasteRights
+                                                    ? ' · Moving across drives also requires Read and Delete on the source.'
+                                                    : ' · Pasting is unavailable here.')}
+                                        </small>
+                                        {(!split || mobile) && pasteHint && (
+                                            <small role="status">{pasteHint}</small>
+                                        )}
+                                        {(split || searching || clip.volume !== id) && canPaste && (
+                                            <small>
+                                                To <bdi>{destination}</bdi>
+                                            </small>
+                                        )}
+                                    </div>
+                                </div>
+                                {canPaste && (
+                                    <Button
+                                        ref={pasteButton}
+                                        compact
+                                        onClick={paste}
+                                        disabled={pasting}
+                                        aria-label={
+                                            split && !pasting
+                                                ? 'Paste into ' + (path.split('/').at(-1) || volume.Name)
+                                                : undefined
+                                        }
+                                        title={split ? 'Paste into ' + destination : undefined}
+                                    >
+                                        <ClipboardPaste />
+                                        {pasting ? (
+                                            'Pasting…'
+                                        ) : split && mobile ? (
+                                            'Paste'
+                                        ) : split ? (
+                                            <span className="truncate">
+                                                Paste into {path.split('/').at(-1) || volume.Name}
+                                            </span>
+                                        ) : (
+                                            'Paste here'
+                                        )}
+                                    </Button>
+                                )}
+                                <Icon label="Cancel paste" icon={X} onClick={() => copy(undefined)} />
+                            </div>
+                        )}
+                    </FoldingBar>
                     {write && <UploadPolicy value={profile.preferences.transfers} />}
                     {batch?.volume === id && (
-                        <div className="batch-result">
+                        <div ref={arrive} className="batch-result">
                             <div className="between">
                                 <div role="alert">
                                     {batch.completed} of {batch.chosen.length} completed ·{' '}
@@ -3091,8 +3161,8 @@ export default function Browser({
                     )}
                     <div
                         className="directory"
-                        data-split={split || undefined}
-                        data-stacked={(split && stacked) || undefined}
+                        data-split={showingSplit || undefined}
+                        data-stacked={(showingSplit && stacked) || undefined}
                         data-active-pane={split ? (secondaryUpload ? 'second' : 'main') : undefined}
                         onPointerDownCapture={focusPane}
                         onFocusCapture={focusPane}
@@ -3114,14 +3184,14 @@ export default function Browser({
                                 list &&
                                 !hidden &&
                                 !searching &&
-                                loadedScope === scopeKey &&
+                                (loadedScope === scopeKey || sorting) &&
                                 !loadError && (
                                     <FolderDescription
                                         key={JSON.stringify([id, path, volume.RulesRevision])}
                                         volume={id}
                                         path={path}
                                         version={version}
-                                        stacked={stacked && split}
+                                        stacked={stacked && showingSplit}
                                         open={(item, origin) => {
                                             scrollPosition.current = scroll.current?.scrollTop ?? 0;
                                             returnFocus.current = origin;
@@ -3159,7 +3229,12 @@ export default function Browser({
                                             onClick={() => changeSort(k)}
                                         >
                                             {k}
-                                            {sort === k && <ArrowUp className={desc ? 'descending' : ''} />}
+                                            {sort === k && (
+                                                <ArrowUp
+                                                    ref={sortArrow}
+                                                    className={desc ? 'descending' : ''}
+                                                />
+                                            )}
                                         </button>
                                     ))}
                                 </div>
@@ -3172,8 +3247,9 @@ export default function Browser({
                                     (drag !== undefined ? 'drag' : '')
                                 }
                                 ref={scroll}
-                                data-loaded={items.length}
-                                data-windowed={total > 500 || undefined}
+                                data-loaded={displayed.length}
+                                inert={displayed !== items}
+                                data-windowed={windowed || undefined}
                                 tabIndex={0}
                                 role="region"
                                 aria-label={searching ? 'Search results' : 'Files'}
@@ -3204,10 +3280,10 @@ export default function Browser({
                             >
                                 {editing && editing.op !== 'rename' && editor(editing)}
                                 <FileRows
-                                    items={items}
+                                    items={displayed}
                                     root={scroll}
                                     hidden={hidden}
-                                    windowed={total > 500}
+                                    windowed={windowed}
                                     freeze={!!editing}
                                 >
                                     {(f, i) => {
@@ -3329,7 +3405,7 @@ export default function Browser({
                                         load={load}
                                     />
                                 )}
-                                {!items.length && !editing && !loadError && (
+                                {!displayed.length && !editing && !loadError && (
                                     <div className="empty" role="status">
                                         <div className="empty-symbol">
                                             {searching ? <Search /> : <FolderOpen />}
@@ -3383,141 +3459,155 @@ export default function Browser({
                                     <span className="truncate">Drop into {dropTarget.value}</span>
                                 </div>
                             )}
-                            {deleting && first && del && (
-                                <DeleteDialog
-                                    volume={volume}
-                                    selected={selected}
-                                    cancel={() => confirmDelete(false)}
-                                    confirm={(bg) => act('delete', path, '', paths, id, id, false, bg)}
-                                />
-                            )}
-                            {removing && (
-                                <DeleteDialog
-                                    volume={removing.volume}
-                                    selected={removing.items}
-                                    cancel={() => remove(undefined)}
-                                    confirm={(bg) =>
-                                        act(
-                                            'delete',
-                                            removing.path,
-                                            '',
-                                            removing.items.map((f) => f.Path),
-                                            removing.volume.ID,
-                                            removing.volume.ID,
-                                            true,
-                                            bg,
-                                        )
-                                    }
-                                />
-                            )}
-                            {first && !editing && (
-                                <div
-                                    ref={measureSelection}
-                                    className="selection floating"
-                                    data-on-clipboard={
-                                        (clip &&
-                                            clip.volume === id &&
-                                            clip.paths.length === paths.length &&
-                                            paths.every((p, i) => clip.paths[i] === p)) ||
-                                        undefined
-                                    }
-                                    role="group"
-                                    aria-label="Selection actions"
-                                >
-                                    <Icon label="Clear selection" icon={X} onClick={clearSelection} />
-                                    <div role="status" className="selection-count">
-                                        <span className="selection-main">
-                                            <b>{selected.length} selected</b>
-                                            {selected.every((x) => !x.Dir) && (
-                                                <span className="muted">
-                                                    {' · '}
-                                                    {bytes(selected.reduce((n, x) => n + x.Size, 0))}
-                                                </span>
+                            <DialogLayer>
+                                {deleting && first && del && (
+                                    <DeleteDialog
+                                        volume={volume}
+                                        selected={selected}
+                                        cancel={() => confirmDelete(false)}
+                                        confirm={(bg) => act('delete', path, '', paths, id, id, false, bg)}
+                                    />
+                                )}
+                            </DialogLayer>
+                            <DialogLayer>
+                                {removing && (
+                                    <DeleteDialog
+                                        volume={removing.volume}
+                                        selected={removing.items}
+                                        cancel={() => remove(undefined)}
+                                        confirm={(bg) =>
+                                            act(
+                                                'delete',
+                                                removing.path,
+                                                '',
+                                                removing.items.map((f) => f.Path),
+                                                removing.volume.ID,
+                                                removing.volume.ID,
+                                                true,
+                                                bg,
+                                            )
+                                        }
+                                    />
+                                )}
+                            </DialogLayer>
+                            <SelectionBar
+                                className="selection floating"
+                                data-on-clipboard={
+                                    (clip &&
+                                        clip.volume === id &&
+                                        clip.paths.length === paths.length &&
+                                        paths.every((p, i) => clip.paths[i] === p)) ||
+                                    undefined
+                                }
+                                role="group"
+                                aria-label="Selection actions"
+                            >
+                                {first && !editing && (
+                                    <>
+                                        <Icon label="Clear selection" icon={X} onClick={clearSelection} />
+                                        <div role="status" className="selection-count">
+                                            <span className="selection-main">
+                                                <b>{selected.length} selected</b>
+                                                {selected.every((x) => !x.Dir) && (
+                                                    <span className="muted">
+                                                        {' · '}
+                                                        {bytes(selected.reduce((n, x) => n + x.Size, 0))}
+                                                    </span>
+                                                )}
+                                                {selectionCriterion && (
+                                                    <span
+                                                        className="selection-origin"
+                                                        title={selectionCriterion}
+                                                    >
+                                                        {selectionCriterion}
+                                                    </span>
+                                                )}
+                                            </span>
+                                            {(cursor || offPage > 0) && (
+                                                <small>
+                                                    <span className="selection-summary" title={pageSummary}>
+                                                        {pageSummary}
+                                                    </span>
+                                                    {cursor &&
+                                                        selected.length < total &&
+                                                        !loading &&
+                                                        !loadError &&
+                                                        loadedScope === scopeKey &&
+                                                        !hidden &&
+                                                        !deleting && (
+                                                            <SelectResults
+                                                                key={
+                                                                    scopeKey +
+                                                                    ':' +
+                                                                    version +
+                                                                    ':' +
+                                                                    selected.length
+                                                                }
+                                                                query={listingParams}
+                                                                total={total}
+                                                                select={select}
+                                                                error={error}
+                                                            />
+                                                        )}
+                                                </small>
                                             )}
-                                            {selectionCriterion && (
-                                                <span className="selection-origin" title={selectionCriterion}>
-                                                    {selectionCriterion}
-                                                </span>
+                                        </div>
+                                        <div className="selection-actions">
+                                            {canCompare(selected, canRead) && (
+                                                <Button
+                                                    tone="quiet"
+                                                    aria-label="Compare photos"
+                                                    onClick={() => compare({ items: selected })}
+                                                >
+                                                    <Images />
+                                                    <span>Compare</span>
+                                                </Button>
                                             )}
-                                        </span>
-                                        {(cursor || offPage > 0) && (
-                                            <small>
-                                                <span className="selection-summary" title={pageSummary}>
-                                                    {pageSummary}
-                                                </span>
-                                                {cursor &&
-                                                    selected.length < total &&
-                                                    !loading &&
-                                                    !loadError &&
-                                                    loadedScope === scopeKey &&
-                                                    !hidden &&
-                                                    !deleting && (
-                                                        <SelectResults
-                                                            key={
-                                                                scopeKey +
-                                                                ':' +
-                                                                version +
-                                                                ':' +
-                                                                selected.length
-                                                            }
-                                                            query={listingParams}
-                                                            total={total}
-                                                            select={select}
-                                                            error={error}
-                                                        />
-                                                    )}
-                                            </small>
-                                        )}
-                                    </div>
-                                    <div className="selection-actions">
-                                        {canCompare(selected, canRead) && (
+                                            {canRead && (
+                                                <Button
+                                                    tone="quiet"
+                                                    aria-label={bundled ? 'Download ZIP' : 'Download'}
+                                                    onClick={() => save()}
+                                                >
+                                                    <Download />
+                                                    <span>
+                                                        {bundled ? (
+                                                            <>
+                                                                <span className="download-verb">
+                                                                    Download{' '}
+                                                                </span>
+                                                                ZIP
+                                                            </>
+                                                        ) : (
+                                                            'Download'
+                                                        )}
+                                                    </span>
+                                                </Button>
+                                            )}
                                             <Button
                                                 tone="quiet"
-                                                aria-label="Compare photos"
-                                                onClick={() => compare({ items: selected })}
+                                                aria-label="Details"
+                                                onClick={() => details()}
                                             >
-                                                <Images />
-                                                <span>Compare</span>
+                                                <Info />
+                                                <span>Details</span>
                                             </Button>
-                                        )}
-                                        {canRead && (
                                             <Button
                                                 tone="quiet"
-                                                aria-label={bundled ? 'Download ZIP' : 'Download'}
-                                                onClick={() => save()}
+                                                aria-label={
+                                                    selected.length > 1
+                                                        ? 'More actions for ' + selectionName
+                                                        : 'More actions'
+                                                }
+                                                {...trigger('item')}
                                             >
-                                                <Download />
-                                                <span>
-                                                    {bundled ? (
-                                                        <>
-                                                            <span className="download-verb">Download </span>
-                                                            ZIP
-                                                        </>
-                                                    ) : (
-                                                        'Download'
-                                                    )}
-                                                </span>
+                                                <Ellipsis />
+                                                <span>More</span>
                                             </Button>
-                                        )}
-                                        <Button tone="quiet" aria-label="Details" onClick={() => details()}>
-                                            <Info />
-                                            <span>Details</span>
-                                        </Button>
-                                        <Button
-                                            tone="quiet"
-                                            aria-label={
-                                                selected.length > 1
-                                                    ? 'More actions for ' + selectionName
-                                                    : 'More actions'
-                                            }
-                                            {...trigger('item')}
-                                        >
-                                            <Ellipsis />
-                                            <span>More</span>
-                                        </Button>
-                                    </div>
-                                </div>
-                            )}
+                                        </div>
+                                    </>
+                                )}
+                            </SelectionBar>
                             <footer>
                                 <span role="status">{list && itemCount}</span>
                                 <a className="ml-auto flex items-center gap-2" {...link('shortcuts')}>
@@ -3525,8 +3615,9 @@ export default function Browser({
                                 </a>
                             </footer>
                         </div>
-                        {split && second && otherDrive && (
+                        {showingSplit && (
                             <SecondPane
+                                presence={paneMotion.props}
                                 pendingEdits={edits}
                                 recordVisit={visits.record}
                                 profile={profile}
@@ -3636,7 +3727,7 @@ export default function Browser({
                                 error={error}
                             />
                         )}
-                        {!mobile && !hidden && !split && (
+                        {!mobile && !hidden && (
                             <Reveal open={inspecting} className="details-slot">
                                 <Inspector
                                     {...inspectorProps}
@@ -3689,75 +3780,89 @@ export default function Browser({
                     onNowPlaying={workspace.setNowPlaying}
                 />
             </section>
-            {signingOut && (
-                <Confirmation
-                    title="Sign out?"
-                    icon={LogOut}
-                    action="Sign out"
-                    onCancel={() => reviewSignOut(false)}
-                    confirm={async () => {
-                        await api('/logout', {});
-                        leaveAfterLogout();
-                    }}
-                >
-                    This will end the session for <b>{profile.user.Name}</b> on this browser.
-                    {active.length > 0 && ' Transfers running in this tab will stop.'}
-                    {hasUnsavedChanges() && ' Your unsaved changes will be lost.'}
-                </Confirmation>
-            )}
+            <DialogLayer>
+                {signingOut && (
+                    <Confirmation
+                        title="Sign out?"
+                        icon={LogOut}
+                        action="Sign out"
+                        onCancel={() => reviewSignOut(false)}
+                        confirm={async () => {
+                            await api('/logout', {});
+                            leaveAfterLogout();
+                        }}
+                    >
+                        This will end the session for <b>{profile.user.Name}</b> on this browser.
+                        {active.length > 0 && ' Transfers running in this tab will stop.'}
+                        {hasUnsavedChanges() && ' Your unsaved changes will be lost.'}
+                    </Confirmation>
+                )}
+            </DialogLayer>
             {fileReview.dialog}
-            {comparison && (
-                <Compare
-                    files={comparison.items.map(
-                        (f) => selected.find((x) => x.ID === f.ID) ?? items.find((x) => x.ID === f.ID) ?? f,
-                    )}
-                    edit={editMarkings}
-                    close={() => compare(undefined)}
-                />
-            )}
-            {renaming && (
-                <BatchRename
-                    user={profile.user.ID}
-                    volume={renaming.volume}
-                    paths={renaming.paths}
-                    close={() => renameBatch(undefined)}
-                    changed={(count, undo) => {
-                        recentActions.remember(undo, 'Renamed ' + count + (count === 1 ? ' item' : ' items'));
-                        if (renaming.secondary) refreshHistory();
-                        else refresh();
-                        if (count)
-                            say({
-                                status: 'success',
+            <DialogLayer>
+                {comparison && (
+                    <Compare
+                        files={comparison.items.map(
+                            (f) =>
+                                selected.find((x) => x.ID === f.ID) ?? items.find((x) => x.ID === f.ID) ?? f,
+                        )}
+                        edit={editMarkings}
+                        close={() => compare(undefined)}
+                    />
+                )}
+            </DialogLayer>
+            <DialogLayer>
+                {renaming && (
+                    <BatchRename
+                        user={profile.user.ID}
+                        volume={renaming.volume}
+                        paths={renaming.paths}
+                        close={() => renameBatch(undefined)}
+                        changed={(count, undo) => {
+                            recentActions.remember(
                                 undo,
-                                title: 'Renamed ' + count + (count === 1 ? ' item' : ' items'),
+                                'Renamed ' + count + (count === 1 ? ' item' : ' items'),
+                            );
+                            if (renaming.secondary) refreshHistory();
+                            else refresh();
+                            if (count)
+                                say({
+                                    status: 'success',
+                                    undo,
+                                    title: 'Renamed ' + count + (count === 1 ? ' item' : ' items'),
+                                });
+                        }}
+                    />
+                )}
+            </DialogLayer>
+            <DialogLayer>
+                {sharing && (
+                    <ShareDialog
+                        access={sharing.items.length === 1 ? sharing.access : undefined}
+                        items={sharing.items}
+                        rights={sharing.rights}
+                        close={() => {
+                            share(undefined);
+                            if (sharing.secondary) refreshHistory();
+                            // A right-click menu has no trigger to restore focus to.
+                            requestAnimationFrame(() => {
+                                if (document.activeElement === document.body) {
+                                    workspacePane.current
+                                        ?.querySelector<HTMLButtonElement>(
+                                            sharing.secondary
+                                                ? '.second-pane .other-actions [aria-haspopup]'
+                                                : '.selection-actions [aria-haspopup]',
+                                        )
+                                        ?.focus();
+                                }
                             });
-                    }}
-                />
-            )}
-            {sharing && (
-                <ShareDialog
-                    access={sharing.items.length === 1 ? sharing.access : undefined}
-                    items={sharing.items}
-                    rights={sharing.rights}
-                    close={() => {
-                        share(undefined);
-                        if (sharing.secondary) refreshHistory();
-                        // A right-click menu has no trigger to restore focus to.
-                        requestAnimationFrame(() => {
-                            if (document.activeElement === document.body) {
-                                workspacePane.current
-                                    ?.querySelector<HTMLButtonElement>(
-                                        sharing.secondary
-                                            ? '.second-pane .other-actions [aria-haspopup]'
-                                            : '.selection-actions [aria-haspopup]',
-                                    )
-                                    ?.focus();
-                            }
-                        });
-                    }}
-                />
-            )}
-            {manualCopy && <CopyDialog href={manualCopy} close={() => showCopy('')} />}
+                        }}
+                    />
+                )}
+            </DialogLayer>
+            <DialogLayer>
+                {manualCopy && <CopyDialog href={manualCopy} close={() => showCopy('')} />}
+            </DialogLayer>
             {popup.value && (
                 <FileMenu
                     key={popup.value.type}

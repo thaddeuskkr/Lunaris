@@ -1,4 +1,4 @@
-dialog.compare[open] {
+dialog.compare:is([open], [inert]) {
     display: flex;
     flex-direction: column;
     width: 100vw;
@@ -10,7 +10,6 @@ dialog.compare[open] {
     margin: 0;
     background: var(--field);
     color: var(--ink);
-    animation: arrive 0.16s var(--ease);
     border: none;
 }
 .compare > header,
@@ -168,7 +167,6 @@ dialog.compare[open] {
     width: min(100%, 32rem);
     align-self: center;
     padding: 0.25rem 0.375rem;
-    animation: fade-in 0.15s ease;
 }
 .histogram.loading {
     text-align: center;
@@ -302,7 +300,7 @@ dialog.compare[open] {
     }
 }
 @media (max-width: 27rem) {
-    dialog.compare[open] {
+    dialog.compare:is([open], [inert]) {
         padding-inline: 0.375rem;
     }
     .compare h2 {
