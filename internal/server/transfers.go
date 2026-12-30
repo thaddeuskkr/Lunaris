@@ -66,6 +66,7 @@ func manifestKey(size, chunk int64, hashes string) string {
 }
 
 type job struct {
+	directBefore                                                     string
 	edit                                                             bool
 	ID, UID, Volume, Path, Policy, State, Target, Stamp, Destination string
 	Size, Mtime, Chunk, TTL, Finished                                int64
@@ -821,6 +822,14 @@ func (s *Server) complete(v volume, j job) {
 		run(t, "UPDATE retained SET state='stored',job='' WHERE job=? AND state='copying'", id)
 		var size int64
 		check(t.QueryRow("SELECT target,uid,size FROM uploads WHERE id=?", id).Scan(&target, &uid, &size))
+		if j.directBefore != "" {
+			st, err := v.Root.Lstat(target)
+			check(err)
+			fid := fileID(t, v.ID, target)
+			run(t, "DELETE FROM share_mail WHERE kind='transfer' AND share IN (SELECT share FROM ownership_offers WHERE fid=?)", fid)
+			run(t, "DELETE FROM ownership_offers WHERE fid=?", fid)
+			run(t, "UPDATE direct_shares SET identity=? WHERE fid=? AND uid=? AND identity=?", linkIdentity(st), fid, uid, j.directBefore)
+		}
 		if !v.Personal {
 			attribute(t, v.ID, target, uid, size)
 			if j.Policy == "guest" {

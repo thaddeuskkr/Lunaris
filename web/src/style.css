@@ -869,13 +869,26 @@ aside > .panel-resize {
 .sidebar-files {
     display: contents;
 }
+.sidebar-scroll,
+.sidebar-files,
+.admin-links {
+    scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
+    margin-right: var(--sidebar-scroll-end, -0.75rem);
+    padding-right: 0.75rem;
+}
+/* Safari can leave the navigation at its old width when the tree starts scrolling. */
+.shell:not(.collapsed) :is(.sidebar-scroll, .sidebar-files, .admin-links) {
+    scrollbar-gutter: stable;
+}
 .sidebar-scroll {
     flex: 1;
     min-height: 5rem;
     overflow-x: hidden;
     overflow-y: auto;
-    margin: 0.25rem 0 0.5rem -0.25rem;
-    padding: 0.25rem 0 0.25rem 0.25rem;
+    margin-block: 0.25rem 0.5rem;
+    margin-left: -0.25rem;
+    padding-block: 0.25rem;
+    padding-left: 0.25rem;
 }
 .sidebar-tooltip {
     position: fixed;
@@ -2366,6 +2379,8 @@ aside .back-link {
     }
     aside {
         --rail-width: 4.5rem;
+        /* Keep the scrollbar just clear of the resize handle as the rail opens. */
+        --sidebar-scroll-end: calc((0.75rem + 2px) * var(--panel-open) - 0.75rem);
         /* The compact column excludes the panel's padding and glass border.
            Keep it anchored on the left while the panel shrinks. */
         --rail-column: calc(var(--rail-width) - 1.5rem);
@@ -4608,12 +4623,15 @@ dialog.confirmation[inert] {
         display: block;
         flex: 1;
         min-height: 0;
+        overflow-x: hidden;
         overflow-y: auto;
     }
     .sidebar-scroll {
         min-height: 0;
         overflow: visible;
         margin-top: 0;
+        margin-right: 0;
+        padding-right: 0;
     }
     header {
         height: max(52px, var(--control-height));

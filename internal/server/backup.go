@@ -83,6 +83,7 @@ func hashTree(ctx context.Context, root *os.Root, name string, expected fs.FileI
 // In particular a previously broken link must never become live again just
 // because a different file now has the same name.
 const identityTargets = `SELECT f.vid,f.path,l.identity AS identity,'' AS vault FROM shares l JOIN files f ON f.id=l.fid WHERE l.identity NOT LIKE 'set:%'
+ UNION SELECT f.vid,f.path,d.identity,'' FROM direct_shares d JOIN files f ON f.id=d.fid
  UNION SELECT f.vid,f.path,m.identity,'' FROM share_items m JOIN files f ON f.id=m.fid
  UNION SELECT vid,'',stamp,id FROM retained WHERE state='stored'
  UNION SELECT vid,target,'upload:'||stamp,'' FROM uploads WHERE state='done'`
@@ -198,7 +199,7 @@ func (c identityChange) apply(t *sql.Tx) {
 	case strings.HasPrefix(c.old, "upload:"):
 		run(t, "UPDATE uploads SET stamp=? WHERE vid=? AND target=? AND stamp=? AND state='done'", strings.TrimPrefix(c.value, "upload:"), c.vid, c.p, strings.TrimPrefix(c.old, "upload:"))
 	default:
-		for _, table := range []string{"shares", "share_items"} {
+		for _, table := range []string{"shares", "share_items", "direct_shares"} {
 			run(t, "UPDATE "+table+" SET identity=? WHERE identity=? AND fid IN (SELECT id FROM files WHERE vid=? AND path=?)", c.value, c.old, c.vid, c.p)
 		}
 	}

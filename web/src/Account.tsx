@@ -2,6 +2,7 @@ import { fadeIn, surfaceMotion } from './motion';
 import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
+import { SentShares } from './DirectShares';
 import { PublicLinks } from './Links';
 import { DriveRules, useDriveRules } from './DriveRules';
 import { AppPasswords } from './AppPasswords';
@@ -311,6 +312,7 @@ function Account({ profile, signOut, driveSettings }: Props & { driveSettings: R
                             <label>
                                 New password
                                 <PasswordInput
+                                    policy={profile.passwordPolicies.Accounts}
                                     name="password"
                                     aria-label="New password"
                                     autoComplete="new-password"
@@ -683,6 +685,13 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                         />
                     ) : tab === 'sharing' ? (
                         <>
+                            <SentShares
+                                inbox={
+                                    <a className="queue-link" {...workspace.link('shared')}>
+                                        Shared with me
+                                    </a>
+                                }
+                            />
                             <PublicLinks volumes={profile.volumes} />
                             <details className="mark-settings">
                                 <summary>Default photo watermark</summary>

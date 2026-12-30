@@ -90,10 +90,12 @@ func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 	if editable {
 		links := s.linkLocations(v.ID)
 		if links.linked[p] {
-			warning = "Saving replaces this file and may invalidate public links."
+			warning = "Saving replaces this file and may revoke direct access or invalidate public links."
 		}
-		if links.contains(parent(p)) {
+		if insideFolder(links.public, parent(p)) {
 			warning += " Guests with a folder link may see your changes."
+		} else if links.contains(parent(p)) {
+			warning += " People with access to this shared folder may see your changes."
 		}
 	}
 	respond(w, object{"warning": strings.TrimSpace(warning), "text": string(data), "revision": version, "truncated": truncated, "size": st.Size(),

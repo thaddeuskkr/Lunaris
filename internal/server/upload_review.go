@@ -25,7 +25,7 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 	conflicts := []fileConflict{}
 	reviews := make([]string, len(in.Files))
 	keep := make([]string, len(in.Files))
-	exposed, revoked := false, false
+	var exposed, public, revoked bool
 	at := now()
 	for i, file := range in.Files {
 		valid(file.Path)
@@ -36,6 +36,7 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 			continue
 		}
 		exposed = exposed || links.contains(parent(p))
+		public = public || insideFolder(links.public, parent(p))
 		revoked = revoked || links.linked[p] && (in.Policy == "ask" || replaces(in.Policy))
 		keep[i] = uploadReview(v, p, nil, links)
 		if in.Policy == "ask" || replaces(in.Policy) {
@@ -48,11 +49,13 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 			reviews[i] = uploadReview(v, p, nil, links)
 		}
 	}
-	if exposed {
+	if public {
 		warnings = append(warnings, "This folder has a public link. Guests may see the files you upload.")
+	} else if exposed {
+		warnings = append(warnings, "People with access to this shared folder may see the files you upload.")
 	}
 	if revoked {
-		warnings = append(warnings, "Replacing a linked file can invalidate a public link, including a link to an entire selection.")
+		warnings = append(warnings, "Replacing a shared file can revoke direct access or invalidate a public link, including a link to an entire selection.")
 	}
 	respond(w, object{"conflicts": conflicts, "warnings": warnings, "reviews": reviews, "keep": keep})
 }
@@ -62,7 +65,7 @@ func uploadReview(v volume, p string, st fs.FileInfo, links linkLocations) strin
 	if st != nil {
 		identity = linkIdentity(st)
 	}
-	return digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%d\x00%s", v.ID, p, links.contains(parent(p)), links.linked[p], v.RulesRevision, identity))
+	return digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%t\x00%d\x00%s", v.ID, p, links.contains(parent(p)), insideFolder(links.public, parent(p)), links.linked[p], v.RulesRevision, identity))
 }
 func (s *Server) checkReview(v volume, p, policy, review string) {
 	if review == "" {

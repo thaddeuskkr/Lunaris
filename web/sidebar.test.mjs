@@ -48,6 +48,7 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
     const leaf = '2026_FINAL_DELIVERY_Christmas_private_internal_alternate_all_versions';
     const path = ['Clients', 'Acme', 'Photography', 'Deliverables', 'Final review', leaf];
     await mkdir(join(storage, ...path), { recursive: true });
+    for (let i = 0; i < 24; i++) await mkdir(join(storage, 'Project ' + i));
     await p.setViewportSize({ width: 1320, height: 840 });
     await p.goto(url + '/drive/' + vid);
     await p.getByLabel('Expand sidebar').click();
@@ -66,6 +67,18 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         assert(text.width >= 45 && text.x + text.width <= rail.x + rail.width);
     };
     await checkTree('deep');
+    const space = await side.evaluate((el) => {
+        const scroll = el.querySelector('.sidebar-scroll');
+        const edge = scroll.getBoundingClientRect().right;
+        return {
+            overflow: scroll.scrollHeight > scroll.clientHeight,
+            gutter: edge - el.querySelector('.branch.selected').getBoundingClientRect().right,
+            resizeGap: el.querySelector('.panel-resize').getBoundingClientRect().left - edge,
+        };
+    });
+    assert(space.overflow);
+    assert(space.gutter >= 8, 'Keep the overlay scrollbar clear of the selected folder');
+    assert(space.resizeGap >= 0, 'The resize handle must not intercept the scrollbar');
     await p.setViewportSize({ width: 390, height: 844 });
     await p.getByLabel('Toggle sidebar').click();
     await checkTree('deep-mobile');

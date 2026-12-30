@@ -211,23 +211,7 @@ func (w *mountWriter) publish() os.FileInfo {
 	info, e := w.file.Stat()
 	check(e)
 	require(info.Size() == j.Size, 409, "Staging file changed")
-	// Verify against the hash of the actual received stream and derive the
-	// same chunk manifest as the browser without another pass over the file.
-	sum := sha256.New()
-	var hashes strings.Builder
-	hashes.Grow(j.count() * sha256.Size * 2)
-	h := sha256.New()
-	writer := io.MultiWriter(sum, h)
-	buf := make([]byte, 256<<10)
-	for i := range j.count() {
-		check(w.ctx.Err())
-		h.Reset()
-		n, e := io.CopyBuffer(writer, io.NewSectionReader(w.file, int64(i)*j.Chunk, j.length(i)), buf)
-		check(e)
-		require(n == j.length(i), 422, "Incomplete staging file")
-		hashes.WriteString(hex.EncodeToString(h.Sum(nil)))
-	}
-	require(subtle.ConstantTimeCompare(sum.Sum(nil), w.incoming.Sum(nil)) == 1, 422, "Staging file failed verification")
+	hashes := stagedHashes(w.ctx, j, w.file, w.incoming)
 	lock := w.s.lockFor(j.ID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -242,11 +226,32 @@ func (w *mountWriter) publish() os.FileInfo {
 		j.Mtime = time.Now().UnixMilli()
 		w.s.tx(func(t *sql.Tx) {
 			run(t, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
-			insertTransient(t, j, hashes.String())
+			insertTransient(t, j, hashes)
 		})
 		w.s.publishVerified(w.ctx, u, v, j, w.file, info, "")
 		info, e = w.file.Stat()
 		check(e)
 	})
 	return info
+}
+
+func stagedHashes(ctx context.Context, j job, file *os.File, incoming hash.Hash) string {
+	// Verify against the hash of the actual received stream and derive the
+	// same chunk manifest as the browser without another pass over the file.
+	sum := sha256.New()
+	var hashes strings.Builder
+	hashes.Grow(j.count() * sha256.Size * 2)
+	h := sha256.New()
+	writer := io.MultiWriter(sum, h)
+	buf := make([]byte, 256<<10)
+	for i := range j.count() {
+		check(ctx.Err())
+		h.Reset()
+		n, e := io.CopyBuffer(writer, io.NewSectionReader(file, int64(i)*j.Chunk, j.length(i)), buf)
+		check(e)
+		require(n == j.length(i), 422, "Incomplete staging file")
+		hashes.WriteString(hex.EncodeToString(h.Sum(nil)))
+	}
+	require(subtle.ConstantTimeCompare(sum.Sum(nil), incoming.Sum(nil)) == 1, 422, "Staging file failed verification")
+	return hashes.String()
 }

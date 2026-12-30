@@ -9,7 +9,7 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
     const dialog = p.getByRole('dialog');
     const button = (name) => p.getByRole('button', { name, exact: true });
     const more = p.getByRole('button', { name: /^More actions for \d+ selected items$/ });
-    const share = p.getByRole('menuitem', { name: 'Share publicly', exact: true });
+    const share = p.getByRole('menuitem', { name: 'Share', exact: true });
     const capture = async (name) => {
         await shot(p, name);
         if (await dialog.isVisible())
@@ -38,12 +38,8 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
         const action = await share.boundingBox();
         assert(action.y + action.height <= (await moreBelow.boundingBox()).y + 1);
     }
-    const links = p.getByRole('menuitem', { name: 'Private links', exact: true });
-    await links.press('ArrowRight');
-    await p.keyboard.press('ArrowLeft');
-    assert(await links.evaluate((el) => el === document.activeElement));
-    await links.click();
-    await p.getByRole('menuitem', { name: 'Show private QR code', exact: true }).click();
+    await share.click();
+    await button('Show private QR code').click();
     const address = dialog.getByLabel('Link address');
     assert((await address.inputValue()).startsWith(url + '/item/'));
     await dialog.locator('.link-qr').waitFor();
@@ -58,6 +54,7 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
     assert(await p.getByLabel('Select B.txt', { exact: true }).isChecked());
     await p.locator('.entry.chosen').first().click({ button: 'right' });
     await share.click();
+    await button('Public link').click();
     await dialog.getByText('2 selected files').click();
     await capture('selection');
     await p.setViewportSize(mobile);
@@ -129,6 +126,7 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
     for (const path of selected) await p.getByLabel('Select ' + path, { exact: true }).check();
     await more.press('Enter');
     await share.press('Enter');
+    await button('Public link').press('Enter');
     await button('Create public link').press('Enter');
     const link = await address.inputValue();
     assert(await address.evaluate((el) => document.activeElement === el));
@@ -166,7 +164,8 @@ await exercise('link-context', async ({ p, storage, url, vid, api, shot }) => {
     const action = (name) => p.getByRole('menuitem', { name, exact: true });
     const button = (name) => p.getByRole('button', { name, exact: true });
     await button('Actions for Deliverables').click();
-    await action('Share publicly').click();
+    await action('Share').click();
+    await button('Public link').click();
     const summary = p.locator('.share-decision');
     await p.getByLabel('Delete files', { exact: true }).check();
     await summary.getByText('Deliverables', { exact: true }).waitFor();
@@ -186,15 +185,11 @@ await exercise('link-context', async ({ p, storage, url, vid, api, shot }) => {
     await p.locator('.listing').getByRole('button', { name: 'Deliverables', exact: true }).click();
     await p.locator('.entry .link-indicator').waitFor();
     await button('Actions for Photo.jpg').click();
-    await action('Private links').click();
-    assert.equal(
-        await action('Copy link').getAttribute('aria-description'),
-        'Only people who already have access can open this link.',
-    );
-    assert.equal(await p.locator('.file-menu .menu-heading').count(), 1);
+    await action('Share').click();
+    await button('Copy link').waitFor();
+    await p.getByText('For people who already have drive access').waitFor();
     await shot(p, 'private');
-    await action('Back').click();
-    await action('Share publicly').click();
+    await button('Public link').click();
     await p
         .locator('.link-overlap')
         .getByText(/upload new files to Deliverables/)

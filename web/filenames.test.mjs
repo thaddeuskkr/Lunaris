@@ -60,7 +60,8 @@ await exercise('filenames', async ({ p, url, vid, storage, shot }) => {
         await shot(p, 'names-' + width);
     }
     await btn('Actions for ' + names[0]).click();
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await p.getByRole('button', { name: 'Public link', exact: true }).click();
     const dialog = p.getByRole('dialog');
     const remove = dialog.getByRole('checkbox', { name: 'Delete this file' });
     assert(!(await remove.isChecked()));

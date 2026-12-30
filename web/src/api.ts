@@ -40,7 +40,16 @@ export type Watermark = {
     date: boolean;
     opacity: number;
 };
+export type PasswordPolicy = {
+    MinBytes: number;
+    Uppercase: boolean;
+    Lowercase: boolean;
+    Digit: boolean;
+    Symbol: boolean;
+};
 export type Profile = {
+    hasSharedItems?: boolean;
+    passwordPolicies: { Accounts: PasswordPolicy; SharedLinks: PasswordPolicy };
     uploadRetries: number;
     bandwidth: { upload: number; download: number };
     setup: boolean;

@@ -5,6 +5,7 @@ import { tabTitle, withTabStatus } from './Branding';
 import type { Profile, Item } from './api';
 import {
     Activity,
+    Mail,
     HardDrive,
     Palette,
     Stamp,
@@ -33,6 +34,7 @@ export const sections = {
     group: { label: 'Groups', icon: Users },
     volume: { label: 'Volumes', icon: HardDrive },
     audit: { label: 'Audit log', icon: ScrollText },
+    email: { label: 'Email', icon: Mail },
     ...serverSections,
 };
 export const personalSections = {
@@ -44,7 +46,7 @@ export const personalSections = {
 export type Section = keyof typeof sections;
 export type ServerSection = keyof typeof serverSections;
 export type PersonalSection = keyof typeof personalSections;
-type Page = Section | PersonalSection | 'queue' | 'favourites' | 'history';
+type Page = Section | PersonalSection | 'shared' | 'queue' | 'favourites' | 'history';
 type FileView =
     | { preview: string; direct?: Item; description?: Item; fromFavourite?: string; second?: boolean }
     | { details: true; second?: boolean };
@@ -53,17 +55,20 @@ export const isServerSection = (page?: Page): page is ServerSection => !!page &&
 const pathFor = (page?: Page) =>
     !page
         ? '/'
-        : page === 'favourites' || page === 'history'
+        : page === 'favourites' || page === 'history' || page === 'shared'
           ? '/' + page
           : page === 'queue'
             ? '/transfers'
             : personal(page)
               ? '/settings/' + page
               : '/admin/' +
-                (isServerSection(page) || page === 'audit' || page === 'overview' ? page : page + 's');
+                (isServerSection(page) || page === 'audit' || page === 'email' || page === 'overview'
+                    ? page
+                    : page + 's');
 const pages = {
     ...sections,
     ...personalSections,
+    shared: { label: 'Shared with me', icon: Share2 },
     history: { label: 'Trash and versions', icon: History },
     favourites: { label: 'Favourites', icon: Star },
     queue: { label: 'Transfers', icon: ArrowDownUp },
@@ -161,7 +166,12 @@ export function useWorkspace(
     );
     const section =
         route &&
-        (route === 'queue' || route === 'favourites' || route === 'history' || personal(route) || isAdmin)
+        (route === 'queue' ||
+            route === 'shared' ||
+            route === 'favourites' ||
+            route === 'history' ||
+            personal(route) ||
+            isAdmin)
             ? route
             : undefined;
     const area = section && personal(section) ? 'Settings' : 'Administration';
@@ -200,7 +210,7 @@ export function useWorkspace(
             setRoute(undefined);
         }
         const page =
-            section === 'queue' || section === 'favourites' || section === 'history'
+            section === 'queue' || section === 'shared' || section === 'favourites' || section === 'history'
                 ? (section === 'favourites' && libraryID !== 'favourites'
                       ? libraryID === 'recent'
                           ? 'Recent'

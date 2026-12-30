@@ -66,18 +66,22 @@ func destinationFor(op operation, p string) string {
 // another account is sent to the caller. Include temporarily suspended links
 // as they can regain access after a grant changes.
 type linkLocations struct {
-	folders, linked map[string]bool
+	folders, linked, public map[string]bool
 }
 
 func (s *Server) linkLocations(vid string) linkLocations {
-	result := linkLocations{map[string]bool{}, map[string]bool{}}
-	for _, row := range s.rows(`SELECT f.path,l.identity,g.rights FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON l.id=g.share
+	result := linkLocations{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for _, row := range s.rows(`SELECT f.path,l.identity,g.rights,1 AS public FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON l.id=g.share
  WHERE f.vid=? AND (l.expires=0 OR l.expires>?) UNION ALL
- SELECT f.path,m.identity,g.rights FROM share_items m JOIN files f ON m.fid=f.id JOIN shares l ON l.id=m.share JOIN share_permissions g ON l.id=g.share
- WHERE f.vid=? AND (l.expires=0 OR l.expires>?)`, vid, now(), vid, now()) {
+ SELECT f.path,m.identity,g.rights,1 FROM share_items m JOIN files f ON m.fid=f.id JOIN shares l ON l.id=m.share JOIN share_permissions g ON l.id=g.share
+ WHERE f.vid=? AND (l.expires=0 OR l.expires>?) UNION ALL
+ SELECT DISTINCT f.path,d.identity,?,0 FROM direct_shares d JOIN files f ON f.id=d.fid WHERE f.vid=?`, vid, now(), vid, now(), guestRead|guestGet, vid) {
 		p := row["path"].(string)
 		if strings.HasPrefix(row["identity"].(string), "dir:") && row["rights"].(int64) != guestWrite {
 			result.folders[p] = true
+			if row["public"].(int64) != 0 {
+				result.public[p] = true
+			}
 		}
 		for ; p != ""; p = parent(p) {
 			result.linked[p] = true
@@ -86,8 +90,11 @@ func (s *Server) linkLocations(vid string) linkLocations {
 	return result
 }
 func (l linkLocations) contains(p string) bool {
+	return insideFolder(l.folders, p)
+}
+func insideFolder(folders map[string]bool, p string) bool {
 	for ; p != ""; p = parent(p) {
-		if l.folders[p] {
+		if folders[p] {
 			return true
 		}
 	}
@@ -117,7 +124,7 @@ func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op oper
 	if to.ID != v.ID {
 		targetLinks = s.linkLocations(to.ID)
 	}
-	var exposed, revoked, leave, changed bool
+	var exposed, public, revoked, leave, changed bool
 	if to.ID != v.ID {
 		// Identical drive grants with no path rules don't change the audience.
 		changed = to.Personal != v.Personal || len(v.rules.Folders)+len(to.rules.Folders) > 0 || v.rules.HideHidden != to.rules.HideHidden ||
@@ -131,6 +138,7 @@ func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op oper
 		if op.Op != "delete" && to.permits(dest, List) {
 			if targetLinks.contains(parent(dest)) && (op.Op != "rename" || parent(p) != parent(dest)) {
 				exposed = true
+				public = public || insideFolder(targetLinks.public, parent(dest))
 			}
 		}
 		if op.Op == "delete" || op.Op == "move" || op.Op == "rename" || op.Op == "copy" {
@@ -171,14 +179,16 @@ func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op oper
 		check(encode.Encode(entry.identity))
 		plan.Conflicts = append(plan.Conflicts, entry)
 	}
-	if exposed {
+	if public {
 		plan.Warnings = append(plan.Warnings, "This destination has a public folder link. Guests may be able to see the new contents.")
+	} else if exposed {
+		plan.Warnings = append(plan.Warnings, "People this folder is shared with may see the new contents.")
 	}
 	if leave {
-		plan.Warnings = append(plan.Warnings, "Items removed from a linked folder may no longer be available to its guests.")
+		plan.Warnings = append(plan.Warnings, "People with access to a shared folder may lose access to items removed from it.")
 	}
 	if revoked {
-		plan.Warnings = append(plan.Warnings, "Removing or replacing linked files can invalidate public links, including links to entire selections.")
+		plan.Warnings = append(plan.Warnings, "Removing or replacing shared items can revoke account access and invalidate public links, including links to entire selections.")
 	}
 	if changed {
 		plan.Warnings = append(plan.Warnings, "The destination has different access rules. People may gain or lose access.")

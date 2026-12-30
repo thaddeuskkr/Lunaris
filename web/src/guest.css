@@ -545,3 +545,195 @@ dialog.link-dialog .confirmation-title svg {
         min-height: 44px;
     }
 }
+
+/* Account access and link options share one dialog. */
+.share-people {
+    min-width: 0;
+    margin-top: 1.125rem;
+}
+.share-people .input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+.share-people .input-wrap input {
+    color: var(--ink);
+}
+.share-help,
+.share-people small,
+.received-item small {
+    color: var(--muted);
+    font-weight: 450;
+}
+.share-help,
+.share-people > small {
+    display: block;
+    margin-top: 0.625rem;
+}
+.share-results,
+.share-grants {
+    max-height: min(15rem, 32dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin-top: 0.75rem;
+}
+.share-results:empty {
+    display: none;
+}
+.person-option,
+.public-link-option,
+.received-item,
+.share-success {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    text-align: left;
+}
+.share-people .person-option {
+    padding-block: 0.5rem;
+}
+.person-option strong,
+.public-link-option strong {
+    font-size: var(--label-size);
+}
+.share-results .person-option {
+    width: 100%;
+    padding-inline: 0.625rem;
+    border-radius: 0.55rem;
+}
+.share-results .person-option[aria-selected='true'],
+.public-link-option:hover {
+    background: var(--hover);
+}
+.share-results .person-option:enabled:hover {
+    background: var(--focus);
+}
+.share-success {
+    margin-top: 0.75rem;
+    color: var(--link);
+    overflow-wrap: anywhere;
+}
+.public-link-option {
+    width: 100%;
+    border-top: 1px solid var(--edge);
+    padding-block: 0.925rem;
+    margin-top: 1rem;
+}
+.public-link-option svg:first-child,
+.received-item:hover strong {
+    color: var(--link);
+}
+.existing-links {
+    border-top: 1px solid var(--edge);
+    padding-top: 0.875rem;
+}
+.existing-links > div {
+    margin: 0.25rem -0.5rem 0;
+    align-items: center;
+}
+.existing-links .btn.compact {
+    padding-inline: 0.5rem;
+}
+.share-people .confirmation-actions {
+    margin-top: 1rem;
+}
+.sent-shares {
+    border-bottom: 1px solid var(--edge);
+    padding-bottom: 1rem;
+    margin-bottom: 1.25rem;
+}
+.sent-shares .between {
+    flex-wrap: wrap;
+}
+.received-item {
+    flex: 1;
+    padding-block: 0.5rem;
+}
+.received-item > svg {
+    color: var(--muted);
+}
+.share-grants {
+    max-height: none;
+    overflow: visible;
+}
+.person-access + .person-access,
+.ownership-actions {
+    border-top: 1px solid var(--edge);
+}
+.person-access .btn[aria-expanded] svg {
+    transition: transform 160ms ease-out;
+}
+.person-access .btn[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+}
+.permission-editor fieldset {
+    display: grid;
+    gap: 0.375rem;
+    padding-block: 0.5rem 0.875rem;
+    min-width: 0;
+}
+.permission-editor label {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+    cursor: pointer;
+    padding: 0.375rem 0.5rem;
+    border-radius: 0.5rem;
+}
+.permission-editor label:hover {
+    background: var(--hover);
+}
+.permission-editor label input {
+    margin-top: 0.2rem;
+}
+.ownership-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding-block: 0.75rem;
+    justify-content: flex-end;
+}
+.ownership-actions > :first-child {
+    margin-right: auto;
+}
+.received-row {
+    flex-wrap: wrap;
+}
+.received-row .ownership-actions {
+    border: 0;
+    padding: 0;
+}
+@media (max-width: 38rem) {
+    .person-access .person-option {
+        gap: 0.375rem;
+        flex-wrap: wrap;
+    }
+    .person-access .person-option > span.min-w-0 {
+        min-width: calc(100% - 4rem);
+    }
+    .person-access .person-option > .btn[aria-expanded] {
+        margin-left: auto;
+    }
+    .received-row .ownership-actions {
+        width: 100%;
+        padding-bottom: 0.75rem;
+    }
+}
+.shared-action-list {
+    display: grid;
+    gap: 0.25rem;
+    margin-top: 1rem;
+}
+.shared-action-list .btn {
+    justify-content: flex-start;
+}
+.shared-action-list .btn:last-child:has(.lucide-trash-2) {
+    color: var(--error);
+}
+.link-dialog textarea {
+    width: 100%;
+    resize: vertical;
+    max-height: 48dvh;
+}

@@ -21,6 +21,7 @@ await exercise('administration', async ({ p, url, api, shot }) => {
         'Groups',
         'Volumes',
         'Audit log',
+        'Email',
         ...pages,
     ]);
     await p.getByLabel('Heading font', { exact: true }).fill('Georgia');

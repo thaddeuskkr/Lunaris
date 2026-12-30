@@ -287,7 +287,7 @@ await exercise('pane-access', async ({ p, api, vid, url, storage, shot }) => {
     await right.getByRole('button', { name: 'Published', exact: true }).click();
     await right.getByLabel('Actions for Proof.txt', { exact: true }).click();
     await p.getByRole('menuitem', { name: 'Download', exact: true }).waitFor();
-    for (const name of ['Rename', 'Cut', 'Delete', 'Share publicly'])
+    for (const name of ['Rename', 'Cut', 'Delete', 'Share'])
         assert.equal(await p.getByRole('menuitem', { name, exact: true }).count(), 0);
     await p.keyboard.press('Escape');
     assert(await p.getByRole('button', { name: 'Upload to Projects/Published' }).isDisabled());

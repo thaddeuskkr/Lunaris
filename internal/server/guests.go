@@ -100,8 +100,25 @@ func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn 
 	fn(guestTarget{link, v, p, st})
 }
 
+const publicBase = "/api/v1/public/{token}"
+const namedPublicDownload = "GET " + publicBase + "/download/{file...}"
+
+// Both download routes must use the same selection, bandwidth and activity rules.
+func publicAction(r *http.Request) string {
+	if r.Pattern == namedPublicDownload {
+		return "/download"
+	}
+	return strings.TrimPrefix(r.Pattern, "GET "+publicBase)
+}
+
+func publicFilePath(r *http.Request) string {
+	name := r.PathValue("file")
+	require(name != "" && !r.URL.Query().Has("path"), 400, "Specify one file in the download URL")
+	valid(name)
+	return name
+}
+
 func (s *Server) guestRoutes() {
-	const base = "/api/v1/public/{token}"
 	route := func(pattern string, need int, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
 		s.entryRoute(pattern, func(w http.ResponseWriter, r *http.Request) {
 			s.rootsMu.RLock()
@@ -113,10 +130,34 @@ func (s *Server) guestRoutes() {
 			s.withGuest(w, r, need, func(g guestTarget) { s.visit(w, r, g.link, func(out http.ResponseWriter) { fn(out, r, g) }) })
 		})
 	}
+	s.sharedReadRoutes(publicBase, route)
+	route(namedPublicDownload, guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		rel := publicFilePath(r)
+		if !g.info.IsDir() {
+			// A client may use the URL extension even when it ignores Content-Disposition.
+			require(rel == path.Base(g.root), 404, "Shared file unavailable")
+			rel = ""
+		}
+		g.target(rel, func(v volume, p string, st fs.FileInfo) {
+			serveSharedFile(w, r, v, p, st, p, false)
+		})
+	})
+	s.entryRoute("PUT "+publicBase+"/markings", s.editGuestMarkings)
+	route("DELETE "+publicBase+"/file", guestDelete, s.guestDeleteFile)
+	route("PUT "+publicBase+"/file", guestWrite, s.guestUpload)
+}
+
+func (s *Server) sharedReadRoutes(base string, route func(string, int, func(http.ResponseWriter, *http.Request, guestTarget))) {
 	route("GET "+base, 0, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
 		metadata := object{"name": path.Base(g.root), "folder": g.info.IsDir(), "permissions": g.link.permissions, "expires": g.link.expires}
+		if g.link.direct != 0 {
+			metadata["rights"] = g.link.direct
+		}
 		if !g.info.IsDir() {
 			metadata["size"] = g.info.Size()
+			if token := r.PathValue("token"); token != "" && g.link.permissions&guestGet != 0 {
+				metadata["downloadUrl"] = publicDownloadURL(r, token, g.root)
+			}
 		}
 		respond(w, metadata)
 	})
@@ -141,9 +182,6 @@ func (s *Server) guestRoutes() {
 		})
 	})
 	route("GET "+base+"/preview", guestRead, s.guestPreview)
-	s.entryRoute("PUT "+base+"/markings", s.editGuestMarkings)
-	route("DELETE "+base+"/file", guestDelete, s.guestDeleteFile)
-	route("PUT "+base+"/file", guestWrite, s.guestUpload)
 }
 
 // A single-file link accepts only its exact target. For folders, resolve

@@ -32,6 +32,7 @@ type Config struct {
 	trustedProxies    proxyTrust
 }
 type Server struct {
+	mailWake                   chan struct{}
 	tasks                      taskQueue
 	started                    time.Time
 	connections, requests      atomic.Int64
@@ -222,6 +223,13 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	check(e)
 	s.db.SetMaxOpenConns(8)
 	run(s.db, schema)
+	if !s.exists("SELECT 1 FROM pragma_table_info('direct_shares') WHERE name='rights'") {
+		s.tx(func(t *sql.Tx) {
+			run(t, "ALTER TABLE direct_shares ADD COLUMN rights INTEGER NOT NULL DEFAULT 1")
+			run(t, "ALTER TABLE direct_shares ADD COLUMN via TEXT REFERENCES direct_shares(id) ON DELETE CASCADE")
+		})
+	}
+	run(s.db, "CREATE INDEX IF NOT EXISTS direct_via ON direct_shares(via)")
 	// Older public links have a four-bit CHECK constraint. Preserve their
 	// grants verbatim when making room for the opt-in review permission.
 	if s.exists("SELECT 1 FROM sqlite_schema WHERE name='share_permissions' AND sql LIKE '%BETWEEN 1 AND 15%'") {
@@ -274,6 +282,8 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	s.taskRoutes()
 	s.pruneRoutes()
 	s.linkRoutes()
+	s.directShareRoutes()
+	s.emailRoutes()
 	s.storageRoute("GET /api/v1/admin/overview", s.overview)
 	s.storageRoute("GET /api/v1/admin/storage", s.storageAnalysis)
 	s.route("GET /api/v1/admin/audit", s.auditLog)
@@ -286,8 +296,8 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	s.mux.Handle("/api/", http.NotFoundHandler())
 	s.mux.Handle("GET /settings/appearance", http.RedirectHandler("/settings/account", http.StatusFound))
 	// Only known workspace routes serve the SPA. Admin data stays behind the authenticated API.
-	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/download/{id}", "/settings", "/settings/account", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
-		"/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"} {
+	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/shared", "/shared/{id}", "/download/{id}", "/settings", "/settings/account", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
+		"/admin/email", "/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"} {
 		s.mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			u := s.current(r)
 			if strings.HasPrefix(r.URL.Path, "/download/") && u.ID != "" {
@@ -381,7 +391,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f := asFault(e)
 			if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
 				(strings.HasPrefix(r.URL.Path, "/api/v1/downloads/") ||
-					(strings.HasPrefix(r.URL.Path, "/api/v1/public/") && strings.HasSuffix(r.URL.Path, "/download"))) {
+					publicAction(r) == "/download") {
 				href, label := "/", "Back to Files"
 				if token := r.PathValue("token"); token != "" {
 					href, label = "/s/"+url.PathEscape(token), "Back to shared files"

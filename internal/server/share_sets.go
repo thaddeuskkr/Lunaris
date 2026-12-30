@@ -131,9 +131,12 @@ func (s *Server) serveSelection(w http.ResponseWriter, r *http.Request, link pub
 	files := s.selection(link.id, vid)
 	require(len(files) > 1 && setIdentity(len(files)) == link.identity, 404, "Link unavailable")
 	require(selectionAllowed(v, files, List|Read|Share), 403, "Permission denied")
-	action := strings.TrimPrefix(r.URL.Path, "/api/v1/public/"+r.PathValue("token"))
+	action := publicAction(r)
 	q := r.URL.Query()
 	name := q.Get("path")
+	if r.Pattern == namedPublicDownload {
+		name = publicFilePath(r)
+	}
 	switch {
 	case action == "":
 		respond(w, object{"name": fmt.Sprintf("%d shared files", len(files)), "folder": true, "selection": true, "permissions": link.permissions, "expires": link.expires})

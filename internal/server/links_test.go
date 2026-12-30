@@ -4,8 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -26,6 +28,77 @@ func (f *fixture) shareLink(fid, password string) (string, string) {
 		f.Fatal("link secret must be hashed")
 	}
 	return link.ID, "public/" + secret
+}
+
+func TestNamedPublicDownload(t *testing.T) {
+	f := setup(t)
+	f.origin = "https://files.example:9443"
+	const name = "東京 100% + #1?.txt"
+	check(os.Mkdir(f.file("private"), 0700))
+	fid := strings.TrimPrefix(mediaFile(f, "private/"+name, []byte("example")), "files/")
+	var link struct{ ID, URL, DownloadURL string }
+	check(json.Unmarshal(f.call("POST", "shares", object{"id": fid}, 200).Body.Bytes(), &link))
+	public := "public/" + strings.TrimPrefix(link.URL, f.origin+"/s/")
+	named := public + "/download/" + url.PathEscape(name)
+	if link.DownloadURL != f.origin+"/api/v1/"+named {
+		t.Fatal("expected a direct URL with just the escaped filename")
+	}
+	var preview struct{ URL, DownloadURL string }
+	check(json.Unmarshal(f.call("POST", "shares", object{"id": fid, "permissions": guestRead}, 200).Body.Bytes(), &preview))
+	if preview.DownloadURL != "" {
+		t.Fatal("preview-only share returned a download link")
+	}
+	f.call("GET", "public/"+strings.TrimPrefix(preview.URL, f.origin+"/s/")+"/download/"+url.PathEscape(name), nil, 403)
+	admin := f.cookie
+	f.cookie = ""
+	head := f.call("HEAD", named, nil, 200)
+	disposition := head.Header().Get("Content-Disposition")
+	if !strings.Contains(disposition, "filename*=") || !strings.Contains(disposition, `filename="`+name+`"`) {
+		t.Fatal("missing UTF-8 or legacy filename", disposition)
+	}
+	kind, params, err := mime.ParseMediaType(disposition)
+	if err != nil || kind != "attachment" || params["filename"] != name || head.Body.Len() != 0 || head.Header().Get("Content-Length") != "7" {
+		t.Fatal(head.Header())
+	}
+	full := f.call("GET", named, nil, 200)
+	if full.Body.String() != "example" || full.Header().Get("Content-Disposition") != head.Header().Get("Content-Disposition") || full.Header().Get("ETag") == "" {
+		t.Fatal("unexpected download response", full.Header())
+	}
+	r := f.request("GET", named, nil)
+	r.Header = http.Header{"Range": {"bytes=2-"}, "If-Range": {full.Header().Get("ETag")}}
+	w := httptest.NewRecorder()
+	f.s.ServeHTTP(w, r)
+	if w.Code != 206 || w.Body.String() != "ample" || w.Header().Get("Content-Range") != "bytes 2-6/7" {
+		t.Fatal("resume failed", w.Code, w.Header())
+	}
+	f.call("GET", public+"/download/disguised.exe", nil, 404)
+	f.call("GET", public+"/download/private/"+url.PathEscape(name), nil, 404)
+	f.call("GET", named+"?path=other", nil, 400)
+	f.call("GET", public+"/download/", nil, 400)
+	var downloads, views int
+	check(f.s.db.QueryRow("SELECT downloads,views FROM share_activity WHERE share=?", link.ID).Scan(&downloads, &views))
+	if downloads != 2 || views != 0 {
+		t.Fatal("incorrect activity", downloads, views)
+	}
+	f.cookie = admin
+	f.call("PUT", "shares/"+link.ID, object{"permissions": guestRead}, 200)
+	if strings.Contains(f.call("GET", public, nil, 200).Body.String(), "downloadUrl") {
+		t.Fatal("download address still offered after permission removal")
+	}
+	f.call("HEAD", named, nil, 403)
+	f.call("GET", named, nil, 403)
+	f.call("PUT", "shares/"+link.ID, object{"permissions": guestGet}, 200)
+	f.call("GET", named, nil, 200)
+	f.call("POST", "files", operation{Volume: f.vid, Op: "rename", Paths: []string{"private/" + name}, Name: "updated.txt"}, 200)
+	f.call("GET", named, nil, 404)
+	var updated struct{ DownloadURL string }
+	check(json.Unmarshal(f.call("GET", public, nil, 200).Body.Bytes(), &updated))
+	if updated.DownloadURL != f.origin+"/api/v1/"+public+"/download/updated.txt" {
+		t.Fatal("public metadata did not reflect the rename")
+	}
+	f.call("GET", public+"/download/updated.txt", nil, 200)
+	f.call("DELETE", "shares/"+link.ID, nil, 200)
+	f.call("GET", public+"/download/updated.txt", nil, 404)
 }
 
 func TestLinks(t *testing.T) {
@@ -101,12 +174,14 @@ func TestLinks(t *testing.T) {
 	}
 	grant(List | Read)
 	f.call("GET", public+"/download", nil, 403)
+	f.call("GET", public+"/download/notes.txt", nil, 403)
 	grant(All)
 	run(f.s.db, "UPDATE users SET disabled=1 WHERE id=?", uid)
 	f.call("GET", public+"/download", nil, 404)
 	run(f.s.db, "UPDATE users SET disabled=0 WHERE id=?", uid)
 	check(os.WriteFile(f.file("parent/moved/notes.txt"), []byte("replacement"), 0600))
 	f.call("GET", public+"/download", nil, 404)
+	f.call("GET", public+"/download/notes.txt", nil, 404)
 	f.call("POST", "files", f.op("delete", "parent/moved"), 200)
 	f.call("GET", folder+"/download", nil, 404)
 	if len(f.s.rows("SELECT id FROM shares")) != 0 {
@@ -131,18 +206,21 @@ func TestPrivateLinkPassword(t *testing.T) {
 		t.Fatal(got)
 	}
 	f.call("GET", link+"/download", nil, 403)
+	f.call("GET", link+"/download/personal.txt", nil, 403)
 	f.call("POST", link, object{"password": "incorrect"}, 403)
 	c := f.call("POST", link, object{"password": "password for test"}, 200).Result().Cookies()[0]
 	if !c.HttpOnly || c.Path != "/api/v1/"+link || c.SameSite != http.SameSiteLaxMode {
 		t.Fatal("wrong cookie scope")
 	}
 	read := func(want int) {
-		r := f.request("GET", link+"/download", nil)
-		r.AddCookie(c)
-		w := httptest.NewRecorder()
-		f.s.ServeHTTP(w, r)
-		if w.Code != want || want == 200 && w.Body.String() != "my file" {
-			t.Fatalf("response %d %s", w.Code, w.Body.String())
+		for _, route := range []string{"/download", "/download/personal.txt"} {
+			r := f.request("GET", link+route, nil)
+			r.AddCookie(c)
+			w := httptest.NewRecorder()
+			f.s.ServeHTTP(w, r)
+			if w.Code != want || want == 200 && w.Body.String() != "my file" {
+				t.Fatalf("response %d %s", w.Code, w.Body.String())
+			}
 		}
 	}
 	read(200)
@@ -153,6 +231,7 @@ func TestPrivateLinkPassword(t *testing.T) {
 	run(f.s.db, "UPDATE shares SET expires=? WHERE id=?", now(), expiring)
 	f.call("GET", second, nil, 404)
 	f.call("GET", second+"/download", nil, 404)
+	f.call("GET", second+"/download/personal.txt", nil, 404)
 }
 
 func TestShareLabelsAndPreview(t *testing.T) {
@@ -263,7 +342,8 @@ func TestBrowserDownloadErrors(t *testing.T) {
 	var page struct{ FolderID string }
 	check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&path=folder", nil, 200).Body.Bytes(), &page))
 	_, link := f.shareLink(page.FolderID, "")
-	for path, want := range map[string]string{"downloads/unknown": `href="/"`, link + "/download?path=missing": `href="/s/` + strings.TrimPrefix(link, "public/") + `"`} {
+	back := `href="/s/` + strings.TrimPrefix(link, "public/") + `"`
+	for path, want := range map[string]string{"downloads/unknown": `href="/"`, link + "/download?path=missing": back, link + "/download/missing": back} {
 		w := f.call("GET", path, nil, 404)
 		if w.Header().Get("Content-Type") != "application/json" || !strings.Contains(w.Body.String(), `"error"`) {
 			t.Fatal("expected API error")

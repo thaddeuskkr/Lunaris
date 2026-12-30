@@ -36,7 +36,7 @@ func (s *Server) accessSummary(w http.ResponseWriter, r *http.Request, u user) {
 			}
 		}
 	}
-	respond(w, object{"rights": v.rightsAt(p), "private": v.Personal, "admin": u.Admin && !v.Personal, "grants": grants, "restrictions": restricted, "publicFolder": s.linkLocations(v.ID).contains(p)})
+	respond(w, object{"rights": v.rightsAt(p), "private": v.Personal, "admin": u.Admin && !v.Personal, "grants": grants, "restrictions": restricted, "publicFolder": insideFolder(s.linkLocations(v.ID).public, p)})
 }
 
 // Count successful metadata opens, download requests and completed uploads.
@@ -61,7 +61,7 @@ func (s *Server) visit(w http.ResponseWriter, r *http.Request, link publicShare,
 		fn(w)
 		return
 	}
-	action := strings.TrimPrefix(r.URL.Path, "/api/v1/public/"+r.PathValue("token"))
+	action := publicAction(r)
 	if action == "/download" || action == "/preview" {
 		d := s.limits(link.owner.ID).down.admin.download(w, r)
 		defer d.down.streams.Add(-1)

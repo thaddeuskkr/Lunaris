@@ -10,7 +10,7 @@ import { Eye, EyeOff, ArrowRight, LockKeyhole, UserRound } from 'lucide-react';
 import { Themes, fontFamily } from './ui';
 import { api, ApiError, type Profile, type Item, message, base } from './api';
 import Browser from './Browser';
-import { PublicLink, DownloadLink, LinkNotice } from './Links';
+import { SharedItemPage, PublicLink, DownloadLink, LinkNotice } from './Links';
 import { engine } from './engine';
 import { Setup } from './Settings';
 import '@fontsource-variable/dm-sans/wght.css';
@@ -31,7 +31,7 @@ function Login({
     const oidc =
         base +
         '/oidc' +
-        (/^\/(item|drive|download)\//.test(location.pathname)
+        (/^\/(item|drive|download|shared)\//.test(location.pathname) || location.pathname === '/shared'
             ? '?return=' + encodeURIComponent(location.pathname)
             : '');
     const [show, toggle] = useState(false),
@@ -256,6 +256,7 @@ function App() {
         );
     if (location.pathname.startsWith('/s/')) return <PublicLink profile={p} />;
     if (!p.user.ID) return <Login initialName={initialName} profile={p} refresh={load} />;
+    if (location.pathname.startsWith('/shared/')) return <SharedItemPage profile={p} />;
     return <Workspace profile={p} reload={load} />;
 }
 

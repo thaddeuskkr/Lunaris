@@ -11,7 +11,7 @@ import {
     type Workspace,
 } from './navigation';
 import './settings.css';
-import { Progress, Button, Select, Icon, LoadError, PasswordInput } from './controls';
+import { Progress, Button, Select, Icon, LoadError, PasswordInput, passwordRequirements } from './controls';
 import { useState, useEffect, useLayoutEffect, useRef, type FormEvent } from 'react';
 import {
     Copy,
@@ -63,9 +63,14 @@ const rawFields = [
     { key: 'TimeoutSeconds', label: 'Timeout (seconds)', max: 600 },
     { key: 'Concurrency', label: 'Concurrent previews', max: 8 },
 ] as const;
+const passwordScopes = [
+    ['Accounts', 'Local accounts'],
+    ['SharedLinks', 'Shared links'],
+] as const;
 type Settings = {
     Revision: number;
     SessionHours: number;
+    PasswordPolicies: Profile['passwordPolicies'];
     DefaultStorageLimit: number;
     UploadInactivityDays: number;
     UploadRetries: number;
@@ -584,6 +589,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                         <label>
                                             Password
                                             <PasswordInput
+                                                policy={profile.passwordPolicies.Accounts}
                                                 aria-label="Password"
                                                 autoComplete="new-password"
                                                 required
@@ -822,6 +828,8 @@ function countChanges(initial: Settings, current: Settings, enabled: boolean) {
         tabs[branding ? 'branding' : 'appearance']++;
     }
     tabs.server = Object.values(serverChanges(initial, current)).reduce((total, n) => total + n, 0);
+    for (const [scope] of passwordScopes)
+        tabs['sign-in'] += changed(initial.PasswordPolicies[scope], current.PasswordPolicies[scope]);
     if (!!initial.OIDC.Issuer !== enabled) tabs['sign-in']++;
     if (enabled) tabs['sign-in'] += changed(normalized(initial.OIDC), normalized(current.OIDC));
     return tabs;
@@ -943,8 +951,26 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             saved.RAWPreviews[key],
         );
     }
+    const policies = { ...saved.PasswordPolicies };
+    for (const [scope, label] of passwordScopes) {
+        const before = base.PasswordPolicies[scope];
+        const local = mine.PasswordPolicies[scope];
+        const remote = saved.PasswordPolicies[scope];
+        const policy = { ...remote };
+        policy.MinBytes = merge(
+            label + ' · Minimum length',
+            before.MinBytes,
+            local.MinBytes,
+            remote.MinBytes,
+            (bytes) => bytes + ' bytes',
+        );
+        for (const [key, description] of passwordRequirements)
+            policy[key] = merge(label + ' · Require ' + description, before[key], local[key], remote[key]);
+        policies[scope] = policy;
+    }
     const settings: Settings = {
         ...saved,
+        PasswordPolicies: policies,
         RAWPreviews: raw,
         Browsing: browsing,
         Appearance: appearance,
@@ -1574,6 +1600,15 @@ export function ServerSettings({
     function save(e: FormEvent) {
         e.preventDefault();
         if (busy || !count || review) return;
+        for (const [scope, label] of passwordScopes) {
+            const bytes = c.PasswordPolicies[scope].MinBytes;
+            if (!Number.isInteger(bytes) || bytes < 8 || bytes > 72)
+                return problem(
+                    'sign-in',
+                    '[name=' + scope + 'MinBytes]',
+                    'Enter a whole number from 8 to 72 bytes for ' + label.toLowerCase() + '.',
+                );
+        }
         if (!Number.isInteger(c.SessionHours) || c.SessionHours < 1 || c.SessionHours > 8760)
             return problem('server', '[name=hours]', 'Session lifetime must be 1–8760 whole hours.');
         if (!Number.isSafeInteger(c.DefaultStorageLimit))
@@ -1683,6 +1718,55 @@ export function ServerSettings({
                     />
                 ) : section === 'sign-in' ? (
                     <>
+                        <h2>Password requirements</h2>
+                        <small id="password-length-hint">
+                            Choose a minimum of 8–72 bytes for each. Some characters use more than one byte.
+                            Existing passwords keep working.
+                        </small>
+                        <div className="password-policies">
+                            {passwordScopes.map(([scope, label]) => {
+                                const policy = c.PasswordPolicies[scope];
+                                const name = scope + 'MinBytes';
+                                const update = (patch: Partial<typeof policy>) =>
+                                    edit({
+                                        PasswordPolicies: {
+                                            ...c.PasswordPolicies,
+                                            [scope]: { ...policy, ...patch },
+                                        },
+                                    });
+                                return (
+                                    <fieldset key={scope}>
+                                        <legend>{label}</legend>
+                                        <label className="password-minimum">
+                                            Minimum length (bytes)
+                                            <input
+                                                type="number"
+                                                name={name}
+                                                inputMode="numeric"
+                                                min={8}
+                                                max={72}
+                                                required
+                                                value={Number.isNaN(policy.MinBytes) ? '' : policy.MinBytes}
+                                                aria-describedby="password-length-hint"
+                                                aria-invalid={field === '[name=' + name + ']' && !!error}
+                                                onChange={(e) => update({ MinBytes: e.target.valueAsNumber })}
+                                            />
+                                        </label>
+                                        {passwordRequirements.map(([key, description]) => (
+                                            <label key={key}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={policy[key]}
+                                                    onChange={(e) => update({ [key]: e.target.checked })}
+                                                />
+                                                Require {description}
+                                            </label>
+                                        ))}
+                                    </fieldset>
+                                );
+                            })}
+                        </div>
+                        <h2>OpenID Connect</h2>
                         <label>
                             <input
                                 type="checkbox"

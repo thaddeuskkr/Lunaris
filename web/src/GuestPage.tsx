@@ -1,6 +1,9 @@
+import { SharedActions } from './SharedActions';
+import { DialogLayer } from './DialogLayer';
+import { CopyField, LinkDialog } from './LinkDialog';
 import { arrive, fadeIn } from './motion';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { ArrowLeft, ChevronRight, Download, File, Folder, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Download, File, Folder, Link2, Trash2, Upload } from 'lucide-react';
 import {
     api,
     ApiError,
@@ -28,14 +31,16 @@ import { recoverGuestCancellations, submitGuest } from './guestUpload';
 export const guest = { read: 1, get: 2, write: 4, delete: 8, review: 16 };
 export type GuestInfo = {
     locked?: false;
+    rights?: number;
     permissions: number;
+    downloadUrl?: string;
     folder: boolean;
     selection?: boolean;
     name: string;
     size?: number;
     expires: number;
 };
-type Props = { profile: Profile; apiPath: string; info: GuestInfo };
+type Props = { profile: Profile; apiPath: string; info: GuestInfo; direct?: boolean };
 
 function currentPath() {
     return new URLSearchParams(location.hash.slice(1)).get('path') || '';
@@ -210,6 +215,7 @@ function focusError(element: HTMLElement | null) {
 
 function GuestView({
     profile,
+    direct,
     apiPath,
     info,
     path,
@@ -232,6 +238,7 @@ function GuestView({
     const [error, fail] = useState('');
     const { uploading, upload, changed } = submissions;
     const [downloadError, downloadFailed] = useState('');
+    const [link, setLink] = useState<{ name: string; href: string }>();
     const [status, notice] = useState('');
     const [deleted, finish] = useState(false);
     const [known, enter] = useState('');
@@ -245,26 +252,47 @@ function GuestView({
         : { ID: '', Name: info.name, Path: '', Dir: false, Size: info.size || 0, Modified: 0 };
     const listing = result && 'items' in result ? result : undefined;
     const hints = useMemo(() => nameHints(listing?.items.map((f) => f.Name) ?? []), [listing]);
-    function downloadProps(target: string) {
-        const url = apiPath + '/download' + (target ? params({ path: target }) : '');
+    function namedDownload(target: string) {
+        return apiPath + '/download/' + target.split('/').map(encodeURIComponent).join('/');
+    }
+    async function canDownload(url: string) {
+        downloadFailed('');
+        try {
+            await send(url, undefined, 'HEAD');
+            return true;
+        } catch (e) {
+            downloadFailed(
+                e instanceof ApiError && e.status < 500
+                    ? 'Download unavailable. Check the path or ask the sender for a new link.'
+                    : 'Couldn’t start download. Check your connection and try again.',
+            );
+            return false;
+        }
+    }
+    function downloadProps(target: string, isFile = false) {
+        const url =
+            isFile && !direct
+                ? namedDownload(target || info.name)
+                : apiPath + '/download' + (target ? params({ path: target }) : '');
         return {
             href: base + url,
             async onClick(event: MouseEvent<HTMLAnchorElement>) {
                 if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                 event.preventDefault();
-                downloadFailed('');
-                try {
-                    await send(url, undefined, 'HEAD');
-                    download(base + url);
-                } catch (e) {
-                    downloadFailed(
-                        e instanceof ApiError && e.status < 500
-                            ? 'Download unavailable. Check the path or ask the sender for a new link.'
-                            : 'Couldn’t start download. Check your connection and try again.',
-                    );
-                }
+                if (await canDownload(url)) download(base + url);
             },
         };
+    }
+    async function showDownloadLink() {
+        const target = file ? file.Path || file.Name : known;
+        // Reject dot segments before the browser can normalize a typed path.
+        if (target.split('/').some((part) => !part || part === '.' || part === '..')) {
+            downloadFailed('Enter a file path relative to this folder.');
+            return;
+        }
+        const url = namedDownload(target);
+        if (await canDownload(url))
+            setLink({ name: file?.Name ?? known, href: info.downloadUrl ?? location.origin + base + url });
     }
     const parts = path ? path.split('/') : [];
     const name = parts.at(-1) || info.name;
@@ -380,7 +408,7 @@ function GuestView({
     const viewing = !!file && read;
     const downloadButton = get && (
         <ActionLink
-            {...downloadProps(path)}
+            {...downloadProps(path, !!file)}
             tone={viewing || (write && !file) ? 'secondary' : 'primary'}
             aria-label={file ? 'Download' : 'Download ZIP'}
             title={file ? 'Download' : 'Download ZIP'}
@@ -389,9 +417,32 @@ function GuestView({
             <span>{file ? 'Download' : 'Download ZIP'}</span>
         </ActionLink>
     );
+    const linkButton = get && !direct && (
+        <Button
+            tone="secondary"
+            aria-label="Direct download link"
+            title="Direct download link"
+            onClick={showDownloadLink}
+        >
+            <Link2 />
+            <span>Direct link</span>
+        </Button>
+    );
+    const directActions = direct && info.rights && (info.rights & (path ? 14 : 30)) !== 0 && (
+        <SharedActions
+            key={path}
+            apiPath={apiPath}
+            path={path}
+            file={!!file}
+            name={name}
+            rights={info.rights}
+        />
+    );
     const fileActions = file && (
         <>
+            {directActions}
             {downloadButton}
+            {linkButton}
             {remove && (
                 <Button
                     tone="danger"
@@ -427,7 +478,14 @@ function GuestView({
     return (
         <main className="guest-page">
             <div className="guest-masthead">
-                {brand}
+                {direct ? (
+                    <ActionLink tone="quiet" href="/shared">
+                        <ArrowLeft />
+                        Shared with me
+                    </ActionLink>
+                ) : (
+                    brand
+                )}
                 {expires}
             </div>
             <section
@@ -485,7 +543,14 @@ function GuestView({
                     <>
                         <div className="guest-actions">
                             {uploadButton}
-                            {file ? fileActions : downloadButton}
+                            {file ? (
+                                fileActions
+                            ) : (
+                                <>
+                                    {directActions}
+                                    {downloadButton}
+                                </>
+                            )}
                         </div>
                         {write && !file && (
                             <small>
@@ -499,7 +564,7 @@ function GuestView({
                 {submissions.recoveryError && (
                     <p role="alert">Could not confirm cancellation. Reload to try again.</p>
                 )}
-                {!read && info.folder && !info.selection && (get || remove) && (
+                {!read && info.folder && (get || remove) && (
                     <details className="guest-path" open={onlyDelete}>
                         <summary>{pathAction}</summary>
                         <label className="block my-3">
@@ -510,7 +575,7 @@ function GuestView({
                                     enter(e.target.value);
                                     downloadFailed('');
                                 }}
-                                placeholder="Folder/filename.ext"
+                                placeholder={info.selection ? 'filename.ext' : 'Folder/filename.ext'}
                             />
                         </label>
                         <div className="flex gap-2 flex-wrap">
@@ -519,6 +584,7 @@ function GuestView({
                                     Download file
                                 </ActionLink>
                             )}
+                            {known && linkButton}
                             {remove && (
                                 <Button tone="danger" disabled={!known} onClick={() => confirmDelete(known)}>
                                     Delete file
@@ -528,6 +594,25 @@ function GuestView({
                     </details>
                 )}
                 <UploadResults submissions={submissions} root={info.name} />
+                <DialogLayer>
+                    {link && (
+                        <LinkDialog close={() => setLink(undefined)}>
+                            <div className="confirmation-title">
+                                <Link2 />
+                                <h2 id="link-title">Direct download link</h2>
+                            </div>
+                            <p className="my-3 wrap-anywhere">
+                                <bdi>{link.name}</bdi>
+                            </p>
+                            <p className="muted mb-4">
+                                {info.folder
+                                    ? 'This address gives the same access to all shared files as the original link.'
+                                    : 'The same permissions and expiry apply to this address.'}
+                            </p>
+                            <CopyField href={link.href} close={() => setLink(undefined)} download />
+                        </LinkDialog>
+                    )}
+                </DialogLayer>
                 {status && (
                     <p role="status" className="muted my-3">
                         {status}
@@ -575,7 +660,7 @@ function GuestView({
                                         className="icon-btn"
                                         aria-label={'Download ' + item.Name}
                                         title={item.Dir ? 'Download ZIP' : 'Download'}
-                                        {...downloadProps(item.Path)}
+                                        {...downloadProps(item.Path, !item.Dir)}
                                     >
                                         <Download />
                                     </ActionLink>

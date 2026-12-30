@@ -1,0 +1,735 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+    ArrowUpRight,
+    Check,
+    ChevronRight,
+    ChevronDown,
+    Download,
+    Globe,
+    RefreshCw,
+    Search,
+    UserRoundPlus,
+    X,
+} from 'lucide-react';
+import { api, base, message, params, type Item } from './api';
+import { Button, Icon, LoadError } from './controls';
+import { Avatar, FileIcon } from './ui';
+import { Reveal } from './Reveal';
+import { fadeIn } from './motion';
+import { useConfirmation } from './Confirmation';
+
+type Person = { name: string; username: string; email: string };
+type Match = Person & { id: string };
+export type Grant = {
+    rights: number;
+    pending: boolean;
+    delegated: boolean;
+    id: string;
+    created: number;
+    person: Person;
+    name: string;
+    folder: boolean;
+};
+type Sent = Grant & { canTransfer: boolean; available: number; recipient: string; location?: string };
+
+function account(person: Person) {
+    return person.username && person.username !== person.name
+        ? person.name + ' · ' + person.username
+        : person.name;
+}
+
+function PersonLabel({ person }: { person: Person }) {
+    return (
+        <>
+            <Avatar name={person.name} />
+            <span className="min-w-0 flex-1">
+                <strong className="block wrap-anywhere">
+                    <bdi>{person.name}</bdi>
+                </strong>
+                <small className="block wrap-anywhere">
+                    <bdi>
+                        {person.email ||
+                            (person.username !== person.name && person.username) ||
+                            'No email address'}
+                    </bdi>
+                </small>
+            </span>
+        </>
+    );
+}
+
+const permissions = [
+    [1, 'View', 'Open and download'],
+    [2, 'Edit', 'Replace content and add files or folders'],
+    [4, 'Move', 'Rename or move within shared locations'],
+    [8, 'Delete', 'Remove the original for everyone'],
+    [16, 'Share', 'Give other accounts access within these permissions'],
+] as const;
+
+export function shareRights(drive: number) {
+    return 1 | 16 | ((drive & 12) === 12 ? 2 : 0) | ((drive & 36) === 36 ? 4 : 0) | (drive & 8);
+}
+
+function permissionNames(rights: number) {
+    return permissions.filter(([bit]) => rights & bit).map(([, label]) => label);
+}
+
+function Ownership({
+    row,
+    reload,
+    received = false,
+}: {
+    row: Grant | Sent;
+    reload: () => void;
+    received?: boolean;
+}) {
+    const { ask, dialog } = useConfirmation();
+    function review(action: 'accept' | 'request' | 'cancel' | 'decline') {
+        const requesting = action === 'request';
+        const accepting = action === 'accept';
+        const title = requesting
+            ? 'Transfer ownership?'
+            : accepting
+              ? 'Accept ownership?'
+              : action === 'cancel'
+                ? 'Cancel transfer?'
+                : 'Decline transfer?';
+        ask({
+            title,
+            action: requesting
+                ? 'Request transfer'
+                : accepting
+                  ? 'Accept ownership'
+                  : action === 'cancel'
+                    ? 'Cancel transfer'
+                    : 'Decline transfer',
+            children: requesting ? (
+                <>
+                    Once <b>{row.person.name}</b> accepts, the item and its contents will move to their
+                    Private files. You will lose access and existing shares and links will stop working.
+                </>
+            ) : accepting ? (
+                <>
+                    Move <b>{row.name}</b> to your Private files? It will count towards your storage. The
+                    previous owner will lose access and existing shares and links will stop working.
+                </>
+            ) : (
+                'The item will stay with its owner. Current permissions will remain in place.'
+            ),
+            confirm: async () => {
+                await api('/direct-shares/' + row.id + '/transfer', { action });
+                reload();
+            },
+        });
+    }
+    return (
+        <div className="ownership-actions" ref={fadeIn}>
+            {received ? (
+                <>
+                    <strong>Ownership offered</strong>
+                    <Button compact tone="secondary" onClick={() => review('decline')}>
+                        Decline
+                    </Button>
+                    <Button compact onClick={() => review('accept')}>
+                        Accept
+                    </Button>
+                </>
+            ) : row.pending ? (
+                <>
+                    <small>Awaiting acceptance</small>
+                    <Button compact tone="quiet" onClick={() => review('cancel')}>
+                        Cancel transfer
+                    </Button>
+                </>
+            ) : (
+                <Button compact tone="secondary" onClick={() => review('request')}>
+                    Transfer ownership
+                </Button>
+            )}
+            {dialog}
+        </div>
+    );
+}
+
+function PersonAccess({
+    folder,
+    person,
+    rights,
+    available,
+    busy,
+    change,
+    row,
+    reload,
+    remove,
+}: {
+    person: Person;
+    folder: boolean;
+    rights: number;
+    available: number;
+    busy: boolean;
+    change?: (rights: number) => void;
+    row?: Sent;
+    reload?: () => void;
+    remove: ReactNode;
+}) {
+    const [open, toggle] = useState(false);
+    const [draft, set] = useState(rights);
+    const [saving, save] = useState(false);
+    const [error, fail] = useState('');
+    const value = change || !open ? rights : draft;
+    const names = permissionNames(value);
+    async function apply() {
+        if (!row || saving) return;
+        fail('');
+        save(true);
+        try {
+            await api('/direct-shares/' + row.id, { rights: value }, 'PUT');
+            reload?.();
+            toggle(false);
+        } catch (e) {
+            fail(message(e));
+        } finally {
+            save(false);
+        }
+    }
+    return (
+        <div className="person-access" ref={fadeIn}>
+            <div className="person-option">
+                <PersonLabel person={person} />
+                {available ? (
+                    <Button
+                        compact
+                        tone="secondary"
+                        disabled={busy || saving}
+                        aria-label={'Permissions for ' + person.name + ', ' + names.join(', ')}
+                        aria-expanded={open}
+                        onClick={() => {
+                            toggle(!open);
+                            fail('');
+                            set(rights);
+                        }}
+                    >
+                        {names.length === 1
+                            ? 'View'
+                            : names.length === 2
+                              ? names[1]
+                              : 'View + ' + (names.length - 1)}
+                        <ChevronDown />
+                    </Button>
+                ) : (
+                    <small>{row?.location ? names.join(', ') : 'Unavailable'}</small>
+                )}
+                {remove}
+            </div>
+            <Reveal open={open} className="disclosure permission-editor">
+                <div>
+                    <fieldset disabled={busy || saving}>
+                        <legend className="sr-only">Permissions for {person.name}</legend>
+                        {permissions.map(
+                            ([bit, title, help]) =>
+                                (available & bit) !== 0 && (
+                                    <label key={bit}>
+                                        <input
+                                            type="checkbox"
+                                            aria-label={title}
+                                            checked={!!(value & bit)}
+                                            disabled={bit === 1}
+                                            onChange={() => (change || set)(value ^ bit)}
+                                        />
+                                        <span>
+                                            {title}
+                                            <small className="block">
+                                                {bit === 2 && !folder ? 'Replace file contents' : help}
+                                            </small>
+                                        </span>
+                                    </label>
+                                ),
+                        )}
+                        {row?.delegated && (
+                            <small>
+                                Saving makes this person’s access independent of the person who shared it.
+                            </small>
+                        )}
+                        {row && !!(rights & 16) && !(value & 16) && (
+                            <small>Anyone they shared with will also lose access.</small>
+                        )}
+                        {error && <p role="alert">{error}</p>}
+                        {row && (
+                            <div className="flex justify-end gap-2">
+                                <Button
+                                    compact
+                                    tone="quiet"
+                                    onClick={() => {
+                                        set(rights);
+                                        toggle(false);
+                                    }}
+                                >
+                                    Close
+                                </Button>
+                                <Button compact disabled={value === rights} onClick={apply}>
+                                    {saving ? 'Saving…' : 'Save permissions'}
+                                </Button>
+                            </div>
+                        )}
+                    </fieldset>
+                    {row?.canTransfer && !row.pending && reload && <Ownership row={row} reload={reload} />}
+                </div>
+            </Reveal>
+            {row?.pending && reload && <Ownership row={row} reload={reload} />}
+        </div>
+    );
+}
+
+function useShares<T>(endpoint: string) {
+    const [rows, set] = useState<T[]>();
+    const [error, fail] = useState('');
+    const [version, refresh] = useState(0);
+    useEffect(() => {
+        if (!endpoint) return;
+        const controller = new AbortController();
+        fail('');
+        api<T[]>(endpoint, undefined, 'GET', controller.signal)
+            .then((data) => {
+                if (!controller.signal.aborted) set(data);
+            })
+            .catch((e) => {
+                if (!controller.signal.aborted) fail(message(e));
+            });
+        return () => controller.abort();
+    }, [endpoint, version]);
+    return { rows, error, reload: () => refresh((n) => n + 1) };
+}
+
+function RemoveShare({ row, reload, disabled }: { row: Sent; reload: () => void; disabled?: boolean }) {
+    const { ask, dialog } = useConfirmation();
+    return (
+        <>
+            <Button
+                compact
+                tone="quiet"
+                disabled={disabled}
+                aria-label={'Remove access for ' + account(row.person)}
+                onClick={() =>
+                    ask({
+                        title: 'Stop sharing?',
+                        action: 'Remove access',
+                        children: (
+                            <>
+                                <b>{account(row.person)}</b> will lose direct access to{' '}
+                                {row.location || 'this item'}. Anyone they shared it with through this grant
+                                will also lose access.
+                            </>
+                        ),
+                        confirm: async () => {
+                            await api('/direct-shares/' + row.id, undefined, 'DELETE');
+                            reload();
+                        },
+                    })
+                }
+            >
+                Remove
+            </Button>
+            {dialog}
+        </>
+    );
+}
+
+export function SentShares({ inbox }: { inbox: ReactNode }) {
+    const { rows, error, reload } = useShares<Sent>('/direct-shares?sent=1');
+    return (
+        <div className="sent-shares">
+            <div className="between">
+                <h2>Shared by me</h2>
+                {inbox}
+            </div>
+            {error ? (
+                <LoadError retry={reload}>{error}</LoadError>
+            ) : !rows?.length ? (
+                <p className="muted my-3">
+                    {rows
+                        ? 'Choose Share on a file or folder to give someone access.'
+                        : 'Loading shared items…'}
+                </p>
+            ) : (
+                rows.map((row) => (
+                    <div className="line" key={row.id}>
+                        <div className="min-w-0 flex-1 wrap-anywhere">
+                            <strong>{row.location || 'Unavailable item'}</strong>
+                            <p>
+                                <bdi>{account(row.person)}</bdi> · {permissionNames(row.rights).join(', ')}
+                            </p>
+                        </div>
+                        {row.pending && <Ownership row={row} reload={reload} />}
+                        <RemoveShare row={row} reload={reload} />
+                    </div>
+                ))
+            )}
+        </div>
+    );
+}
+
+export function SharedWithMe({ query, back }: { query: string; back: ReactNode }) {
+    const { rows, error, reload } = useShares<Grant>('/direct-shares');
+    const term = query.trim().toLowerCase();
+    const visible = rows?.filter(
+        (row) => row.name.toLowerCase().includes(term) || account(row.person).toLowerCase().includes(term),
+    );
+    return (
+        <div className="admin-page" ref={fadeIn} tabIndex={-1}>
+            <div className="admin-content shared-inbox">
+                <div className="titlebar">
+                    <div className="heading">
+                        {back}
+                        <h1>Shared with me</h1>
+                    </div>
+                    <Icon icon={RefreshCw} label="Refresh shared items" onClick={reload} />
+                </div>
+                {error ? (
+                    <LoadError retry={reload}>{error}</LoadError>
+                ) : !visible?.length ? (
+                    <p className="muted my-4" role="status">
+                        {!rows
+                            ? 'Loading shared items…'
+                            : term
+                              ? 'No matching shared items.'
+                              : 'Files and folders people share with your account will appear here.'}
+                    </p>
+                ) : (
+                    visible.map((row) => (
+                        <div className="line received-row" key={row.id} ref={fadeIn}>
+                            <a
+                                href={'/shared/' + row.id}
+                                target="_blank"
+                                rel="noopener"
+                                className="received-item"
+                            >
+                                <FileIcon
+                                    item={{
+                                        ID: '',
+                                        Name: row.name,
+                                        Path: '',
+                                        Dir: row.folder,
+                                        Size: 0,
+                                        Modified: 0,
+                                    }}
+                                />
+                                <span className="min-w-0 flex-1">
+                                    <strong className="block truncate" title={row.name}>
+                                        <bdi>{row.name}</bdi>
+                                    </strong>
+                                    <small className="block truncate">
+                                        From <bdi>{account(row.person)}</bdi> ·{' '}
+                                        {new Date(row.created * 1000).toLocaleDateString()} ·{' '}
+                                        {permissionNames(row.rights).join(', ')}
+                                    </small>
+                                </span>
+                                <ArrowUpRight aria-hidden="true" />
+                            </a>
+                            <a
+                                className="btn quiet icon-btn"
+                                href={base + '/direct-shares/' + row.id + '/download'}
+                                aria-label={'Download ' + row.name}
+                                title={row.folder ? 'Download ZIP' : 'Download'}
+                            >
+                                <Download />
+                            </a>
+                            {row.pending && <Ownership received row={row} reload={reload} />}
+                        </div>
+                    ))
+                )}
+            </div>
+        </div>
+    );
+}
+
+export function SharePeople({
+    items = [],
+    folder = items.length === 1 && items[0].Dir,
+    via,
+    available,
+    close,
+    publicLink,
+    privateLinks,
+    busy,
+    save,
+}: {
+    items?: Item[];
+    folder?: boolean;
+    via?: string;
+    available: number;
+    close: () => void;
+    publicLink?: () => void;
+    privateLinks?: ReactNode;
+    busy: boolean;
+    save: (value: boolean) => void;
+}) {
+    const single = items.length === 1 || !!via;
+    const item = items[0]?.ID;
+    const sent = useShares<Sent>(
+        single ? '/direct-shares' + params({ sent: '1', ...(via ? { via } : { item }) }) : '',
+    );
+    const [chosen, choose] = useState<(Match & { rights: number })[]>([]);
+    const [query, search] = useState('');
+    const [results, setResults] = useState<Match[]>();
+    const [error, fail] = useState('');
+    const [delivery, note] = useState('');
+    const [status, notice] = useState('');
+    const [index, highlight] = useState(0);
+    const field = useRef<HTMLInputElement>(null);
+    const term = query.trim();
+    useEffect(() => {
+        if (!term) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            api<Match[]>('/share-users', { item, via, query: term }, 'POST', controller.signal)
+                .then((rows) => {
+                    if (!controller.signal.aborted) setResults(rows);
+                })
+                .catch((e) => {
+                    if (!controller.signal.aborted) fail(message(e));
+                });
+        }, 200);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [item, via, term]);
+    const matches = results?.filter((person) => !chosen.some((x) => x.id === person.id));
+    const shared = (person: Match) => sent.rows?.some((row) => row.recipient === person.id && row.location);
+    function change(value: string) {
+        if (term !== value.trim()) setResults(undefined);
+        search(value);
+        fail('');
+        notice('');
+        highlight(0);
+    }
+    function select(person: Match) {
+        if (busy || shared(person)) return;
+        choose([...chosen, { ...person, rights: 1 }]);
+        change('');
+        field.current?.focus();
+    }
+    async function submit() {
+        if (!chosen.length || busy) return;
+        save(true);
+        fail('');
+        try {
+            const result = await api<{ added: number; queued: number }>('/direct-shares', {
+                via,
+                rights: Object.fromEntries(chosen.map((p) => [p.id, p.rights])),
+                ids: items.map((it) => it.ID),
+                recipients: chosen.map((person) => person.id),
+            });
+            note(
+                result.queued
+                    ? result.queued === 1
+                        ? '1 email queued.'
+                        : result.queued + ' emails queued.'
+                    : result.added
+                      ? 'No email queued. Delivery is off or no address is available.'
+                      : 'They already have access.',
+            );
+            notice('Shared with ' + (chosen.length === 1 ? chosen[0].name : chosen.length + ' people') + '.');
+            search('');
+            setResults(undefined);
+            choose([]);
+            sent.reload();
+        } catch (e) {
+            fail(message(e));
+        } finally {
+            save(false);
+        }
+    }
+    return (
+        <div ref={fadeIn} className="share-people">
+            <label htmlFor="share-user-search">Share</label>
+            <div className="input-wrap">
+                <Search />
+                <input
+                    id="share-user-search"
+                    ref={field}
+                    type="text"
+                    placeholder="Username or email address"
+                    spellCheck={false}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    maxLength={255}
+                    value={query}
+                    disabled={busy}
+                    role="combobox"
+                    aria-label="Share (Username or email address)"
+                    aria-controls="share-results"
+                    aria-autocomplete="list"
+                    aria-describedby="share-help"
+                    aria-expanded={!!term}
+                    aria-activedescendant={matches?.[index] ? 'match-' + index : undefined}
+                    onChange={(e) => change(e.target.value)}
+                    onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return;
+                        if (e.key === 'Escape' && term) {
+                            e.preventDefault();
+                            change('');
+                            return;
+                        }
+                        if (!matches?.length) return;
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (matches[index]) select(matches[index]);
+                        }
+                        if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            const next =
+                                (index + (e.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length;
+                            highlight(next);
+                            document.getElementById('match-' + next)?.scrollIntoView({ block: 'nearest' });
+                        }
+                    }}
+                />
+                {query && (
+                    <Icon
+                        label="Clear search"
+                        icon={X}
+                        onClick={() => {
+                            change('');
+                            field.current?.focus();
+                        }}
+                    />
+                )}
+            </div>
+            <div
+                id="share-results"
+                aria-label="Matching accounts"
+                role="listbox"
+                className="share-results"
+                hidden={!term}
+            >
+                {matches?.map((person, i) => (
+                    <button
+                        type="button"
+                        key={person.id}
+                        id={'match-' + i}
+                        className="person-option"
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={i === index}
+                        disabled={busy || shared(person)}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => select(person)}
+                    >
+                        <PersonLabel person={person} />
+                        {shared(person) ? <small>Already shared</small> : <UserRoundPlus />}
+                    </button>
+                ))}
+            </div>
+            {term && !error && !matches?.length && (
+                <small role="status">
+                    {matches
+                        ? 'No matching accounts. Try a different username or email address.'
+                        : 'Searching…'}
+                </small>
+            )}
+            {chosen.map((person) => (
+                <PersonAccess
+                    key={person.id}
+                    folder={folder}
+                    person={person}
+                    available={available}
+                    busy={busy}
+                    rights={person.rights}
+                    change={(rights) =>
+                        choose(chosen.map((p) => (p.id === person.id ? { ...p, rights } : p)))
+                    }
+                    remove={
+                        <Icon
+                            label={'Remove ' + person.name}
+                            icon={X}
+                            disabled={busy}
+                            onClick={() => {
+                                choose(chosen.filter((x) => x.id !== person.id));
+                                field.current?.focus();
+                            }}
+                        />
+                    }
+                />
+            ))}
+            <small id="share-help" className="share-help">
+                View includes downloads.{' '}
+                {folder
+                    ? 'Access includes current and future folder contents.'
+                    : 'Recipients can find shared items in Shared with me.'}
+            </small>
+            {status && (
+                <p role="status" ref={fadeIn} className="share-success">
+                    <Check />
+                    <span>
+                        <span>{status}</span>
+                        <small className="block">{delivery}</small>
+                    </span>
+                </p>
+            )}
+            {error && <p role="alert">{error}</p>}
+            {sent.error ? (
+                <LoadError retry={sent.reload}>{sent.error}</LoadError>
+            ) : (
+                !!sent.rows?.length && (
+                    <div className="share-grants">
+                        <h3>Shared directly</h3>
+                        {sent.rows.map((row) => (
+                            <PersonAccess
+                                key={row.id}
+                                row={row}
+                                folder={row.folder}
+                                person={row.person}
+                                available={via ? 0 : row.available}
+                                busy={busy}
+                                rights={row.rights}
+                                reload={sent.reload}
+                                remove={
+                                    <RemoveShare
+                                        row={row}
+                                        disabled={busy}
+                                        reload={() => {
+                                            notice('');
+                                            sent.reload();
+                                        }}
+                                    />
+                                }
+                            />
+                        ))}
+                    </div>
+                )
+            )}
+            {publicLink && (
+                <button
+                    type="button"
+                    className="public-link-option"
+                    aria-label="Public link"
+                    disabled={busy}
+                    onClick={publicLink}
+                >
+                    <Globe />
+                    <span className="flex-1 min-w-0">
+                        <strong>Public link</strong>
+                        <small className="block">Share with anyone, no account required</small>
+                    </span>
+                    <ChevronRight />
+                </button>
+            )}
+            {privateLinks && <div inert={busy}>{privateLinks}</div>}
+            <div className="confirmation-actions">
+                {status ? (
+                    <Button onClick={close}>Done</Button>
+                ) : (
+                    <>
+                        <Button tone="secondary" disabled={busy} onClick={close}>
+                            Cancel
+                        </Button>
+                        <Button disabled={!chosen.length || busy} onClick={submit}>
+                            {busy ? 'Sharing…' : 'Share'}
+                        </Button>
+                    </>
+                )}
+            </div>
+        </div>
+    );
+}

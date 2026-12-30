@@ -26,7 +26,8 @@ await exercise('guest-review', async ({ p, vid, api, url, makePage, storage, sho
     const dialog = p.getByRole('dialog');
     await p.goto(url + '/drive/' + vid);
     await btn(p, 'Actions for Proofs').click();
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await p.getByRole('button', { name: 'Public link', exact: true }).click();
     const permission = (name) => dialog.getByRole('checkbox', { name, exact: true });
     const review = permission('Review files');
     assert(!(await review.isChecked()));

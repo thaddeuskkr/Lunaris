@@ -1,3 +1,4 @@
+import { EmailSettings } from './EmailSettings';
 import { fadeIn, useTabIndicator } from './motion';
 import { Overview } from './Overview';
 import { AuditLog } from './AuditLog';
@@ -11,7 +12,7 @@ import { Button, LoadError, PasswordInput, Select } from './controls';
 import { useConfirmation } from './Confirmation';
 import { useEffect, useMemo, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ChevronRight, Plus, LogOut, Trash2, HardDrive, Shield } from 'lucide-react';
-import { api, ApiError, bytes, message, type BrowseDefaults } from './api';
+import { api, ApiError, bytes, message, type BrowseDefaults, type PasswordPolicy } from './api';
 import {
     confirmDiscard,
     isServerSection,
@@ -23,11 +24,12 @@ import {
 import { ServerSettings } from './Settings';
 import { Avatar } from './ui';
 
-type Props = { refresh: () => void; defaults: BrowseDefaults };
+type Props = { refresh: () => void; defaults: BrowseDefaults; passwordPolicy: PasswordPolicy };
 type User = {
     id: string;
     name: string;
     username: string;
+    email?: string;
     picture?: string;
     admin: number;
     disabled: number;
@@ -842,8 +844,9 @@ function Permissions({
                     {impact && !!active && (
                         <small className={impact.remove ? 'destructive' : ''}>
                             Across all grants, {impact.share} non-admin{' '}
-                            {impact.share === 1 ? 'member can' : 'members can'} share public links.{' '}
-                            {impact.upload} can allow uploads and {impact.remove} can allow file deletion.
+                            {impact.share === 1 ? 'member can' : 'members can'} share with accounts or create
+                            public links. {impact.upload} can allow uploads and {impact.remove} can allow file
+                            deletion.
                         </small>
                     )}
                 </div>
@@ -854,8 +857,9 @@ function Permissions({
         <>
             <h2>Volume permissions</h2>
             <p className="muted my-2">
-                User and group grants combine. Move needs Write. Share needs List and Read. With Write or
-                Delete, a link owner can also let guests upload or delete files.
+                User and group grants combine. Move needs Write. Share needs List and Read and allows both
+                direct sharing and public links. With Write or Delete, a link owner can also let guests upload
+                or delete files.
             </p>
             {controls}
             {(term || (filter && filter !== 'Changed')) && [...drafts.values()].some((d) => !d.saved) && (
@@ -1018,15 +1022,17 @@ function MovePrivateFiles({
 }
 
 export function Admin(props: Props & { tab: Section; workspace: Workspace }) {
+    if (props.tab === 'email') return <EmailSettings />;
     if (props.tab === 'overview') return <Overview workspace={props.workspace} />;
     return props.tab === 'audit' ? <AuditLog /> : <AdminSettings {...props} tab={props.tab} />;
 }
 function AdminSettings({
+    passwordPolicy,
     tab,
     refresh,
     workspace,
     defaults,
-}: Props & { tab: Exclude<Section, 'audit' | 'overview'>; workspace: Workspace }) {
+}: Props & { tab: Exclude<Section, 'audit' | 'overview' | 'email'>; workspace: Workspace }) {
     const { go } = workspace;
     const server = isServerSection(tab);
     const [snapshot, set] = useState<Data>(),
@@ -1444,6 +1450,7 @@ function AdminSettings({
                 admin: u?.oidc ? !!u.admin : f.has('admin'),
                 disabled: f.has('disabled'),
                 password: f.get('pass') || '',
+                email: f.get('email') ?? undefined,
                 groups:
                     tab === 'user'
                         ? data?.groups.filter((x) => !x.source && selected.has(x.id)).map((x) => x.id)
@@ -1671,12 +1678,26 @@ function AdminSettings({
                                                     <label>
                                                         {u ? 'New password (optional)' : 'Password'}
                                                         <PasswordInput
+                                                            policy={passwordPolicy}
                                                             aria-label={
                                                                 u ? 'New password (optional)' : 'Password'
                                                             }
                                                             name="pass"
                                                             autoComplete="new-password"
                                                             required={!u}
+                                                        />
+                                                    </label>
+                                                )}
+                                                {!u?.oidc && (
+                                                    <label>
+                                                        Email for sharing (optional)
+                                                        <input
+                                                            type="email"
+                                                            name="email"
+                                                            maxLength={254}
+                                                            defaultValue={u?.email}
+                                                            autoComplete="off"
+                                                            spellCheck={false}
                                                         />
                                                     </label>
                                                 )}

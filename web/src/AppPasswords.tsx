@@ -216,7 +216,7 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                         </fieldset>
                         <small>
                             File management includes uploads, replacements and deletions where your account
-                            permits them. App passwords cannot manage accounts or create public links.
+                            permits them. App passwords cannot manage accounts or share files with others.
                         </small>
                         <div className="flex">
                             <Button type="submit" disabled={busy}>

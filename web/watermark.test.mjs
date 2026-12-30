@@ -37,7 +37,8 @@ await exercise('watermark', async ({ p, url, storage, api, shot, makePage }) => 
     await p.setViewportSize(mobile);
     await p.emulateMedia({ colorScheme: 'dark' });
     await button('Actions for Wedding.cr3').click();
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await p.getByRole('button', { name: 'Public link', exact: true }).click();
     const dialog = p.getByRole('dialog');
     await dialog.getByRole('checkbox', { name: 'Download', exact: true }).uncheck();
     await dialog.locator('.mark-settings summary').click();

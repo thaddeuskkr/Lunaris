@@ -57,6 +57,7 @@ type Palette struct {
 type Settings struct {
 	Revision             int64
 	SessionHours         int
+	PasswordPolicies     PasswordPolicies
 	DefaultStorageLimit  int64
 	UploadInactivityDays int
 	UploadRetries        int
@@ -71,8 +72,9 @@ const defaultAccent = "#7447dc"
 
 func defaults() Settings {
 	return Settings{SessionHours: 168, UploadInactivityDays: 7, UploadRetries: 6, ThumbnailCacheMB: 512,
-		RAWPreviews: RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
-		Browsing:    BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
+		PasswordPolicies: PasswordPolicies{Accounts: PasswordPolicy{MinBytes: 12}, SharedLinks: PasswordPolicy{MinBytes: 12}},
+		RAWPreviews:      RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
+		Browsing:         BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
 		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
 			Base: "#ffffff", Accent: defaultAccent, Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
 			Palette: Palette{DarkBase: "#191c25", DarkAccent: defaultAccent},
@@ -131,6 +133,7 @@ func (s *Server) loadSettings() {
 			}
 		}
 		require(c.Revision > 0, 500, "Invalid stored settings")
+		c.PasswordPolicies.validate()
 		c.RAWPreviews.validate()
 	}
 	s.settings.Store(&c)
@@ -175,6 +178,7 @@ func validateStyle(a *Style) {
 	require(a.Background == "" || color.MatchString(a.Background) || len(a.Background) <= 512 && gradient.MatchString(a.Background) && !strings.Contains(strings.ToLower(a.Background), "url"), 400, "Use a hex colour or CSS gradient")
 }
 func validate(c *Settings) {
+	c.PasswordPolicies.validate()
 	require(c.SessionHours >= 1 && c.SessionHours <= 8760, 400, "Session lifetime must be 1–8760 hours")
 	validateLimit(c.DefaultStorageLimit)
 	require(c.UploadRetries >= 0 && c.UploadRetries <= 10, 400, "Upload retries must be 0–10")
@@ -231,7 +235,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(in.Username)
 	if !c.OIDC.Only && !s.hasLocalAdmin() {
 		require(name != "" && len(name) <= 255, 400, "Choose an administrator username")
-		hash = password(in.Password)
+		hash = c.PasswordPolicies.Accounts.hash(in.Password)
 	}
 	require(len(in.Volumes) <= 64 && (len(in.Volumes) > 0 || s.exists("SELECT 1 FROM volumes LIMIT 1")), 400, "Choose at least one storage directory")
 	s.rootsMu.Lock()
@@ -314,6 +318,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	var in Settings
 	old := s.settings.Load()
 	// Older clients omit these fields from a full settings snapshot.
+	in.PasswordPolicies = old.PasswordPolicies
 	in.UploadInactivityDays = old.UploadInactivityDays
 	in.UploadRetries = old.UploadRetries
 	in.ThumbnailCacheMB = old.ThumbnailCacheMB

@@ -87,10 +87,18 @@ func TestShareSelection(t *testing.T) {
 	f.call("DELETE", link+"/file?path=same.txt", nil, 403)
 	f.call("PUT", link+"/file?name=other", []byte("test"), 403)
 	f.call("HEAD", link+"/download", nil, 200)
+	f.call("GET", link+"/download/alternate/moved.txt", nil, 404)
+	f.call("GET", link+"/download/sibling", nil, 404)
+	f.call("GET", link+"/download/", nil, 400)
+	f.call("GET", link+"/download/same.txt?path=sibling", nil, 400)
 	expected := map[string]string{"same.txt": "source", "same (2).txt": "alternate"}
 	for name, contents := range expected {
+		named := f.call("GET", link+"/download/"+url.PathEscape(name), nil, 200)
 		for _, op := range []string{"download", "preview"} {
 			w := f.call("GET", link+"/"+op+"?path="+url.QueryEscape(name), nil, 200)
+			if op == "download" && (named.Body.String() != contents || named.Header().Get("Content-Disposition") != w.Header().Get("Content-Disposition")) {
+				t.Fatal("wrong guest name or contents", named.Header())
+			}
 			if w.Body.String() != contents || strings.Contains(w.Header().Get("Content-Disposition"), "moved") {
 				t.Fatal(name, w.Header(), w.Body.String())
 			}
@@ -117,6 +125,7 @@ func TestShareSelection(t *testing.T) {
 	f.call("PUT", "shares/"+id, object{"permissions": guestDelete}, 400)
 	f.call("PUT", "shares/"+id, object{"permissions": guestRead}, 200)
 	f.call("GET", link+"/download", nil, 403)
+	f.call("GET", link+"/download/same.txt", nil, 403)
 	f.call("GET", link+"/preview?path=same.txt", nil, 200)
 	f.call("PUT", "shares/"+id, object{"permissions": guestGet}, 200)
 	f.call("GET", link+"/preview?path=same.txt", nil, 403)

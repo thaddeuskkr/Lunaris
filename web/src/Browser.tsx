@@ -61,7 +61,8 @@ import {
     EyeOff,
     LogOut,
     Link2,
-    Globe,
+    Share2,
+    Users,
     QrCode,
     FileArchive,
     FileDown,
@@ -143,6 +144,7 @@ import {
     useUploadHistory,
     type UploadCheck,
 } from './Transfers';
+import { SharedWithMe } from './DirectShares';
 import { ShareDialog, CopyDialog, useLinkStatus, LinkStatus } from './Links';
 import { Confirmation } from './Confirmation';
 import {
@@ -511,7 +513,8 @@ export default function Browser({
     const fromSecond = fileView?.second;
     const keepFavourites = favourites || (!!fromFavourite && !fromSecond);
     const past = section === 'history';
-    const saved = favourites || past;
+    const shared = section === 'shared';
+    const saved = favourites || past || shared;
     const collection = queue || saved;
     const historyDrives = useMemo(
         () => volumes.filter((v) => v.HasHistory && (v.Rights & 3) === 3),
@@ -527,22 +530,24 @@ export default function Browser({
     const [transferSearch, filterTransfers] = useState('');
     const [transferFocus, focusTransfer] = useState<number | string>();
     const searchText = saved ? savedSearch : queue ? transferSearch : input;
-    const searchLabel = past
-        ? 'Search trash and versions'
-        : favourites
-          ? libraryID === 'favourites'
-              ? 'Search favourites'
-              : 'Search ' + libraryName
-          : queue
-            ? 'Search transfers'
-            : 'Search files';
+    const searchLabel = shared
+        ? 'Search shared items'
+        : past
+          ? 'Search trash and versions'
+          : favourites
+            ? libraryID === 'favourites'
+                ? 'Search favourites'
+                : 'Search ' + libraryName
+            : queue
+              ? 'Search transfers'
+              : 'Search files';
     const scope = path.split('/').pop() || volume?.Name;
     const destination = join(volume?.Name || '', path);
     const [revealTarget, reveal] = useState<string>();
     useEffect(() => {
         if (!queue) filterTransfers('');
         filterSaved('');
-    }, [queue, keepFavourites, past, libraryID]);
+    }, [queue, keepFavourites, past, libraryID, shared]);
     useEffect(() => {
         // A retry can fail again with the same task key.
         if (transferFocus !== undefined) focusTransfer(undefined);
@@ -2271,14 +2276,14 @@ export default function Browser({
                 () => beginEdit({ op: 'playlist', tracks: selected }),
                 songs && write && selected.length <= 5000,
             ],
-            ['Private links', Link2, privateLinks, linkable, 'link', existingAccess],
+            ['Private links', Link2, privateLinks, linkable && !canShare, 'link', existingAccess],
             [
-                'Share publicly',
-                Globe,
+                'Share',
+                Share2,
                 () => share({ items: selected, rights: selectionRights, access: pane.access, secondary }),
                 canShare,
                 'share',
-                'Choose what guests can do with a public link.',
+                'Give people access or create a public link.',
             ],
             [
                 'New folder with selection',
@@ -2391,7 +2396,7 @@ export default function Browser({
               ? 'Back to favourites'
               : 'Back to ' + libraryName
           : 'Back to files';
-    const backInHeading = !!preview || queue || past || (detailView && !mobile);
+    const backInHeading = !!preview || queue || past || shared || (detailView && !mobile);
     const backProps = {
         tone: backInHeading ? 'quiet' : 'secondary',
         className: backInHeading ? 'back-link icon-btn' : 'back-link',
@@ -2409,7 +2414,7 @@ export default function Browser({
             <Button {...backProps} onClick={closeView}>
                 {backLabel}
             </Button>
-        ) : settings || queue || (past && workspace.retained.file) ? (
+        ) : settings || queue || shared || (past && workspace.retained.file) ? (
             <ActionLink {...link()} {...backProps}>
                 {backLabel}
             </ActionLink>
@@ -2492,11 +2497,23 @@ export default function Browser({
                 ) : (
                     <div className="sidebar-files">
                         <motion.div layoutScroll className="sidebar-scroll">
-                            {(volumes.length > 0 || saved) && (
+                            {(volumes.length > 0 || saved || profile.hasSharedItems) && (
                                 <nav className="nav" aria-label="Locations">
                                     <p className="nav-label">Locations</p>
                                     {sharedDrives.map(driveButton)}
                                     {home && driveButton(home)}
+                                    {(profile.hasSharedItems || shared) && (
+                                        <a
+                                            {...link('shared')}
+                                            {...hint('Shared with me')}
+                                            aria-label="Shared with me"
+                                            aria-current={shared ? 'page' : undefined}
+                                        >
+                                            {shared && <SidebarHighlight />}
+                                            <Users />
+                                            <span className="truncate">Shared with me</span>
+                                        </a>
+                                    )}
                                     {(past || historyDrives.length > 0) && (
                                         <a
                                             {...link('history', historyID)}
@@ -2591,7 +2608,7 @@ export default function Browser({
                         )}
                         {mobile && settings && <strong className="truncate">{workspace.area}</strong>}
                         {mobile && detailView && back}
-                        {((!hidden && list) || queue || favourites || (past && historyDrive)) && (
+                        {((!hidden && list) || queue || favourites || shared || (past && historyDrive)) && (
                             <Finder
                                 key={collection ? section : JSON.stringify([id, path, read])}
                                 tools={
@@ -2710,6 +2727,7 @@ export default function Browser({
                         )}
                     </header>
                 )}
+                {shared && <SharedWithMe query={savedSearch} back={back} />}
                 {past && (
                     <DriveHistory
                         key={JSON.stringify([historyID, workspace.retained.file])}
@@ -2796,6 +2814,7 @@ export default function Browser({
                                 {...props}
                                 tab={settings}
                                 defaults={profile.browsing}
+                                passwordPolicy={profile.passwordPolicies.Accounts}
                             />
                         )}
                     </>
@@ -3838,6 +3857,46 @@ export default function Browser({
             <DialogLayer>
                 {sharing && (
                     <ShareDialog
+                        passwordPolicy={profile.passwordPolicies.SharedLinks}
+                        privateLinks={
+                            sharing.items.length === 1 && (
+                                <div className="existing-links">
+                                    <small>For people who already have drive access</small>
+                                    <div className="flex flex-wrap gap-1">
+                                        <Button
+                                            compact
+                                            tone="quiet"
+                                            onClick={() => {
+                                                share(undefined);
+                                                copyLink('item', sharing.items[0]);
+                                            }}
+                                        >
+                                            <Link2 />
+                                            Copy link
+                                        </Button>
+                                        <Button
+                                            compact
+                                            tone="quiet"
+                                            onClick={() => {
+                                                share(undefined);
+                                                copyLink('download', sharing.items[0]);
+                                            }}
+                                        >
+                                            <FileDown />
+                                            Copy download link
+                                        </Button>
+                                        <Icon
+                                            label="Show private QR code"
+                                            icon={QrCode}
+                                            onClick={() => {
+                                                share(undefined);
+                                                showCopy(location.origin + '/item/' + sharing.items[0].ID);
+                                            }}
+                                        />
+                                    </div>
+                                </div>
+                            )
+                        }
                         access={sharing.items.length === 1 ? sharing.access : undefined}
                         items={sharing.items}
                         rights={sharing.rights}

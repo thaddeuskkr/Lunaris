@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -86,6 +87,10 @@ func shareExpiry(from, ttl int64) int64 {
 	return from + ttl
 }
 
+func publicDownloadURL(r *http.Request, secret, file string) string {
+	return publicOrigin(r) + "/api/v1/public/" + secret + "/download/" + url.PathEscape(path.Base(file))
+}
+
 func (s *Server) linkRoutes() {
 	s.storageRoute("GET /api/v1/items/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
@@ -131,7 +136,7 @@ func (s *Server) linkRoutes() {
 		hash := ""
 		if in.Password != "" {
 			defer s.passwordGate(r, "create share")()
-			hash = password(in.Password)
+			hash = s.settings.Load().PasswordPolicies.SharedLinks.hash(in.Password)
 		}
 		id, secret := token(), token()
 		s.mu.Lock()
@@ -170,6 +175,8 @@ func (s *Server) linkRoutes() {
 		result := object{"id": id, "label": label, "url": publicOrigin(r) + "/s/" + secret, "expires": expires, "permissions": rights}
 		if len(members) > 0 {
 			result["aliases"] = selectionAliases(members)
+		} else if !st.IsDir() && rights&guestGet != 0 {
+			result["downloadUrl"] = publicDownloadURL(r, secret, p)
 		}
 		respond(w, result)
 	})
@@ -388,6 +395,7 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 }
 
 type publicShare struct {
+	direct                  int
 	watermark               string
 	id, fid, identity, hash string
 	expires                 int64
@@ -411,7 +419,7 @@ func (s *Server) unlockLink(w http.ResponseWriter, r *http.Request) {
 	link := s.lookupShare(r)
 	require(link.hash != "", 400, "No password needed")
 	defer s.passwordGate(r, "unlock share")()
-	require(len(in.Password) <= 72 && bcrypt.CompareHashAndPassword([]byte(link.hash), []byte(in.Password)) == nil, 403, "Incorrect password")
+	require(len(in.Password) <= maxPasswordBytes && bcrypt.CompareHashAndPassword([]byte(link.hash), []byte(in.Password)) == nil, 403, "Incorrect password")
 	key := token()
 	run(s.db, "INSERT INTO share_sessions VALUES(?,?,?)", digest(key), link.id, now()+3600)
 	http.SetCookie(w, &http.Cookie{Name: "unlocked", Value: key, Path: r.URL.Path, HttpOnly: true, Secure: secureOrigin(r), SameSite: http.SameSiteLaxMode, MaxAge: 3600})

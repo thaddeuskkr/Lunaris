@@ -29,7 +29,7 @@ When GET /me returns `setup: true`, sign-in is unavailable. The public response 
 }
 ```
 
-New local passwords must contain 12–72 UTF-8 bytes, including during setup, account creation and password changes. At least one volume is required unless the database already contains volumes. Pass an optional `oidc` object using the fields under Runtime settings. For OIDC-only mode set Only to true, supply an administrator group and omit the local credentials. A successful call commits setup once, invalidates the token and returns true. Sign in separately. Further setup attempts return 409. If validation of a specific volume fails, the error carries its zero-based index in the `X-Lunaris-Failed-Index` response header. Setup remains uncommitted.
+The initial local administrator password must contain 12–72 UTF-8 bytes. At least one volume is required unless the database already contains volumes. Pass an optional `oidc` object using the fields under Runtime settings. For OIDC-only mode set Only to true, supply an administrator group and omit the local credentials. A successful call commits setup once, invalidates the token and returns true. Sign in separately. Further setup attempts return 409. If validation of a specific volume fails, the error carries its zero-based index in the `X-Lunaris-Failed-Index` response header. Setup remains uncommitted.
 
 Optional `personalBase` selects the parent of `.lunaris-homes`. Omission or an empty string preserves the existing location on upgrade and uses the first volume on fresh setup. A private location error returns `X-Lunaris-Failed-Index: -1`. When `hasHomes` is true, omit this field or leave it empty and change the location after setup.
 
@@ -37,7 +37,7 @@ Optional `personalBase` selects the parent of `.lunaris-homes`. Omission or an e
 
 | Method and path                             | Request and result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GET /me                                     | Public bootstrap. Returns `user` with ID, Name, Username, Email, Picture, Admin, OIDC, plus `setup`, `revision`, `oidc`, `providerName`, `only`, `redirect`, `appearance` and `uploadRetries`. Empty ID means signed out. Authenticated responses include `preferences`, the ZIP download filename `archiveName` and effective `storageLimit` in bytes. Each entry in `volumes` has ID, Name, Rights, Personal and Quota. The personal volume has full rights for its owner and shows the account limit as Quota. Shared volumes report their independent quotas. |
+| GET /me                                     | Public bootstrap. Returns `user` with ID, Name, Username, Email, Picture, Admin, OIDC, plus `setup`, `revision`, `oidc`, `providerName`, `only`, `redirect`, `appearance` and `uploadRetries`. Empty ID means signed out. Authenticated responses include `hasSharedItems`, `preferences`, the ZIP download filename `archiveName` and effective `storageLimit` in bytes. Each entry in `volumes` has ID, Name, Rights, Personal and Quota. The personal volume has full rights for its owner and shows the account limit as Quota. Shared volumes report their independent quotas. |
 | POST /login                                 | Send `{"name":"admin","password":"…"}`. Retain the HttpOnly lunaris cookie.                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | GET /oidc                                   | Browser redirect to the configured issuer. Keep the short-lived flow cookie.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | GET /oidc/callback                          | Code and state are supplied by the provider. Consumes state and redirects to the local link destination or /.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
@@ -49,7 +49,7 @@ Optional `personalBase` selects the parent of `.lunaris-homes`. Omission or an e
 | GET /dark-icon, GET /dark-provider-icon     | Public dark theme PNG images. Missing images return 404.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | GET /wallpaper                              | Configured public image, if enabled.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
-For OIDC accounts, `user.Name` is the display name. The fallback order is `preferred_name`, `name`, combined `given_name` and `family_name`, `nickname`, `preferred_username`, `email`, then subject. `Username`, `Email` and `Picture` contain the preferred username, email and profile image URL when available, or empty strings. The profile refreshes on sign-in. Only UserInfo for the verified subject can supply missing claims. Use HTTPS for pictures. HTTP is accepted only on the same loopback origin as a development issuer. Local accounts use their login name for `Name`.
+For OIDC accounts, `user.Name` is the display name. The fallback order is `preferred_name`, `name`, combined `given_name` and `family_name`, `nickname`, `preferred_username`, `email`, then subject. `Username`, `Email` and `Picture` contain the preferred username, email and profile image URL when available, or empty strings. The profile refreshes on sign-in. Only UserInfo for the verified subject can supply missing claims. Use HTTPS for pictures. HTTP is accepted only on the same loopback origin as a development issuer. Local accounts use their login name for `Name` and the optional administrator-assigned address for `Email`.
 
 ### App passwords
 
@@ -138,7 +138,7 @@ For a same-drive move, set `newFolder:true` and use the new folder’s full rela
 
 `GET /files/{id}/entries` requires List and Read. Returns `{version,writable,shared,entries}`. Each entry has its full relative `path`, `dir` flag and expanded `size`. An empty archive can return null entries. Group by path prefix to present implicit directories.
 
-`POST /files/{id}/extract` accepts `{"version":"…","name":"Restored","entries":[0,4],"shared":false}`. Use zero-based indices from the manifest. Include each desired descendant explicitly. The server creates necessary parents. Confirm public folder exposure with `shared:true` after review. The destination must be a new sibling folder with List and Write access. Returns `{path,files,bytes}`. See [archive limits](EXPORT.md#browse-and-extract).
+`POST /files/{id}/extract` accepts `{"version":"…","name":"Restored","entries":[0,4],"shared":false}`. Use zero-based indices from the manifest. Include each desired descendant explicitly. The server creates necessary parents. Confirm exposure through direct shares or public folder links with `shared:true` after review. The destination must be a new sibling folder with List and Write access. Returns `{path,files,bytes}`. See [archive limits](EXPORT.md#browse-and-extract).
 
 ### Server jobs
 
@@ -244,14 +244,33 @@ For bulk recovery, `POST /history/restore` takes `{"ids":["…","…"]}` with 1�
 
 ## Bookmarks and download links
 
-For a non-root listing, `folderID` identifies the current directory. It is empty for a volume root or a directories-only listing. Browser routes are relative to the site origin. Use `/drive/{volumeID}` for a root, `/item/{id}` for an item and `/download/{id}` for a direct download. Local sign-in preserves these routes. GET /oidc accepts a URL-encoded `return` path restricted to these three local routes.
+For a non-root listing, `folderID` identifies the current directory. It is empty for a volume root or a directories-only listing. Browser routes are relative to the site origin. Use `/drive/{volumeID}` for a root, `/item/{id}` for an item and `/download/{id}` for a direct download. Local sign-in preserves these routes. GET /oidc accepts a URL-encoded `return` path restricted to these routes, `/shared` and `/shared/{id}`.
 
 | Authenticated request | Behaviour |
 | --- | --- |
 | GET /items/{id} | Returns `{volume, item}` with the current path and listing metadata. Requires List, plus Read for a file. |
 | GET or HEAD /downloads/{id} | Returns a file attachment with Range support (Read) or a folder ZIP rooted at its basename (List and Read). |
 
-For `GET /downloads/{id}` and `GET /public/{token}/download`, a request accepting `text/html` receives an HTML page with a return link on errors before streaming. The HTTP error status is preserved. API clients can request `application/json` for error details. Successful requests still return file or ZIP content. A HEAD request checks access without generating a folder ZIP.
+For `GET /downloads/{id}` and both public download routes, a request accepting `text/html` receives an HTML page with a return link on errors before streaming. The HTTP error status is preserved. API clients can request `application/json` for error details. Successful requests still return file or ZIP content. A HEAD request checks access without generating a folder ZIP.
+
+## Direct account sharing
+
+Use an account session. App passwords cannot search accounts or use direct shares. The browser inbox is `/shared`. Each item opens at `/shared/{id}`. The share ID identifies a grant and grants no access on its own.
+
+Each grant has a `rights` mask. View (1) is required and includes downloading. Add Edit (2), Move (4), Delete (8) and Share (16) independently. These bits are separate from volume and public link permissions. The sender needs List, Read and Share on each target. Edit additionally requires Write and Delete, Move requires Write and Move, and Delete requires Delete. Folder rules and current permissions apply on every operation.
+
+- `POST /share-users` takes `{"item":"file-or-folder-id","query":"alex"}`. Search matches usernames, display names and emails, including substrings from two characters. Returns up to 12 other active accounts as `{id,name,username,email}`.
+- `POST /direct-shares` takes `{"ids":["file-id"],"recipients":["user-id"],"rights":{"user-id":3}}`. Missing masks default to View. Select one folder or up to 5,000 files on one drive and up to 50 other active accounts. The product of both counts must be at most 5,000. Returns `{added,queued}` counting recipients with new grants and queued email batches. Repeating a grant keeps its ID and permissions and sends no duplicate mail.
+- `GET /direct-shares` lists available incoming grants as `{id,created,person,name,folder,rights,delegated,pending}`, newest first. `created` is in Unix seconds. `person` is the sender with `{name,username,email}`. `pending` denotes an ownership offer. The `GET /me` flag `hasSharedItems` includes temporarily unavailable grants.
+- `GET /direct-shares?sent=1` lists outgoing grants. Filter by `&item={fileID}`. Here `person` describes the recipient, `recipient` is their ID and `location` includes the drive and path. Available items include `available` (grantable mask) and `canTransfer`. Unavailable grants remain revocable.
+- `PUT /direct-shares/{id}` takes `{"rights":3}` from the original sender. Restrictions propagate to dependent grants. Updating a delegated grant makes it independent. `DELETE /direct-shares/{id}` revokes the grant and dependent grants.
+- A recipient with Share can substitute `via` (received grant ID) for `item` in search or `ids` on creation. Only a subset of that grant, excluding Share, is allowed. Use `GET /direct-shares?sent=1&via={id}` to list and `DELETE` to revoke access given this way.
+- `GET /direct-shares/{id}` requires the recipient and returns `{name,folder,permissions,rights,expires}` plus `size` for files. `permissions` uses the public read mask for preview and download. Expiry is zero. Append `/files`, `/preview` or `/download` with the same relative paths and paging as public reads. Folder downloads are ZIP archives.
+- `POST /direct-shares/{id}/action` takes `{op,path,to,destination}`. Paths are relative to the shared item. Use `""` for the root. Operations are `mkdir` (new name in `to`), `delete` and `move` (destination path including name in `to`). At the root, movement is limited to a rename unless `destination` specifies a writable folder grant from the same sender and drive.
+- `GET /direct-shares/{id}/text?path=…` requires Edit and returns `revision` and, when supported, `text`. Send a raw `PUT /direct-shares/{id}/content?path=…` with Content-Length and the quoted revision in `If-Match` to replace that file. A stale version returns 412. To add a file, use the parent path and `&name=…` without a revision. Shared edits preserve the sender's current grants and cancel pending transfers of that file.
+- `POST /direct-shares/{id}/transfer` takes `{"action":"request"}` or `cancel` from the owner and `accept` or `decline` from the recipient. One offer is allowed per item. Accept rechecks permissions, identity and quota, moves the item to the recipient's private root and returns `{name}` with the resolved filename. A name collision adds a suffix. Other successful actions return `true`.
+
+Folder contents are live. Same-drive moves preserve grants. Cross-drive moves and deletion remove grants. External replacement invalidates file grants.
 
 ## Public links
 
@@ -277,7 +296,7 @@ A private `label` can contain up to 80 Unicode characters after trimming. Use on
 
 | Authenticated request | Behaviour |
 | --- | --- |
-| POST /shares | Send `{"id":"<file or folder ID>","permissions":3,"ttl":604800,"password":"","label":"Review"}`. For 2–5000 distinct files on one drive use `"ids":["<id1>","<id2>"]` in place of `id`. Selections support Read and Get only. Omitted permissions retain the original Get-only API default. Optional ttl in seconds from 0 to 31536000. Zero or omitted means no expiry. A nonempty password must be 12–72 UTF-8 bytes. The label is optional. Returns `{id,label,url,expires,permissions}`. Selections also return `aliases`, the guests’ filenames in request order. Keep the returned URL secret. Only its token digest is stored. |
+| POST /shares | Send `{"id":"<file or folder ID>","permissions":3,"ttl":604800,"password":"","label":"Review"}`. For 2–5000 distinct files on one drive use `"ids":["<id1>","<id2>"]` in place of `id`. Selections support Read and Get only. Omitted permissions retain the original Get-only API default. Optional ttl in seconds from 0 to 31536000. Zero or omitted means no expiry. A nonempty password must satisfy `PasswordPolicies.SharedLinks`. The label is optional. Returns `{id,label,url,expires,permissions}`. A single file with Get also returns [`downloadUrl`](#direct-downloads-for-apps). Selections return `aliases`, the guests’ filenames in request order. Keep both URLs secret. Only the token digest is stored. |
 | GET /shares | Lists the current account’s unexpired links with management id, fid, created and expires (Unix seconds, 0 for no expiry), protected and folder (0 or 1), `label`, configured `permissions` and `effective` permissions. When the volume can still be listed, also returns `location` and the `available` mask. A selection includes `items` (current paths) and `aliases` (guest filenames in the same order) when all members can be listed. |
 | PUT /shares/{id} | Send `{"permissions":4,"label":"Submissions"}` to replace the mask on an owned link. Omit `label` to retain it or send an empty string to clear it. Optional `ttl` sets a new lifetime of 1–31536000 seconds from the edit. Zero removes expiry. Omit `ttl` to retain the current expiry. The token and password stay unchanged. |
 | DELETE /shares/{id} | Revoke one owned link and its unlock sessions using the management ID. |
@@ -296,16 +315,23 @@ The URL returned on creation opens the public page at `/s/{token}`. These API re
 
 | Public request | Behaviour |
 | --- | --- |
-| GET /public/{token} | Returns `{"locked":true}` when a password is needed. Otherwise returns name, folder (boolean), size in bytes for files, expires and the effective permissions mask. |
+| GET /public/{token} | Returns `{"locked":true}` when a password is needed. Otherwise returns name, folder (boolean), size in bytes for files, expires and the effective permissions mask. A single file with Get includes `downloadUrl`. |
 | POST /public/{token} | Send `{"password":"…"}`. Success sets a one-hour HttpOnly cookie limited to this link’s API path. Wrong passwords return 403. Rate limits apply. |
 | GET /public/{token}/files?path=… | Read. Folder links only. Returns `{items,total,cursor}` for a directory or `{item}` for a file. Live folders use the same bounded pages, sort, desc and cursor as GET /files. A selection (`folder:true,selection:true`) uses flat aliases, selection order, and an opaque cursor with up to 200 items per page. Paths are relative to the share, IDs are empty. With Review, files include `Photo` or `Marks` with the same flags, colour, custom tags, visibility and edit permissions as signed-in listings. Guest listings omit embedded keywords, capture dates and paired-file details. |
 | PUT /public/{token}/markings?path=… | Read and Review. Send a single file’s marking changes as for `PUT /photos`, including the relevant `sharedFlags` and `sharedTags` values. Omit `volume` and `ids`. Returns updated markings keyed by share-relative file path, including the other accessible half of a JPEG/RAW pair when applicable. A visibility mismatch returns 409. |
 | GET or HEAD /public/{token}/preview?path=… | Read. Inline media with Range support or the first 256 KiB of a supported text file. Unsupported types return 415. |
 | GET or HEAD /public/{token}/download?path=… | Get. Returns a file or the current folder contents as a ZIP. A known path works without Read. |
+| GET or HEAD /public/{token}/download/{file...} | Get. Direct file attachment with the guest filename in the URL and `Content-Disposition`. Supports Range, ETag and If-Range. A known name works without Read. |
 | PUT /public/{token}/file?name=…&path=… | Write. Send a raw file body with Content-Length and a single filename. The optional directory path requires Read. A conflict keeps both copies. Returns true without revealing existing names. |
 | DELETE /public/{token}/file?path=… | Delete. Removes one file. Rejects directories. |
 
-Use an empty path for the shared item itself. File links reject all nonempty paths. Locked operations return 403. Missing, expired or revoked links return 404. Guest upload reservations count toward the creator’s account and volume quota. Single-request PUT supports up to 8 TiB with a two-hour read deadline. Authorization and quota are checked again before publication. Retrying a single-request PUT after losing the reply can create a second copy. Use resumable uploads for safe retries at any file size.
+For routes with a `path` query parameter, use an empty value for the shared item itself. Single-file links reject nonempty `path` values. Locked operations return 403. Missing, expired or revoked links return 404. Guest upload reservations count toward the creator’s account and volume quota. Single-request PUT supports up to 8 TiB with a two-hour read deadline. Authorization and quota are checked again before publication. Retrying a single-request PUT after losing the reply can create a second copy. Use resumable uploads for safe retries at any file size.
+
+### Direct downloads for apps
+
+For a single file with Get, both `POST /shares` and unlocked `GET /public/{token}` include an absolute `downloadUrl`. Send GET to that URL to receive the bytes without a redirect. Protected shares require the same unlock cookie as other public operations. The URL contains the original token and carries all of its permissions.
+
+Use the exact current filename for a single file, a share-relative path for a folder, or the guest alias for a selection. Percent-encode each UTF-8 path component separately, as in `/api/v1/public/{token}/download/Photos/Day%201.jpg`. A stale single-file name returns 404. The named route rejects directories and a simultaneous `?path=` parameter. Use the original `/download` endpoint for ZIPs or to follow a single-file rename without knowing the new name.
 
 ### Resumable guest uploads
 
@@ -404,7 +430,30 @@ Administrators can call `GET /activity?volume=…` for the most recent 100 share
 
 `GET /admin/audit` is administrator-only. Optional `q` filters by account, operation or target. Use the returned `before` value to request older events. Responses have up to 100 `items` with `id`, Unix seconds `at`, `account`, `action` and `target`. Private drive operations store an empty target. Periodic maintenance keeps up to 90 days and 100,000 events.
 
-GET /admin returns `users`, local and synchronized `groups`, memberships in `members`, shared `volumes` with their directory paths and availability, `grants` and `defaultStorageLimit` in bytes. Shared volume rows with saved rules include `folderRules` (the folder restrictions from the drive rules) and `hideHidden`. User and group rows include `storageLimit` and users also include `effectiveLimit` and `username` (the OIDC preferred username when available). GET /admin?pictures=1 also includes an optional `picture` URL on user rows when the photo is hosted at the OIDC issuer’s origin or the signed-in administrator’s own profile photo origin. Omit the referrer when requesting images and fall back to initials if unavailable. Neither response includes the profile email field.
+GET /admin returns `users`, local and synchronized `groups`, memberships in `members`, shared `volumes` with their directory paths and availability, `grants` and `defaultStorageLimit` in bytes. Shared volume rows with saved rules include `folderRules` (the folder restrictions from the drive rules) and `hideHidden`. User and group rows include `storageLimit` and users also include `effectiveLimit` and `username` (the OIDC preferred username when available). GET /admin?pictures=1 also includes an optional `picture` URL on user rows when the photo is hosted at the OIDC issuer’s origin or the signed-in administrator’s own profile photo origin. Omit the referrer when requesting images and fall back to initials if unavailable. Neither response includes OIDC email addresses. Local account rows include `email` when configured.
+
+`POST /admin/user` accepts an optional `email` for local accounts. Send a plain ASCII address up to 254 bytes, an empty string to clear it or omit the field to preserve it. OIDC addresses refresh from the provider. Explicitly unverified addresses are ignored. A case-insensitive address collision across accounts returns 409. Email never links identities. Legacy duplicates are excluded from delivery.
+
+### Email
+
+All endpoints require an administrator session. `GET /admin/email` returns `{settings,pending,failed}`. `PUT /admin/email` accepts the complete settings object with the current `Revision` and returns the refreshed view. Stale writes return 409.
+
+```json
+{
+  "Revision": 0,
+  "Enabled": false,
+  "Sender": "Lunaris",
+  "From": "files@example.com",
+  "Site": "https://files.example.com",
+  "Servers": [
+    {"ID":"","Host":"smtp.example.com","Port":587,"Security":"starttls","Username":""}
+  ]
+}
+```
+
+The array holds up to ten servers in failover order. Use an empty ID for a new server, preserve returned IDs on edits and omit a row to remove it. `Security` accepts `starttls`, `tls` or `local` (unauthenticated loopback IP only). For authentication send `Username` and `Password`. Responses expose only `HasPassword`. An omitted or blank password retains a saved credential only for an unchanged connection and username. Clear both fields to remove authentication. Enabling requires a sender address, an HTTP(S) site origin and a server. Disabling discards pending and failed mail.
+
+`POST /admin/email/test` takes `{id,to,revision}` and sends through one saved server even when notifications are disabled. `POST /admin/email/retry` with `{}` requeues failed batches. Both return `true` on success. Delivery is asynchronous for grants and offers. A queued message is not a delivery receipt.
 
 ### Private storage locations
 
@@ -447,6 +496,10 @@ Replacing or detaching a shared volume clears old file IDs, grants and history. 
 
 GET /admin/settings returns `settings`, `callback`, `storageBase`, `personalBase` (the default parent directory of `.lunaris-homes`) and `hasSecret`. PUT /admin/settings accepts the complete `settings` object, including its current Revision. Both endpoints require administrator access. Preserve the server-generated Appearance.Wallpaper, Appearance.Icon, Appearance.DarkIcon, Appearance.ProviderIcon, Appearance.DarkProviderIcon and Appearance.Favicon values. Successful writes return the updated view. A stale revision returns 409. Fetch the latest view, compare it with the original and the edited values, and resolve conflicting edits before resubmitting the full snapshot with its latest revision.
 
+`PasswordPolicies.Accounts` applies to new local passwords in POST /admin/user and POST /password. `PasswordPolicies.SharedLinks` applies independently to optional passwords in POST /shares. GET /me returns both under `passwordPolicies` during setup and for signed-in users. Existing credentials, including passwords for earlier public links, remain valid. OpenID Connect and generated app passwords are unaffected.
+
+For each policy, `MinBytes` is an integer from 8 to 72. Length is measured in UTF-8 bytes and the maximum is always 72. Each enabled flag requires at least one Unicode character in its category. `Uppercase` matches Lu, `Lowercase` matches Ll, `Digit` matches Nd and `Symbol` matches punctuation (P) or symbols (S). The defaults below also apply on upgrade. Omitting either policy on update preserves its saved rules.
+
 `UploadRetries` is an integer from 0 through 10 and defaults to 6, including on upgrade. Zero disables automatic upload retries. Omitting the field on update preserves its saved value. The web client reads the setting when it starts a file. The CLI reads it once per upload command. Download and cancellation retry limits are independent.
 
 Set `UploadInactivityDays` to a whole number from 1 to 3,650 days, or 0 to disable inactive upload cleanup. The default is 7. Omitting the field on update preserves the saved value. Uploads without activity records receive a full inactivity window at upgrade. Reducing the setting applies to existing unfinished uploads on the next maintenance pass.
@@ -457,6 +510,10 @@ After an upgrade, fetch a fresh settings snapshot before saving. PUT rejects unk
 {
   "Revision": 1,
   "SessionHours": 168,
+  "PasswordPolicies": {
+    "Accounts": { "MinBytes": 12, "Uppercase": false, "Lowercase": false, "Digit": false, "Symbol": false },
+    "SharedLinks": { "MinBytes": 12, "Uppercase": false, "Lowercase": false, "Digit": false, "Symbol": false }
+  },
   "DefaultStorageLimit": 0,
   "UploadInactivityDays": 7,
   "UploadRetries": 6,

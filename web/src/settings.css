@@ -240,6 +240,33 @@
 .setup-review .line strong {
     white-space: normal;
 }
+.password-policies {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    max-width: 52rem;
+    gap: 1.5rem 3rem;
+}
+.password-policies legend {
+    font-weight: var(--font-weight-semibold);
+    margin-bottom: 0.5rem;
+}
+@media (min-width: 801px) and (pointer: fine) {
+    .password-policies label {
+        padding-block: 0.4rem;
+    }
+}
+.password-policies .password-minimum {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+.password-policies .password-minimum input {
+    max-width: 6rem;
+    margin-top: 0;
+}
+.password-policies + h2,
 .provider .provider-section,
 .settings .branding-text,
 .type-editor,

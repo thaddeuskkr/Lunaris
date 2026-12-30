@@ -44,6 +44,14 @@ func TestGuestPermissions(t *testing.T) {
 	f.call("GET", link+"/preview?path=old.txt", nil, 403)
 	f.call("GET", link+"/download", nil, 200)
 	f.call("GET", link+"/download?path=work/notes.txt", nil, 200)
+	if w := f.call("GET", link+"/download/work/notes.txt", nil, 200); w.Body.String() != "notes" || !strings.HasSuffix(w.Header().Get("Content-Disposition"), "filename=notes.txt") {
+		t.Fatal(w.Header(), w.Body.String())
+	}
+	f.call("GET", link+"/download/work", nil, 400)
+	f.call("GET", link+"/download/work/notes.txt?path=old.txt", nil, 400)
+	f.call("GET", link+"/download/%2E%2E/secret", nil, 400)
+	f.call("GET", link+"/download/.lunaris-test", nil, 400)
+	f.call("GET", link+"/download/alias", nil, 403)
 	f.call("PUT", link+"/file?name=x", []byte("x"), 403)
 	f.call("DELETE", link+"/file?path=old.txt", nil, 403)
 	set(guestRead)
@@ -53,6 +61,7 @@ func TestGuestPermissions(t *testing.T) {
 	}
 	f.call("GET", link+"/download", nil, 403)
 	f.call("GET", link+"/download?path=old.txt", nil, 403)
+	f.call("GET", link+"/download/work/notes.txt", nil, 403)
 	if w := f.call("GET", link+"/preview?path=old.txt", nil, 200); w.Body.String() != "old" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "inline") {
 		t.Fatal(w.Body.String())
 	}

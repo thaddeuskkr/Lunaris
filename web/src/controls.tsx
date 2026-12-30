@@ -1,4 +1,5 @@
 import { play } from './motion';
+import type { PasswordPolicy } from './api';
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
     Eye,
@@ -153,17 +154,46 @@ export function Button({
     return <button type={type} className={actionStyle({ tone, compact, className })} {...props} />;
 }
 
-export function PasswordInput({ onChange, value, ...props }: ComponentProps<'input'>) {
+export const passwordRequirements = [
+    ['Uppercase', 'an uppercase letter', /\p{Lu}/u],
+    ['Lowercase', 'a lowercase letter', /\p{Ll}/u],
+    ['Digit', 'a digit', /\p{Nd}/u],
+    ['Symbol', 'a symbol or punctuation mark', /[\p{P}\p{S}]/u],
+] as const;
+
+const requirementList = new Intl.ListFormat('en');
+
+function missingRequirements(policy: PasswordPolicy, value: string) {
+    const missing = passwordRequirements
+        .filter(([key, , pattern]) => policy[key] && !pattern.test(value))
+        .map(([, text]) => text);
+    return missing.length ? 'Include ' + requirementList.format(missing) + '.' : '';
+}
+
+export function PasswordInput({
+    policy,
+    onChange,
+    value,
+    ...props
+}: ComponentProps<'input'> & { policy: PasswordPolicy }) {
     const [show, reveal] = useState(false);
     const [invalid, warn] = useState(false);
-    const [length, setLength] = useState(0);
+    const [feedback, describe] = useState('');
     const field = useRef<HTMLInputElement>(null);
     const hint = useId();
     function validate(input: HTMLInputElement) {
         const bytes = new TextEncoder().encode(input.value).length;
-        setLength(bytes);
-        const problem = bytes > 72 || (bytes > 0 && bytes < 12);
-        input.setCustomValidity(problem ? 'Password must contain 12–72 bytes.' : '');
+        const problems = [];
+        if (bytes && bytes < policy.MinBytes) {
+            const extra = policy.MinBytes - bytes;
+            problems.push('Add at least ' + extra + (extra === 1 ? ' byte.' : ' bytes.'));
+        }
+        if (bytes > 72)
+            problems.push('Remove at least ' + (bytes - 72) + (bytes === 73 ? ' byte.' : ' bytes.'));
+        if (bytes) problems.push(missingRequirements(policy, input.value));
+        const problem = problems.join(' ').trim();
+        input.setCustomValidity(problem);
+        describe(bytes ? bytes + ' of 72 bytes. ' + (problem || 'Requirements met.') : '');
         if (!problem) warn(false);
     }
     useLayoutEffect(() => {
@@ -173,12 +203,12 @@ export function PasswordInput({ onChange, value, ...props }: ComponentProps<'inp
         const clear = () => {
             reveal(false);
             warn(false);
-            setLength(0);
+            describe('');
             input.setCustomValidity('');
         };
         form?.addEventListener('reset', clear);
         return () => form?.removeEventListener('reset', clear);
-    }, [value]);
+    }, [value, policy]);
     return (
         <>
             <span className="password-field">
@@ -203,18 +233,8 @@ export function PasswordInput({ onChange, value, ...props }: ComponentProps<'inp
                 />
             </span>
             <small id={hint} role={invalid ? 'alert' : undefined}>
-                {length === 0 ? (
-                    'Use 12–72 bytes. Some characters use multiple bytes.'
-                ) : (
-                    <>
-                        {length} of 72 bytes.{' '}
-                        {length < 12
-                            ? 'Add at least ' + (12 - length) + (length === 11 ? ' byte.' : ' bytes.')
-                            : length > 72
-                              ? 'Remove at least ' + (length - 72) + (length === 73 ? ' byte.' : ' bytes.')
-                              : 'Length accepted.'}
-                    </>
-                )}
+                {feedback ||
+                    `Use ${policy.MinBytes === 72 ? 'exactly 72' : policy.MinBytes + '–72'} bytes. Some characters use multiple bytes. ${missingRequirements(policy, '')}`}
             </small>
         </>
     );

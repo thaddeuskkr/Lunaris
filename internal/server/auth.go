@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net"
 	"net/http"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/crypto/bcrypt"
@@ -25,8 +27,33 @@ type user struct {
 	device                   *deviceGrant
 }
 
+const maxPasswordBytes = 72
+
+type PasswordPolicies struct {
+	Accounts, SharedLinks PasswordPolicy
+}
+
+type PasswordPolicy struct {
+	MinBytes                            int
+	Uppercase, Lowercase, Digit, Symbol bool
+}
+
+func (policies PasswordPolicies) validate() {
+	require(policies.Accounts.MinBytes >= 8 && policies.Accounts.MinBytes <= maxPasswordBytes, 400, "Minimum account password length must be 8–72 bytes")
+	require(policies.SharedLinks.MinBytes >= 8 && policies.SharedLinks.MinBytes <= maxPasswordBytes, 400, "Minimum shared link password length must be 8–72 bytes")
+}
+
+func (policy PasswordPolicy) hash(p string) string {
+	require(len(p) >= policy.MinBytes, 400, fmt.Sprintf("Password must contain at least %d bytes", policy.MinBytes))
+	require(len(p) <= maxPasswordBytes, 400, "Password must contain at most 72 bytes")
+	require(!policy.Uppercase || strings.IndexFunc(p, unicode.IsUpper) >= 0, 400, "Include an uppercase letter")
+	require(!policy.Lowercase || strings.IndexFunc(p, unicode.IsLower) >= 0, 400, "Include a lowercase letter")
+	require(!policy.Digit || strings.IndexFunc(p, unicode.IsDigit) >= 0, 400, "Include a digit")
+	require(!policy.Symbol || strings.IndexFunc(p, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) }) >= 0, 400, "Include a symbol or punctuation mark")
+	return password(p)
+}
+
 func password(p string) string {
-	require(len(p) >= 12 && len(p) <= 72, 400, "Password must contain 12–72 bytes")
 	hash, err := bcrypt.GenerateFromPassword([]byte(p), 12)
 	check(err)
 	return string(hash)
@@ -128,7 +155,7 @@ func (s *Server) passwordGate(r *http.Request, purpose string) func() {
 	return nil
 }
 
-var linkDestination = regexp.MustCompile(`^/(item|drive|download)/[a-zA-Z0-9_-]{1,128}$`)
+var linkDestination = regexp.MustCompile(`^/((item|drive|download|shared)/[a-zA-Z0-9_-]{1,128}|shared)$`)
 
 func (s *Server) authRoutes() {
 	s.entryRoute("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +163,9 @@ func (s *Server) authRoutes() {
 		s.accountProfile(&u)
 		c := s.settings.Load()
 		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance, "uploadRetries": c.UploadRetries}
+		if c.Revision == 0 || u.ID != "" {
+			result["passwordPolicies"] = c.PasswordPolicies
+		}
 		if c.Revision == 0 {
 			result["callback"] = callbackURL(r)
 			result["hasVolumes"] = s.exists("SELECT 1 FROM volumes LIMIT 1")
@@ -158,6 +188,7 @@ func (s *Server) authRoutes() {
 			result["storageLimit"] = limit
 			result["volumes"] = s.profileVolumes(u)
 			result["protocols"] = s.protocolInfo()
+			result["hasSharedItems"] = u.device == nil && s.exists("SELECT 1 FROM direct_shares WHERE recipient=? LIMIT 1", u.ID)
 			result["archiveName"] = c.Appearance.archiveName()
 		}
 		respond(w, result)
@@ -173,7 +204,7 @@ func (s *Server) authRoutes() {
 		var id string
 		hash := dummy
 		err := s.db.QueryRow("SELECT id,password FROM users WHERE lower(name)=lower(?) AND subject IS NULL AND disabled=0", in.Name).Scan(&id, &hash)
-		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil || err != nil || len(in.Password) > 72 {
+		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Password)) != nil || err != nil || len(in.Password) > maxPasswordBytes {
 			if id != "" {
 				s.audit(id, "Failed sign-in", "")
 			} else {
@@ -206,8 +237,8 @@ func (s *Server) authRoutes() {
 		defer s.passwordGate(r, "change password")()
 		var old string
 		check(s.db.QueryRow("SELECT password FROM users WHERE id=? AND subject IS NULL", u.ID).Scan(&old))
-		require(len(in.Current) <= 72 && bcrypt.CompareHashAndPassword([]byte(old), []byte(in.Current)) == nil, 403, "Incorrect password")
-		next := password(in.Password)
+		require(len(in.Current) <= maxPasswordBytes && bcrypt.CompareHashAndPassword([]byte(old), []byte(in.Current)) == nil, 403, "Incorrect password")
+		next := s.settings.Load().PasswordPolicies.Accounts.hash(in.Password)
 		s.replacePassword(u.ID, session(r), old, next)
 		s.audit(u.ID, "Change password", "")
 		respond(w, true)
@@ -294,6 +325,9 @@ func (p identityProvider) identify(ctx context.Context, o Identity, code, verifi
 			if info.Claims(&extra) == nil {
 				if !hasGroups {
 					claims[o.Claim] = extra[o.Claim]
+				}
+				if claimText(claims, "email") == "" {
+					claims["email_verified"] = extra["email_verified"]
 				}
 				for _, k := range []string{"preferred_name", "name", "given_name", "family_name", "nickname", "preferred_username", "email", "picture"} {
 					if k != o.Claim && claimText(claims, k) == "" {
@@ -385,6 +419,7 @@ func (s *Server) syncIdentity(sub string, profile oidcProfile, gs []string) stri
 		}
 		check(t.QueryRow(`INSERT INTO users(id,name,subject,admin) VALUES(?,?,?,?)
   ON CONFLICT(subject) DO UPDATE SET name=excluded.name,admin=excluded.admin RETURNING id,disabled`, token(), profile.Name, subject, len(matchedGroups(o.Admin, gs)) > 0).Scan(&uid, &disabled))
+		uniqueAddress(t, uid, profile.Email)
 		run(t, "INSERT OR REPLACE INTO oidc_profiles(uid,username,email,picture) VALUES(?,?,?,?)", uid, profile.Username, profile.Email, profile.Picture)
 		run(t, "DELETE FROM members WHERE uid=? AND gid IN (SELECT id FROM groups WHERE source<>'')", uid)
 		for _, g := range gs {

@@ -189,7 +189,7 @@ await exercise('motion', async ({ p, url, vid, storage, shot }) => {
     await p.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
     await actions.press('Enter');
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
     const dialog = p.getByRole('dialog');
     await dialog.waitFor();
     await p.keyboard.press('Escape');
@@ -240,7 +240,7 @@ await exercise('motion', async ({ p, url, vid, storage, shot }) => {
     await p.keyboard.press('Escape');
     await p.locator('.file-menu').waitFor({ state: 'detached' });
     await actions.click();
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
     await dialog.waitFor();
     await p.keyboard.press('Escape');
     await p.locator('dialog').waitFor({ state: 'detached' });

@@ -13,7 +13,7 @@ Use the button beside the app name to collapse the sidebar to icons. The browser
 ## Feature guides
 
 - [Search, duplicate matching, favourites, drive rules, Trash and versions](docs/DRIVES.md)
-- [Batch rename and cross-drive clipboard](docs/ORGANIZING.md) · [Public links, file sets and QR codes](docs/SHARING.md)
+- [Batch rename and cross-drive clipboard](docs/ORGANIZING.md) · [Account sharing, public links and QR codes](docs/SHARING.md)
 - [File colours and tags, photo review, RAW pairs and capture dates](docs/MEDIA.md#review-photos)
 - [Thumbnails, metadata, music, playlists and conversion](docs/MEDIA.md) · [Text editor, Markdown and folder descriptions](docs/TEXT.md)
 - [Archive formats and extraction](docs/EXPORT.md) · [Event hooks](docs/HOOKS.md)
@@ -32,7 +32,7 @@ make build
 
 Open [127.0.0.1:8080](http://127.0.0.1:8080) and enter the **one-time setup token** printed at startup. Keep the log private. The token changes each time an unconfigured instance starts. It stops working when setup succeeds.
 
-1. Choose local accounts, OpenID Connect (OIDC), or both. Local authentication requires an administrator username and a password of 12–72 bytes.
+1. Choose local accounts, OpenID Connect (OIDC), or both. To set up local authentication, choose an administrator username and a password of 12–72 UTF-8 bytes.
 2. Add one or more shared volumes. The first defaults to **Shared storage**. Enter paths on the server. The default `./storage` is created if needed when running without a storage boundary. Other directories must exist. Paths resolve from the server working directory. Set **Default private storage location** to a writable directory, or leave it blank to use the first shared volume.
 3. Review the selection or enter your identity provider details, then finish setup and sign in.
 
@@ -208,9 +208,9 @@ You can bookmark `/admin/overview`, `/admin/users`, `/admin/groups`, `/admin/vol
 
 When you edit a user, group, volume or server setting, a floating bar shows the number of unsaved changes. **Save** applies the edits in the current form. **Discard** restores its saved values. Personal **Transfer settings** use the same bar. **Appearance**, **Branding**, **Sign-in** and **Server** share a draft. You can move between these pages before saving. Server groups its settings under **General**, **Thumbnails**, **RAW previews** and **Browsing**. Switching tabs keeps your draft. Dots mark edited pages and tabs, and the save bar names the edited pages. Save before leaving this group. Theme mode and published images take effect immediately. **Discard** leaves them in place. If another tab saves server settings first, Lunaris combines independent edits and asks you to resolve conflicting fields before saving again.
 
-**Locations** lists the shared drives you can access, followed by **Private files**. Lunaris opens the first shared drive you can browse and remembers your selection in this browser. If you have no shared access, only **Private files** appears. A shared volume configured as **My files** or **Private files** appears as **Shared storage** in the file browser, with a number if needed. Its saved name under **Administration → Volumes** stays unchanged.
+**Locations** lists the shared drives you can access, followed by **Private files**. Lunaris opens the first shared drive you can browse and remembers your selection in this browser. When someone shares an item directly with you, **Shared with me** appears below your drives. A shared volume configured as **My files** or **Private files** appears as **Shared storage** in the file browser, with a number if needed. Its saved name under **Administration → Volumes** stays unchanged.
 
-**Private files** appears below the shared drives with a lock icon. Only you can browse it through Lunaris. Each local or OIDC account receives its own directory on first sign-in. Existing signed-in accounts receive one when they next open Lunaris. Removing an account leaves its files on disk. Recreating the same name gives the new account a separate directory.
+**Private files** appears below the shared drives with a lock icon. Only you can browse the whole drive. You can share individual files or folders from it. Each local or OIDC account receives its own directory on first sign-in. Existing signed-in accounts receive one when they next open Lunaris. Removing an account leaves its files on disk. Recreating the same name gives the new account a separate directory.
 
 Open a shared volume to grant each user or group any combination of List, Read, Write, Move, Delete and Share. New non-admin users need a grant to access shared volumes. Under **Users → Drive-level access**, review direct grants, contributing groups and folder restrictions. Choose a drive there to open **Access** for that user. Expand folder restrictions to see the combined result for each affected path and edit the source rules. Under **Access**, stage permission changes and save them together. Check the result for each user or group. Successful rows stay saved if another row fails. The **Details** tab has its own draft and Save action. Search the lists to find accounts, groups, volumes or grants. Open a local group to review additions and removals together. Provider group membership follows the provider. Grants combine by union. Move requires Write, and Share requires List and Read. The drive-level preview checks those requirements across all grants. Administrators have all rights to enabled shared volumes. Use separate volumes for different trust boundaries. Folder restrictions can narrow granted access. Existing Delete grants receive Move during the upgrade. Disable a volume to retain its grants and identifiers.
 
@@ -222,15 +222,24 @@ Administrators can revoke all sessions for a user or disable an account. Review 
 
 ### Linking and sharing
 
-Open a file or folder’s **…** menu or right-click it.
+Open the **…** menu or right-click a file, folder or selection of files and choose **Share**.
 
-- **Copy private link** opens a folder or previews a file in Lunaris. You can also bookmark the address bar. Drive links use `/drive/{id}` and files and folders use `/item/{id}`. Item links follow moves and renames made in Lunaris.
-- **Copy private download link** uses `/download/{id}` to download a file or a folder as a ZIP. Both kinds of links require sign-in and existing access. Sending either link leaves permissions unchanged.
-- **Share publicly** creates a public page at `/s/{token}`. Anyone with the link can use the permissions you select without a Lunaris account. You can require a password and choose an expiry of one hour, one day, seven days (default), 30 days or never. Give similar links distinct private labels. Copy the URL before closing the dialog. Lunaris shows it only once. If copying fails, save the address manually or revoke the link. Send the password separately.
+- **Share** finds accounts by username, display name or email. Each person starts with **View**, including downloads. Open their permissions to add **Edit**, **Move**, **Delete** or **Share** independently. The recipient opens **Shared with me** after signing in. Folder access includes files added later. [Sharing and transferring ownership](docs/SHARING.md#share) explains how to change access and review a transfer.
+- **Public link** creates a public page at `/s/{token}`. Anyone with the link can use the permissions you select without a Lunaris account. You can require a password and choose an expiry of one hour, one day, seven days (default), 30 days or never. Give similar links distinct private labels. Copy the URL before closing the dialog. Lunaris shows it only once. If copying fails, save the address manually or revoke the link. Send the password separately.
+- **Direct download link** is available after creating a public file link with **Download** enabled. The address ends in the filename so apps can save it without opening a web page. For existing links, open the file on the shared page and choose **Direct link**. [Direct downloads for apps](docs/SHARING.md#direct-downloads-for-apps) explains passwords and the access included in each link.
+- The private **Copy link** and **Copy download link** shortcuts are for people who already have drive access. They open the item or start a download, including a ZIP for a folder. These actions leave permissions unchanged. Users without sharing rights can still copy private links from the item menu.
 
-Public sharing requires List, Read and Share on the volume. Administrators and owners of **Private files** have these rights. On shared drives, grant **Share** explicitly to selected users or groups under **Administration → Volumes**. Existing grants do not include this new permission.
+Both direct sharing and public links require List, Read and Share on the selected items. Administrators and owners of **Private files** have these rights. On shared drives, grant **Share** explicitly to selected users or groups under **Administration → Volumes**. Existing grants do not include this new permission.
 
-New links for folders start with **Browse and preview** and **Download**. For individual previewable files, the defaults are **Preview** and **Download**. For files without a supported preview, explicitly grant **Download**. Legacy download-only links keep that access. Open **Settings → Sharing** at `/settings/sharing` to review your public links. Choose **Edit permissions** to change guest access without changing the URL.
+To remove direct access, reopen **Share** on the item or use **Settings → Sharing → Shared by me**. If you remove someone's Share permission, people who received access through them also lose it. Independent grants and public links continue to work.
+
+Use **Administration → Users → Email for sharing** to set a local account's optional email. OIDC addresses refresh from the provider at sign-in. Addresses must be unique across all accounts, ignoring case. People who can share see matching names and email addresses. Resolve any duplicate addresses from earlier installations before enabling email. Lunaris skips ambiguous addresses for delivery and search by email.
+
+**Administration → Email** controls notifications. Set a sender name, From address and the site address recipients use to sign in. Lunaris suggests the first `LUNARIS_PUBLIC_URL` origin when configured. Add an SMTP server, choose STARTTLS (typically port 587) or implicit TLS (typically 465) and enter the server's credentials if required. Lunaris supports SMTP AUTH PLAIN over TLS. Only an unauthenticated relay on a loopback IP can use unencrypted SMTP. The data directory and backups contain saved SMTP passwords. Keep them private.
+
+Save the configuration and use **Send test** before enabling notifications. Turn on **Email people when items are shared** and save. Each new direct share or ownership request queues a notification for each recipient with a usable address. Messages link to the signed-in workspace and contain no attachments or public access tokens. Sharing works when email is unavailable. Lunaris tries the servers in order and retries failed batches after roughly 1, 4 and 16 minutes. Check **Delivery queue** to retry failures. Turning notifications off clears outstanding mail.
+
+New public links for folders start with **Browse and preview** and **Download**. For individual previewable files, the defaults are **Preview** and **Download**. For files without a supported preview, explicitly grant **Download**. Legacy download-only links keep that access. Open **Settings → Sharing** at `/settings/sharing` to review your public links. Choose **Edit permissions** to change guest access without changing the URL.
 
 | Permission | Guest access |
 | --- | --- |
@@ -303,6 +312,12 @@ Open **Administration → Server → General** to adjust the default storage lim
 **Inactive upload cleanup (days)** under **Administration → Server → General** controls how long signed-in users can resume unfinished uploads. The default is **7 days** since the last upload activity. Enter a whole number from 1 to 3,650, or 0 to disable cleanup. Shortening this period can make older paused uploads eligible on the next maintenance pass. Existing uploads without activity records get a full grace period when you upgrade. Guest uploads keep their separate 24-hour limit.
 
 Under **Administration → Server → [Thumbnails](docs/MEDIA.md#thumbnail-cache)**, check disk usage and the counts of thumbnails and RAW previews. Change the limit (default 512 MB) and choose **Save** to apply it immediately. Set it to **0** to pause background generation and disk caching while keeping existing files. Choose **Clear cache** and confirm to free that space across all accounts. This leaves original files and unsaved settings untouched.
+
+### Password requirements
+
+In **Administration → Sign-in**, set separate rules for **Local accounts** and **Shared links**. For each, choose a minimum length from 8 to 72 UTF-8 bytes and whether to require uppercase letters, lowercase letters, digits or symbols. Punctuation counts as a symbol. Both policies default to 12 bytes with all four options off. The maximum stays at 72 bytes. Some characters use several bytes, so password fields show the byte count as you type.
+
+The account rules apply when creating or changing local passwords, including administrator resets. Passwords on public links remain optional. New link passwords follow the shared link rules. Existing passwords and links keep working. OpenID Connect and generated app passwords are unaffected.
 
 ### Pocket ID and other OpenID Connect providers
 

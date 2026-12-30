@@ -1,4 +1,5 @@
-import { useDialog, DialogLayer } from './DialogLayer';
+import { SharePeople, shareRights } from './DirectShares';
+import { DialogLayer } from './DialogLayer';
 import { arrive } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
 import {
@@ -10,9 +11,8 @@ import {
     type ComponentProps,
     type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
-import { Check, Copy, Download, Link2, LockKeyhole, Share2, QrCode } from 'lucide-react';
-import { QRCodeSVG } from 'qrcode.react';
+import { CopyField, LinkDialog } from './LinkDialog';
+import { ArrowLeft, Download, Link2, LockKeyhole, Share2, QrCode } from 'lucide-react';
 import {
     api,
     ApiError,
@@ -26,7 +26,7 @@ import {
     type Profile,
     type Volume,
 } from './api';
-import { Button, ActionLink, LoadError, Select, PasswordInput } from './controls';
+import { Button, ActionLink, LoadError, Select, PasswordInput, Icon } from './controls';
 import { Brand } from './Branding';
 import { GuestPage, guest, type GuestInfo } from './GuestPage';
 import { useConfirmation } from './Confirmation';
@@ -34,91 +34,6 @@ import './guest.css';
 
 function expiry(value: number) {
     return value ? 'Expires ' + new Date(value * 1000).toLocaleString() : 'No expiry';
-}
-
-function LinkDialog({
-    children,
-    close,
-    busy = false,
-}: {
-    children: ReactNode;
-    close: () => void;
-    busy?: boolean;
-}) {
-    const ref = useRef<HTMLDialogElement>(null);
-    useDialog(ref);
-    return createPortal(
-        <dialog
-            className="confirmation link-dialog"
-            ref={ref}
-            aria-labelledby="link-title"
-            aria-busy={busy}
-            onCancel={(e) => {
-                e.preventDefault();
-                if (!busy) close();
-            }}
-            onClick={(e) => {
-                if (!busy && e.target === e.currentTarget) close();
-            }}
-        >
-            <div>{children}</div>
-        </dialog>,
-        document.body,
-    );
-}
-
-function CopyField({ href, close, saved }: { href: string; close: () => void; saved?: () => void }) {
-    const field = useRef<HTMLInputElement>(null);
-    const [status, set] = useState('');
-    const created = !!saved;
-    useLayoutEffect(() => {
-        if (created) field.current?.focus();
-    }, [created]);
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(href);
-            set('Copied');
-            saved?.();
-        } catch {
-            field.current?.focus();
-            field.current?.select();
-            set('Select and copy the link above.');
-        }
-    }
-    return (
-        <>
-            <input
-                ref={field}
-                aria-label="Link address"
-                aria-describedby={created ? 'link-title link-warning' : undefined}
-                value={href}
-                readOnly
-                onFocus={(e) => e.target.select()}
-                onCopy={(e) => {
-                    const field = e.currentTarget;
-                    if (field.selectionStart === 0 && field.selectionEnd === href.length) saved?.();
-                }}
-            />
-            {status && <small role="status">{status}</small>}
-            {new TextEncoder().encode(href).length <= 2000 && (
-                <QRCodeSVG
-                    className="link-qr"
-                    role="img"
-                    title="Scan to open link"
-                    value={href}
-                    marginSize={4}
-                    level="M"
-                    size={196}
-                />
-            )}
-            <div className="confirmation-actions">
-                <Button tone="secondary" onClick={close}>
-                    Done
-                </Button>
-                <Button onClick={copy}>{status === 'Copied' ? <Check /> : <Copy />}Copy link</Button>
-            </div>
-        </>
-    );
 }
 
 export function CopyDialog({ href, close }: { href: string; close: () => void }) {
@@ -513,6 +428,8 @@ function focusReview(element: HTMLElement | null) {
 }
 
 export function ShareDialog({
+    passwordPolicy,
+    privateLinks,
     items,
     rights,
     close,
@@ -522,7 +439,19 @@ export function ShareDialog({
     rights: number;
     close: () => void;
     access?: LinkAccess;
+    passwordPolicy: Profile['passwordPolicies']['SharedLinks'];
+    privateLinks?: ReactNode;
 }) {
+    const [publicMode, showPublic] = useState<boolean>();
+    const title = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => {
+        // Changing sections can remove the focused button in a scrolled dialog.
+        const dialog = title.current?.closest('dialog');
+        if (publicMode === undefined || !dialog?.open) return;
+        dialog.scrollTop = 0;
+        if (publicMode) title.current?.focus({ preventScroll: true });
+        else dialog.querySelector<HTMLButtonElement>('.public-link-option')?.focus();
+    }, [publicMode]);
     const item = items[0];
     const selection = items.length > 1;
     const folder = selection || item.Dir;
@@ -541,7 +470,10 @@ export function ShareDialog({
     const [label, rename] = useState('');
     const [permissions, change] = useState(preview ? guest.read | guest.get : 0);
     const watermark = (folder || image) && !!(permissions & guest.read) && !(permissions & guest.get);
-    const [created, set] = useState<Reference & { url: string; expires: number; aliases?: string[] }>();
+    const [created, set] = useState<
+        Reference & { url: string; downloadUrl?: string; expires: number; aliases?: string[] }
+    >();
+    const [directDownload, setDirectDownload] = useState(false);
     const [error, fail] = useState('');
     const [busy, save] = useState(false);
     const [protect, toggle] = useState(false);
@@ -565,19 +497,46 @@ export function ShareDialog({
     return (
         <LinkDialog close={dismiss} busy={busy}>
             <div className="confirmation-title">
-                <Share2 />
-                <h2 id="link-title">
+                {publicMode && !created ? (
+                    <Icon
+                        label="Back to sharing"
+                        icon={ArrowLeft}
+                        disabled={busy}
+                        onClick={() => {
+                            showPublic(false);
+                            fail('');
+                        }}
+                    />
+                ) : (
+                    <Share2 />
+                )}
+                <h2 id="link-title" ref={title} tabIndex={-1}>
                     {created
                         ? 'Public link created'
-                        : selection
-                          ? 'Share files'
-                          : 'Share ' + (item.Dir ? 'folder' : 'file')}
+                        : publicMode
+                          ? 'Public link'
+                          : selection
+                            ? 'Share files'
+                            : 'Share ' + (item.Dir ? 'folder' : 'file')}
                 </h2>
             </div>
             {selection ? (
                 <SelectedFiles paths={items.map((item) => item.Path)} aliases={created?.aliases} />
             ) : (
                 <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
+            )}
+            {!created && (
+                <div hidden={publicMode}>
+                    <SharePeople
+                        available={shareRights(rights)}
+                        items={items}
+                        close={close}
+                        publicLink={() => showPublic(true)}
+                        privateLinks={privateLinks}
+                        busy={busy}
+                        save={save}
+                    />
+                </div>
             )}
             {created ? (
                 <>
@@ -589,8 +548,26 @@ export function ShareDialog({
                     <p className="mb-3" id="link-warning" role="status">
                         This address is shown only once. Manage access under Settings → Sharing.
                     </p>
+                    {created.downloadUrl && (
+                        <label className="mb-3">
+                            <input
+                                type="checkbox"
+                                checked={directDownload}
+                                onChange={(e) => setDirectDownload(e.target.checked)}
+                            />
+                            <span>
+                                Direct download link
+                                <small>
+                                    Apps can download the file by name with the same permissions.
+                                    {protect && ' The app must unlock the link first.'}
+                                </small>
+                            </span>
+                        </label>
+                    )}
                     <CopyField
-                        href={created.url}
+                        key={directDownload ? 'download' : 'page'}
+                        href={directDownload && created.downloadUrl ? created.downloadUrl : created.url}
+                        download={directDownload}
                         close={dismiss}
                         saved={() => {
                             markSaved(true);
@@ -628,127 +605,134 @@ export function ShareDialog({
                     {error && <p role="alert">{error}</p>}
                 </>
             ) : (
-                <form
-                    onSubmit={async (e) => {
-                        e.preventDefault();
-                        if (busy || !permissions) return;
-                        const data = new FormData(e.currentTarget);
-                        save(true);
-                        fail('');
-                        try {
-                            set(
-                                await api('/shares', {
-                                    ...(selection ? { ids: items.map((item) => item.ID) } : { id: item.ID }),
-                                    label,
-                                    permissions,
-                                    ...(watermark ? mark : {}),
-                                    password: data.get('password') || '',
-                                    ttl: Number(data.get('ttl')),
-                                }),
-                            );
-                        } catch (e) {
-                            fail(message(e));
-                        } finally {
-                            save(false);
-                        }
-                    }}
-                >
-                    <p className="muted mb-3">
-                        Anyone with this link{protect && ' and password'} can use these actions without an
-                        account.
-                        {item.Dir && ' This includes files added later.'}
-                        {selection && ' Guests only see the selected files. Their folders stay private.'}
-                    </p>
-                    <fieldset className="stack" disabled={busy}>
-                        {access && !!access.permissions && (
-                            <p className="link-overlap">
-                                Your existing links · {summary(access)}
-                                <small>
-                                    Already allowed across them · {existingPermissions(access, item.Dir)}
-                                </small>
-                            </p>
-                        )}
-                        {access?.failed && <small>Couldn’t check your other public links.</small>}
-                        <Permissions
-                            folder={folder}
-                            selection={selection}
-                            available={available}
-                            value={permissions}
-                            set={change}
-                        />
-                        {watermark && (
-                            <LinkWatermark
-                                folder={!selection && item.Dir ? item.ID : undefined}
-                                draft={mark}
-                                change={setMark}
-                            />
-                        )}
-                        <div className="link-settings">
-                            <PrivateLabel value={label} change={rename} />
-                            <LinkExpiry value={ttl} change={setTTL} />
-                        </div>
-                        <label>
-                            <input
-                                type="checkbox"
-                                checked={protect}
-                                onChange={(e) => toggle(e.target.checked)}
-                            />
-                            Require a password
-                        </label>
-                        {protect && (
-                            <label ref={password}>
-                                Link password
-                                <PasswordInput
-                                    aria-label="Link password"
-                                    name="password"
-                                    type="password"
-                                    required
-                                    autoComplete="new-password"
-                                />
-                            </label>
-                        )}
-                    </fieldset>
-                    {error && <p role="alert">{error}</p>}
-                    <div className="confirmation-actions">
-                        <div className="share-decision" role="status">
-                            <div className="flex items-center gap-2">
-                                <strong className="truncate" title={selection ? undefined : item.Path}>
-                                    {selection ? items.length + ' files' : <bdi>{item.Name}</bdi>}
-                                </strong>
-                                <button
-                                    type="button"
-                                    disabled={busy}
-                                    className="shrink-0 ml-auto"
-                                    onClick={(e) => {
-                                        const field =
-                                            e.currentTarget.form?.querySelector<HTMLSelectElement>(
-                                                'select[name=ttl]',
-                                            );
-                                        field?.focus({ preventScroll: true });
-                                        field?.scrollIntoView({ block: 'center' });
-                                    }}
-                                >
-                                    Review protection
-                                </button>
-                            </div>
-                            <div>Anyone with the link · {protect ? 'Password required' : 'No password'}</div>
-                            {ttl === '0' ? 'No expiry' : 'Expires ' + duration.toLowerCase()}
-                            {!!(permissions & guest.review) && ' · Can edit markings'}
-                            {!!(permissions & guest.delete) && (
-                                <b className="destructive">
-                                    {' '}
-                                    · Can delete {item.Dir ? 'originals' : 'this file'}
-                                </b>
+                publicMode && (
+                    <form
+                        onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (busy || !permissions) return;
+                            const data = new FormData(e.currentTarget);
+                            save(true);
+                            fail('');
+                            try {
+                                set(
+                                    await api('/shares', {
+                                        ...(selection
+                                            ? { ids: items.map((item) => item.ID) }
+                                            : { id: item.ID }),
+                                        label,
+                                        permissions,
+                                        ...(watermark ? mark : {}),
+                                        password: data.get('password') || '',
+                                        ttl: Number(data.get('ttl')),
+                                    }),
+                                );
+                            } catch (e) {
+                                fail(message(e));
+                            } finally {
+                                save(false);
+                            }
+                        }}
+                    >
+                        <p className="muted mb-3">
+                            Anyone with this link{protect && ' and password'} can use these actions without an
+                            account.
+                            {item.Dir && ' This includes files added later.'}
+                            {selection && ' Guests only see the selected files. Their folders stay private.'}
+                        </p>
+                        <fieldset className="stack" disabled={busy}>
+                            {access && !!access.permissions && (
+                                <p className="link-overlap">
+                                    Your existing links · {summary(access)}
+                                    <small>
+                                        Already allowed across them · {existingPermissions(access, item.Dir)}
+                                    </small>
+                                </p>
                             )}
+                            {access?.failed && <small>Couldn’t check your other public links.</small>}
+                            <Permissions
+                                folder={folder}
+                                selection={selection}
+                                available={available}
+                                value={permissions}
+                                set={change}
+                            />
+                            {watermark && (
+                                <LinkWatermark
+                                    folder={!selection && item.Dir ? item.ID : undefined}
+                                    draft={mark}
+                                    change={setMark}
+                                />
+                            )}
+                            <div className="link-settings">
+                                <PrivateLabel value={label} change={rename} />
+                                <LinkExpiry value={ttl} change={setTTL} />
+                            </div>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    checked={protect}
+                                    onChange={(e) => toggle(e.target.checked)}
+                                />
+                                Require a password
+                            </label>
+                            {protect && (
+                                <label ref={password}>
+                                    Link password
+                                    <PasswordInput
+                                        policy={passwordPolicy}
+                                        aria-label="Link password"
+                                        name="password"
+                                        type="password"
+                                        required
+                                        autoComplete="new-password"
+                                    />
+                                </label>
+                            )}
+                        </fieldset>
+                        {error && <p role="alert">{error}</p>}
+                        <div className="confirmation-actions">
+                            <div className="share-decision" role="status">
+                                <div className="flex items-center gap-2">
+                                    <strong className="truncate" title={selection ? undefined : item.Path}>
+                                        {selection ? items.length + ' files' : <bdi>{item.Name}</bdi>}
+                                    </strong>
+                                    <button
+                                        type="button"
+                                        disabled={busy}
+                                        className="shrink-0 ml-auto"
+                                        onClick={(e) => {
+                                            const field =
+                                                e.currentTarget.form?.querySelector<HTMLSelectElement>(
+                                                    'select[name=ttl]',
+                                                );
+                                            field?.focus({ preventScroll: true });
+                                            field?.scrollIntoView({ block: 'center' });
+                                        }}
+                                    >
+                                        Review protection
+                                    </button>
+                                </div>
+                                <div>
+                                    Anyone with the link · {protect ? 'Password required' : 'No password'}
+                                </div>
+                                {ttl === '0' ? 'No expiry' : 'Expires ' + duration.toLowerCase()}
+                                {!!(permissions & guest.review) && ' · Can edit markings'}
+                                {!!(permissions & guest.delete) && (
+                                    <b className="destructive">
+                                        {' '}
+                                        · Can delete {item.Dir ? 'originals' : 'this file'}
+                                    </b>
+                                )}
+                            </div>
+                            <Button tone="secondary" disabled={busy} onClick={close}>
+                                Cancel
+                            </Button>
+                            <Button type="submit" disabled={busy || !permissions}>
+                                {busy ? 'Creating…' : 'Create public link'}
+                            </Button>
                         </div>
-                        <Button tone="secondary" disabled={busy} onClick={close}>
-                            Cancel
-                        </Button>
-                        <Button type="submit" disabled={busy || !permissions}>
-                            {busy ? 'Creating…' : 'Create public link'}
-                        </Button>
-                    </div>
-                </form>
+                    </form>
+                )
             )}
         </LinkDialog>
     );
@@ -948,7 +932,7 @@ export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volum
                         {shares
                             ? admin
                                 ? 'No public links on shared drives.'
-                                : 'No public links. Choose Share publicly on one or more files, or a folder, to create one.'
+                                : 'No public links. Choose Share → Public link on a file or folder to create one.'
                             : 'Loading links…'}
                     </p>
                 )
@@ -1174,4 +1158,34 @@ export function PublicLink({ profile }: { profile: Profile }) {
                 (info?.locked ? <p role="alert">{error}</p> : <LoadError retry={load}>{error}</LoadError>)}
         </LinkNotice>
     );
+}
+
+export function SharedItemPage({ profile }: { profile: Profile }) {
+    const path = '/direct-shares/' + location.pathname.slice('/shared/'.length);
+    const [info, set] = useState<GuestInfo>();
+    const [error, fail] = useState('');
+    useEffect(() => {
+        const controller = new AbortController();
+        api<GuestInfo>(path, undefined, 'GET', controller.signal)
+            .then(set)
+            .catch((e) => {
+                if (!controller.signal.aborted)
+                    fail(
+                        e instanceof ApiError && e.status < 500
+                            ? 'This item is no longer available to your account.'
+                            : message(e),
+                    );
+            });
+        return () => controller.abort();
+    }, [path]);
+    if (error)
+        return (
+            <LinkNotice>
+                <p role="alert">{error}</p>
+                <ActionLink tone="secondary" href="/shared">
+                    Shared with me
+                </ActionLink>
+            </LinkNotice>
+        );
+    return info ? <GuestPage profile={profile} info={info} apiPath={path} direct /> : null;
 }

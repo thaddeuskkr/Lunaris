@@ -40,6 +40,9 @@ func pictureOrigin(raw string) string {
 func readProfile(sub string, claims object) oidcProfile {
 	value := func(k string) string { return claimText(claims, k) }
 	username, email := value("preferred_username"), value("email")
+	if claims["email_verified"] == false || !emailAddress(email) {
+		email = ""
+	}
 	full := strings.TrimSpace(value("given_name") + " " + value("family_name"))
 	name := cmp.Or(value("preferred_name"), value("name"), full, value("nickname"), username, email, sub)
 	picture := value("picture")
@@ -51,6 +54,10 @@ func readProfile(sub string, claims object) oidcProfile {
 
 func (s *Server) accountProfile(u *user) {
 	if !u.OIDC {
+		err := s.db.QueryRow("SELECT email FROM local_emails WHERE uid=?", u.ID).Scan(&u.Email)
+		if err != sql.ErrNoRows {
+			check(err)
+		}
 		return
 	}
 	err := s.db.QueryRow("SELECT username,email,picture FROM oidc_profiles WHERE uid=?", u.ID).Scan(&u.Username, &u.Email, &u.Picture)

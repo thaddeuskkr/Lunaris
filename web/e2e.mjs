@@ -1351,9 +1351,8 @@ async function openSharing(p) {
 async function checkLinks(p) {
     const action = async (name, command) => {
         await p.getByLabel('Actions for ' + name, { exact: true }).click();
-        const links = p.getByRole('menuitem', { name: 'Private links', exact: true });
-        if (command.startsWith('Copy private') && (await links.isVisible())) await links.click();
-        await p.getByRole('menuitem', { name: command, exact: true }).click();
+        await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+        await p.getByRole('dialog').getByRole('button', { name: command, exact: true }).click();
     };
     // Exercise copy without modifying the system clipboard.
     const stubClipboard = () =>
@@ -1372,8 +1371,7 @@ async function checkLinks(p) {
     await writeFile(pdf, 'Unsupported preview');
     const desktop = p.viewportSize();
     await p.setViewportSize({ width: 390, height: 844 });
-    await action('Documents', 'Private links');
-    await p.getByRole('menuitem', { name: 'Copy link', exact: true }).click();
+    await action('Documents', 'Copy link');
     const folder = await p.evaluate(() => window.copied);
     assert.match(folder, /\/item\/[a-f0-9]+$/);
     // A link notice must not intercept taps when the actions sheet reopens.
@@ -1386,11 +1384,11 @@ async function checkLinks(p) {
     await p.waitForURL(folder);
     await p.reload();
     await stubClipboard();
-    await action('Readme.txt', 'Copy private download link');
+    await action('Readme.txt', 'Copy download link');
     const direct = await p.evaluate(() => window.copied);
     assert.match(direct, /\/download\/[a-f0-9]+$/);
     assert.equal(await (await p.request.get(direct)).text(), 'Example');
-    await action('Readme.txt', 'Copy private link');
+    await action('Readme.txt', 'Copy link');
     const href = await p.evaluate(() => window.copied);
     await p.locator('.filename', { hasText: 'Readme.txt' }).click();
     await p.waitForURL(href);
@@ -1399,7 +1397,7 @@ async function checkLinks(p) {
     await p.getByRole('button', { name: 'Back to files' }).click();
     await p.waitForURL(folder);
     const dialog = p.getByRole('dialog');
-    await action('Report.pdf', 'Share publicly');
+    await action('Report.pdf', 'Public link');
     await dialog.getByText(/No preview for this file type/).waitFor();
     assert(await dialog.getByText('Create public link').isDisabled());
     const download = dialog.getByRole('checkbox', { name: 'Download', exact: true });
@@ -1419,7 +1417,7 @@ async function checkLinks(p) {
     await dialog.getByText('Revoke and close').click();
     await dialog.waitFor({ state: 'hidden' });
     await rm(pdf);
-    await action('Readme.txt', 'Share publicly');
+    await action('Readme.txt', 'Public link');
     await dialog.getByRole('checkbox', { name: 'Preview', exact: true }).waitFor();
     await dialog.getByRole('checkbox', { name: 'Delete this file', exact: true }).waitFor();
     await dialog.getByLabel('Private label').fill('Review team');
@@ -1497,7 +1495,8 @@ async function checkGuestAccess(p) {
     await mkdir(folder);
     await writeFile(join(folder, 'Meeting notes.txt'), 'Agenda for Monday');
     await p.getByLabel('Actions for Documents', { exact: true }).click();
-    await p.getByRole('menuitem', { name: 'Share publicly', exact: true }).click();
+    await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
+    await p.getByRole('button', { name: 'Public link', exact: true }).click();
     const actions = ['Browse and preview', 'Download', 'Upload new files', 'Delete files'];
     const permission = (name) => dialog.getByRole('checkbox', { name, exact: true });
     assert(await permission('Browse and preview').isChecked());
@@ -2838,9 +2837,9 @@ try {
     await context.getByText('Rename').waitFor();
     assert.equal(await context.getByText('Sign-in required').count(), 0);
     assert.equal(await context.getByText('People with access', { exact: true }).count(), 0);
-    assert.equal(await context.getByRole('menuitem', { name: 'Share publicly', exact: true }).count(), 1);
+    assert.equal(await context.getByRole('menuitem', { name: 'Share', exact: true }).count(), 1);
     assert.equal(
-        await p.locator('.selection').getByRole('button', { name: 'Share publicly', exact: true }).count(),
+        await p.locator('.selection').getByRole('button', { name: 'Share', exact: true }).count(),
         0,
     );
     const pos = await context.evaluate((el) => ({ x: el.offsetLeft, y: el.offsetTop }));
@@ -3237,7 +3236,7 @@ try {
     assert.equal(await headingFont.inputValue(), 'Fraunces');
     await checkPreviewSpacing();
     await screenshot(p, 'settings-mobile');
-    await checkMobileTabs(p.locator('.admin-tabs a'), 9);
+    await checkMobileTabs(p.locator('.admin-tabs a'), 10);
     assert.equal(await p.locator('.settings-nav').count(), 0);
     const opacity = p.getByRole('slider', { name: 'Workspace opacity', exact: true });
     const before = Number(await opacity.inputValue());

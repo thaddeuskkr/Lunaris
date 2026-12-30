@@ -135,10 +135,13 @@ func (s *Server) adminRoutes() {
 			origins = s.pictureOrigins(u)
 		}
 		defaultLimit := s.settings.Load().DefaultStorageLimit
-		users := s.rows(`SELECT u.id,u.name,coalesce(p.username,'') username,p.picture,u.admin,u.disabled,u.subject IS NOT NULL oidc,l.bytes storageLimit,coalesce(x.base,'') personalBase,coalesce(x.custom,0) personalOverride,h.vid IS NOT NULL hasHome,coalesce(b.upload,0) uploadLimit,coalesce(b.download,0) downloadLimit,`+effectiveLimit+` effectiveLimit
+		users := s.rows(`SELECT u.id,u.name,coalesce(p.username,'') username,e.email,p.picture,u.admin,u.disabled,u.subject IS NOT NULL oidc,l.bytes storageLimit,coalesce(x.base,'') personalBase,coalesce(x.custom,0) personalOverride,h.vid IS NOT NULL hasHome,coalesce(b.upload,0) uploadLimit,coalesce(b.download,0) downloadLimit,`+effectiveLimit+` effectiveLimit
  FROM users u LEFT JOIN home_locations x ON x.uid=u.id LEFT JOIN homes h ON h.uid=u.id
- LEFT JOIN user_limits l ON l.uid=u.id LEFT JOIN bandwidth_limits b ON b.uid=u.id LEFT JOIN oidc_profiles p ON p.uid=u.id ORDER BY u.name,u.id`, defaultLimit)
+ LEFT JOIN user_limits l ON l.uid=u.id LEFT JOIN bandwidth_limits b ON b.uid=u.id LEFT JOIN oidc_profiles p ON p.uid=u.id LEFT JOIN local_emails e ON e.uid=u.id ORDER BY u.name,u.id`, defaultLimit)
 		for _, row := range users {
+			if row["email"] == nil {
+				delete(row, "email")
+			}
 			picture, _ := row["picture"].(string)
 			if len(origins) == 0 || !slices.Contains(origins, pictureOrigin(picture)) {
 				delete(row, "picture")
@@ -152,6 +155,7 @@ func (s *Server) adminRoutes() {
 		require(u.Admin, 403, "Administrator required")
 		var in struct {
 			ID, Name, Root, Password, Principal                 string
+			Email                                               *string
 			Admin, Disabled, Remove, Confirm                    bool
 			Groups                                              []string
 			AddMembers, RemoveMembers                           []string
@@ -202,7 +206,7 @@ func (s *Server) adminRoutes() {
 		}
 		var hash string
 		if in.Password != "" {
-			hash = password(in.Password)
+			hash = s.settings.Load().PasswordPolicies.Accounts.hash(in.Password)
 			in.Password = ""
 		}
 		var limit *int64
@@ -214,6 +218,10 @@ func (s *Server) adminRoutes() {
 		}
 		if kind == "user" {
 			require(in.ID != u.ID || (!in.Remove && !in.Disabled && in.Admin), 400, "Keep your own administrator access")
+			if in.Email != nil {
+				address := strings.TrimSpace(*in.Email)
+				in.Email = &address
+			}
 			save := func(t *sql.Tx) {
 				if in.Remove {
 					run(t, "UPDATE uploads SET state='abandoned' WHERE uid=? AND state='active'", in.ID)
@@ -227,6 +235,16 @@ func (s *Server) adminRoutes() {
 				if create {
 					require(hash != "", 400, "A local password is required")
 					run(t, "INSERT INTO users(id,name,password) VALUES(?,?,?)", in.ID, in.Name, hash)
+				}
+				if in.Email != nil {
+					var local bool
+					check(t.QueryRow("SELECT subject IS NULL FROM users WHERE id=?", in.ID).Scan(&local))
+					require(local, 400, "Your identity provider manages this email address")
+					uniqueAddress(t, in.ID, *in.Email)
+					run(t, "DELETE FROM local_emails WHERE uid=?", in.ID)
+					if *in.Email != "" {
+						run(t, "INSERT INTO local_emails(uid,email) VALUES(?,?)", in.ID, *in.Email)
+					}
 				}
 				if in.UploadLimit != nil || in.DownloadLimit != nil {
 					run(t, `INSERT INTO bandwidth_limits(uid,upload,download) VALUES(?1,coalesce(?2,0),coalesce(?3,0))

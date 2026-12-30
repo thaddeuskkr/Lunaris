@@ -560,12 +560,19 @@ func serve(w http.ResponseWriter, r *http.Request, p string, st fs.FileInfo, f i
 		}
 		kind = "inline"
 	}
+	name := path.Base(p)
+	disposition := mime.FormatMediaType(kind, map[string]string{"filename": name})
+	if r.Pattern == namedPublicDownload && strings.HasPrefix(disposition, "attachment; filename*=") {
+		// Keep filename* for standards-aware clients. Some downloaders (including
+		// curl -OJ) only read filename and otherwise save the percent-escaped URL.
+		disposition += "; filename=" + strconv.Quote(name)
+	}
 	h := w.Header()
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	h.Set("Content-Disposition", mime.FormatMediaType(kind, map[string]string{"filename": path.Base(p)}))
+	h.Set("Content-Disposition", disposition)
 	h.Set("Content-Type", typ)
 	h.Set("ETag", `"`+digest(stamp(st))+`"`)
-	http.ServeContent(w, r, path.Base(p), st.ModTime(), f)
+	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
 type operation struct {

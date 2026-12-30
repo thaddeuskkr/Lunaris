@@ -208,7 +208,7 @@ export function ArchivePreview({
                     {info.shared && (
                         <p className="review-warning">
                             <TriangleAlert />
-                            Anyone with a public link to this folder may see the extracted files.
+                            People with access to this shared folder may see the extracted files.
                         </p>
                     )}
                     {error && <p role="alert">{error}</p>}
