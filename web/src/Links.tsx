@@ -1,4 +1,4 @@
-import { SharePeople, shareRights } from './DirectShares';
+import { ShareLocation, SharePeople, shareRights } from './DirectShares';
 import { DialogLayer } from './DialogLayer';
 import { arrive } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
@@ -851,10 +851,11 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
     );
 }
 
-function DriveLinks({ volumes }: { volumes: Volume[] }) {
+export function DriveLinks({ volumes }: { volumes: Volume[] }) {
+    const drives = volumes.filter((v) => !v.Personal && !!(v.Rights & 1));
     const [chosen, choose] = useState('');
     const [href, show] = useState('');
-    const drive = volumes.find((v) => v.ID === chosen) || volumes[0];
+    const drive = drives.find((v) => v.ID === chosen) || drives[0];
     if (!drive) return null;
     return (
         <section className="drive-links">
@@ -862,7 +863,7 @@ function DriveLinks({ volumes }: { volumes: Volume[] }) {
             <p className="muted my-2">These links require sign-in and access to the drive.</p>
             <div>
                 <Select aria-label="Drive" value={drive.ID} onChange={(e) => choose(e.target.value)}>
-                    {volumes.map((v) => (
+                    {drives.map((v) => (
                         <option key={v.ID} value={v.ID}>
                             {v.Name}
                         </option>
@@ -888,7 +889,7 @@ export function SharedDriveLinks() {
     );
 }
 
-export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volumes?: Volume[] }) {
+export function PublicLinks({ admin = false }: { admin?: boolean }) {
     const endpoint = admin ? '/admin/shares' : '/shares';
     const [editing, edit] = useState<Share>();
     const [shares, set] = useState<Share[]>();
@@ -915,7 +916,7 @@ export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volum
                 <LoadError retry={load}>{error}</LoadError>
             ) : (
                 !shares?.length && (
-                    <p className="muted my-3" role="status">
+                    <p className="muted mt-2" role="status">
                         {shares
                             ? admin
                                 ? 'No public links on shared drives.'
@@ -931,86 +932,103 @@ export function PublicLinks({ admin = false, volumes }: { admin?: boolean; volum
                 </p>
             )}
             {shares?.map((link) => (
-                <div className="line public-link-row" key={link.id}>
-                    <div className="min-w-0 flex-1 wrap-anywhere">
-                        <strong>
-                            {admin && link.owner + ' · '}
-                            {reference(link)}
-                        </strong>
+                <div className={admin ? 'line public-link-row' : 'sharing-row'} key={link.id}>
+                    <div className={admin ? 'min-w-0 flex-1 wrap-anywhere' : 'sharing-info'}>
+                        {admin && (
+                            <strong>
+                                {link.owner} · {reference(link)}
+                            </strong>
+                        )}
                         {link.items ? (
                             <SelectedFiles paths={link.items} aliases={link.aliases} title={link.location} />
-                        ) : (
+                        ) : admin ? (
                             <p>{link.location || 'Unavailable item'}</p>
+                        ) : (
+                            <ShareLocation location={link.location} />
                         )}
-                        <p>
+                        <p className={admin ? undefined : 'muted'}>
+                            {!admin && (
+                                <>
+                                    <bdi>{reference(link)}</bdi> ·{' '}
+                                </>
+                            )}
                             {labels(admin ? link.permissions : link.effective, !!link.folder) ||
                                 'No actions available'}
                         </p>
                         {!admin && link.effective !== link.permissions && (
                             <small>Configured · {labels(link.permissions, !!link.folder)}</small>
                         )}
-                        <small>
-                            Created {new Date(link.created * 1000).toLocaleString()} · {expiry(link.expires)}
-                            {link.protected ? ' · Password protected' : ''}
+                        <small className="link-metadata">
+                            <span>Created {new Date(link.created * 1000).toLocaleString()}</span>
+                            <span>{expiry(link.expires)}</span>
+                            {!!link.protected && <span>Password protected</span>}
                         </small>
-                        <small>
+                        <small className="link-metadata">
                             {link.lastActivity ? (
                                 <>
-                                    {link.views.toLocaleString()} {link.views === 1 ? 'open' : 'opens'} ·{' '}
-                                    {link.downloads.toLocaleString()}{' '}
-                                    {link.downloads === 1 ? 'download' : 'downloads'}
-                                    {link.uploads
-                                        ? ' · ' +
-                                          link.uploads +
-                                          ' ' +
-                                          (link.uploads === 1 ? 'upload' : 'uploads')
-                                        : ''}{' '}
-                                    · Last active {new Date(link.lastActivity * 1000).toLocaleString()}
+                                    <span>
+                                        {link.views.toLocaleString()} {link.views === 1 ? 'open' : 'opens'} ·{' '}
+                                        {link.downloads.toLocaleString()}{' '}
+                                        {link.downloads === 1 ? 'download' : 'downloads'}
+                                        {link.uploads
+                                            ? ' · ' +
+                                              link.uploads +
+                                              ' ' +
+                                              (link.uploads === 1 ? 'upload' : 'uploads')
+                                            : ''}
+                                    </span>
+                                    <span>
+                                        Last active {new Date(link.lastActivity * 1000).toLocaleString()}
+                                    </span>
                                 </>
                             ) : (
                                 'No activity recorded'
                             )}
                         </small>
                     </div>
-                    {!admin && !!link.available && (
+                    <div className="sharing-actions">
+                        {!admin && !!link.available && (
+                            <Button
+                                compact
+                                tone="secondary"
+                                aria-label={'Edit permissions for ' + reference(link) + ' · ' + link.location}
+                                onClick={() => edit(link)}
+                            >
+                                Edit permissions
+                            </Button>
+                        )}
                         <Button
                             compact
+                            aria-label={
+                                'Revoke link ' +
+                                reference(link) +
+                                ' · ' +
+                                (link.location || 'Unavailable item')
+                            }
                             tone="secondary"
-                            aria-label={'Edit permissions for ' + reference(link) + ' · ' + link.location}
-                            onClick={() => edit(link)}
+                            onClick={() =>
+                                ask({
+                                    title: 'Revoke public link?',
+                                    action: 'Revoke link',
+                                    children: (
+                                        <>
+                                            Anyone using <b>{reference(link)}</b> for{' '}
+                                            <b>{link.location || 'this item'}</b> will lose access. Other
+                                            links will keep working.
+                                        </>
+                                    ),
+                                    confirm: async () => {
+                                        await api(endpoint + '/' + link.id, undefined, 'DELETE');
+                                        set((old) => old?.filter((x) => x.id !== link.id));
+                                    },
+                                })
+                            }
                         >
-                            Edit permissions
+                            Revoke link
                         </Button>
-                    )}
-                    <Button
-                        compact
-                        aria-label={
-                            'Revoke link ' + reference(link) + ' · ' + (link.location || 'Unavailable item')
-                        }
-                        tone="secondary"
-                        onClick={() =>
-                            ask({
-                                title: 'Revoke public link?',
-                                action: 'Revoke link',
-                                children: (
-                                    <>
-                                        Anyone using <b>{reference(link)}</b> for{' '}
-                                        <b>{link.location || 'this item'}</b> will lose access. Other links
-                                        will keep working.
-                                    </>
-                                ),
-                                confirm: async () => {
-                                    await api(endpoint + '/' + link.id, undefined, 'DELETE');
-                                    set((old) => old?.filter((x) => x.id !== link.id));
-                                },
-                            })
-                        }
-                    >
-                        Revoke link
-                    </Button>
+                    </div>
                 </div>
             ))}
-            {volumes && <DriveLinks volumes={volumes.filter((v) => !v.Personal && !!(v.Rights & 1))} />}
             <DialogLayer>
                 {editing && (
                     <EditPermissions

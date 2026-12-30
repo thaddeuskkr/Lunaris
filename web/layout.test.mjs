@@ -125,6 +125,8 @@ await exercise('layout', async ({ p, api, url, storage, vid, makePage }) => {
         assert(await page.locator('.drive-history').evaluate((el) => el.scrollWidth <= el.clientWidth));
         await page.goto(url + '/favourites');
         await compare('Favourites');
+        await page.goto(url + '/shared');
+        await compare('Shared with me');
         await page.goto(url + '/transfers');
         await compare('Transfers');
     }

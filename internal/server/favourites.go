@@ -60,6 +60,7 @@ func (s *Server) savedItems(w http.ResponseWriter, r *http.Request, u user, rows
 		out = append(out, object{"volume": v.ID, "item": len(grouped[v.ID]) - 1})
 	}
 	for vid, items := range grouped {
+		s.sizes.annotate(u.ID, vs[vid], items)
 		s.loadMarkings(r.Context(), vs[vid], u.ID, items, false)
 		s.tx(func(t *sql.Tx) {
 			for i := range items {

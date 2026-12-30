@@ -64,7 +64,7 @@ func photoStem(n string) string {
 
 func liveItem(p string, st fs.FileInfo) item {
 	it := item{Path: p, Name: path.Base(p), Dir: st.IsDir(), Size: st.Size(), Modified: st.ModTime().UnixMilli()}
-	if !it.Dir && mediaType(it.Name) != "" {
+	if it.Dir || mediaType(it.Name) != "" {
 		it.stamp = stamp(st)
 	}
 	return it

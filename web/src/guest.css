@@ -470,15 +470,12 @@ dialog.link-dialog:has(.link-copy-actions) {
 .public-link-row .share-contents {
     margin-block: 0.25rem;
 }
-.drive-links {
-    max-width: 38rem;
-    padding-block: 1.25rem;
-}
 .drive-links > div {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: var(--field-gap);
+    max-width: 38rem;
 }
 .drive-links .select-wrap {
     flex: 1 1 12rem;
@@ -744,13 +741,102 @@ dialog.link-dialog:has(.link-copy-actions) {
 .share-people .confirmation-actions {
     margin-top: 1rem;
 }
-.sent-shares {
-    border-bottom: 1px solid var(--edge);
-    padding-bottom: 1rem;
-    margin-bottom: 1.25rem;
+.sharing-settings {
+    container-type: inline-size;
+    max-width: 68rem;
+}
+.sharing-settings > section {
+    padding-block-end: 1.5rem;
+}
+.sharing-settings > section + * {
+    border-top: 1px solid var(--edge);
+    padding-block-start: 1.5rem;
+}
+.sharing-settings > .mark-settings {
+    padding-block-start: 0.75rem;
+}
+.sharing-settings > section > p.muted {
+    max-inline-size: none;
 }
 .sent-shares .between {
     flex-wrap: wrap;
+    row-gap: 0;
+}
+.sharing-inbox-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.375rem;
+    color: var(--link);
+    font-size: var(--label-size);
+    font-weight: var(--font-weight-label);
+    min-height: var(--compact-height);
+}
+.sharing-inbox-link:hover {
+    text-decoration: underline;
+}
+.sharing-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem var(--field-gap);
+    padding-block-start: 1rem;
+}
+.sent-shares .between + .sharing-row {
+    padding-block-start: 0.5rem;
+}
+.sharing-row + .sharing-row {
+    border-top: 1px solid var(--edge);
+    margin-block-start: 1rem;
+}
+.sharing-info {
+    flex: 1 1 25rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: grid;
+    gap: 0.25rem;
+    align-content: start;
+}
+.sharing-info strong {
+    white-space: normal;
+}
+.share-location bdi:last-child {
+    display: inline-block;
+    max-width: 100%;
+    white-space: pre-wrap;
+    vertical-align: top;
+}
+small.link-metadata {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    font-variant-numeric: tabular-nums;
+}
+.link-metadata > span:first-child {
+    min-width: min(16rem, 100%);
+}
+.sharing-settings .sharing-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--label-gap);
+    align-self: start;
+}
+.sharing-actions .ownership-actions {
+    padding: 0;
+    border: 0;
+    justify-content: start;
+}
+@container (max-width: 30rem) {
+    .sharing-settings .sharing-actions,
+    .sharing-actions .ownership-actions,
+    .drive-links > div > .btn {
+        width: 100%;
+    }
+    .sharing-settings .sharing-actions > .btn {
+        flex: 1 1 auto;
+    }
+    .drive-links > div {
+        gap: var(--label-gap);
+    }
 }
 .received-item {
     flex: 1;

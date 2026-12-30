@@ -102,7 +102,7 @@ Paths are slash-separated, relative to the volume root. Use the empty string for
 | POST /archives          | Same input. Returns id for a browser download, valid for two minutes.                                                                                                                                                                  |
 | GET /archives/{id}      | Streams the selected archive after owner and permission checks.                                                                                                                                                                                       |
 
-Each listed item has ID, Name, Path, Dir, Size (bytes), Modified (Unix milliseconds) and effective Rights. The page includes folder `rights`. Items can include `Favourite` and a `Duplicate` group. Use `hidden=0` to hide dotfiles. A drive can enforce this independently. Ignore Size for directories. With `dirs=1`, a directory includes `HasSubfolders: true` if a visible direct subfolder was found. The field is otherwise omitted. Listing and size require List. Content requires Read. Archives require List and Read.
+Each listed item has ID, Name, Path, Dir, Size (bytes), Modified (Unix milliseconds) and effective Rights. The page includes folder `rights`. Items can include `Favourite` and a `Duplicate` group. Use `hidden=0` to hide dotfiles. A drive can enforce this independently. For directories, `Size` is filesystem metadata. Use the optional `FolderSize` for the logical byte count of accessible contents. A missing value means the total is unknown. Zero is a measured total. With `dirs=1`, a directory includes `HasSubfolders: true` if a visible direct subfolder was found. The field is otherwise omitted. Listing and size require List. Content requires Read. Archives require List and Read.
 
 ```json
 {
@@ -124,6 +124,8 @@ Folder covers have been removed. The former `PUT /files/{id}/cover` endpoint is 
 Pass `watch=1` to a normal `GET /files` listing for an opaque directory `revision`. Send `POST /files/changes` with `volume`, `path`, `revision` and an optional `visible` array of up to 128 direct children with `Path`, `Modified`, `Size` and `Dir` from the listing. Requires List. A true `changed` in the response means reload the folder. Directory changes and in-place edits to the supplied entries are checked. This endpoint does not enumerate the drive.
 
 `GET /size` checks List and returns the logical size of accessible contents. Add `details=1` for a folder to receive `{bytes,files,folders,measured}` with the measurement time in Unix seconds. Results may be cached for 30 seconds. Add `refresh=1` to bypass that cache. Quota enforcement uses separate measurements.
+
+File listings, search results and saved items reuse fresh folder measurements for the same account, drive, path and access restrictions. A cache miss leaves `FolderSize` absent without walking the folder. The field is display-only and does not change sorting, cursors or the `Size` used for change detection.
 
 ### Planning changes and undo
 

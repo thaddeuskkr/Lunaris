@@ -1271,6 +1271,7 @@ progress {
     border-bottom: 1px solid var(--edge);
 }
 .workspace {
+    --page-top: 1.7rem;
     position: relative;
     min-width: 0;
     flex: 1;
@@ -1369,7 +1370,7 @@ kbd {
     flex: 1;
 }
 .titlebar {
-    margin: 1.7rem 0 1.25rem;
+    margin: var(--page-top) 0 1.25rem;
     gap: 0.625rem 1rem;
     flex-wrap: wrap;
 }
@@ -2306,7 +2307,10 @@ aside .back-link {
     }
 }
 .admin-content {
-    padding-block: clamp(1.5rem, 3vw, 2.5rem);
+    padding-block: var(--page-top) clamp(1.5rem, 3vw, 2.5rem);
+}
+.admin-content > .titlebar {
+    margin-block-start: 0;
 }
 .admin-content p.muted {
     max-inline-size: 75ch;
@@ -2320,14 +2324,17 @@ aside .back-link {
 .admin-heading:has(> .admin-icon + h1) {
     flex-wrap: wrap;
 }
+.admin-heading > .icon-btn {
+    margin-inline-start: auto;
+}
 .admin-icon,
 .entity-icon {
     display: grid;
     flex: none;
     place-items: center;
     border-radius: 1rem;
-    width: 3.25rem;
-    height: 3.25rem;
+    width: var(--control-height);
+    height: var(--control-height);
     color: var(--link);
     background: var(--focus);
     border: 1px solid var(--edge);
@@ -2674,6 +2681,7 @@ aside .back-link {
         padding: var(--gap);
     }
     .workspace {
+        --page-top: 0.8rem;
         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
             env(safe-area-inset-left);
     }
@@ -2842,7 +2850,7 @@ aside .back-link {
         --metadata-size: var(--fine-size);
     }
     .admin-content {
-        padding-block: 18px;
+        padding-block-end: 18px;
     }
     .admin-heading {
         gap: 10px;
@@ -2850,8 +2858,6 @@ aside .back-link {
     }
 
     .admin-icon {
-        width: var(--control-height);
-        height: var(--control-height);
         border-radius: 13px;
     }
     .admin-icon svg {
@@ -3782,9 +3788,6 @@ dialog.confirmation[inert] {
     margin: 0;
     width: 4rem;
 }
-.admin-content:is(.transfers, .drive-history) {
-    padding-block-start: 0;
-}
 :where(:root:not([data-pointer])) .pick:focus-within {
     outline: 2px solid var(--link);
 }
@@ -4317,7 +4320,7 @@ dialog.confirmation[inert] {
         height: 1.25rem;
     }
     .workspace .titlebar {
-        margin-block: 0.8rem 0.25rem;
+        margin-block-end: 0.25rem;
     }
     .body > .titlebar {
         display: contents;
@@ -4636,9 +4639,12 @@ dialog.confirmation[inert] {
     header {
         height: max(52px, var(--control-height));
     }
+    .workspace {
+        --page-top: 0.375rem;
+    }
     .workspace .titlebar {
         flex: none;
-        margin-block: 0.375rem;
+        margin-block-end: var(--page-top);
         row-gap: 0.25rem;
     }
     .body > .titlebar .file-tools {

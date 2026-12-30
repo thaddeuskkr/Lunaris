@@ -121,6 +121,7 @@ export type Item = {
     Name: string;
     Path: string;
     Size: number;
+    FolderSize?: number;
     Dir: boolean;
     HasSubfolders?: boolean;
     Duplicate?: string;

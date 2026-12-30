@@ -281,7 +281,7 @@
 }
 
 @container (max-width: 19.5rem) {
-    .admin-heading > .admin-icon ~ .btn {
+    .directory-admin .admin-heading > .admin-icon ~ .btn {
         width: 100%;
     }
 }

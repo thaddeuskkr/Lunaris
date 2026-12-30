@@ -33,12 +33,34 @@ func TestOverviewAndRecovery(t *testing.T) {
 		t.Fatal(report)
 	}
 	sizeURL := "size?volume=" + f.vid + "&path=albums"
+	listed := func() item {
+		t.Helper()
+		var page struct{ Items []item }
+		check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&hidden=0", nil, 200).Body.Bytes(), &page))
+		if len(page.Items) != 1 || page.Items[0].Name != "albums" {
+			t.Fatal(page)
+		}
+		return page.Items[0]
+	}
+	before := listed()
+	if before.FolderSize != nil {
+		t.Fatal("listing measured an uninspected folder")
+	}
 	f.call("GET", sizeURL+"&details", nil, 200)
 	check(os.WriteFile(f.file("albums/a.txt"), []byte("sample1"), 0600))
+	if got := listed(); got.Size != before.Size || got.FolderSize == nil || *got.FolderSize != 12 {
+		t.Fatal("listing must reuse the cached total without changing filesystem metadata", got)
+	}
 	if f.call("GET", sizeURL+"&refresh", nil, 200).Body.String() != "13\n" {
 		t.Fatal("bad size")
 	}
+	if got := listed().FolderSize; got == nil || *got != 13 {
+		t.Fatal("listing did not pick up recalculated size")
+	}
 	f.call("POST", "files", f.op("delete", "albums/a.txt", "albums/b.txt"), 200)
+	if listed().FolderSize != nil {
+		t.Fatal("stale size after deleting files")
+	}
 	rows := f.s.rows("SELECT id FROM retained")
 	ids := []string{rows[0]["id"].(string), "expired", rows[1]["id"].(string)}
 	var out []struct{ Path, Error string }

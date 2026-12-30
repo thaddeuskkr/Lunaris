@@ -164,7 +164,8 @@ type item struct {
 	Version        string `json:",omitempty"`
 	Dir            bool
 	Size, Modified int64
-	HasSubfolders  bool `json:",omitempty"`
+	FolderSize     *int64 `json:",omitempty"`
+	HasSubfolders  bool   `json:",omitempty"`
 }
 
 const pageSize = 200
@@ -186,7 +187,8 @@ func encodeCursor(last item) string {
 
 func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 	q := r.URL.Query()
-	v := s.access(u, q.Get("volume"), List)
+	access := s.access(u, q.Get("volume"), List)
+	v := access
 	p := q.Get("path")
 	v.hide = v.hide || q.Get("hidden") == "0"
 	dirs := q.Get("dirs") == "1"
@@ -235,6 +237,8 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	folderID := s.listingIDs(r.Context(), v, u.ID, p, page, dirs)
 	if !dirs && photos.selection == nil {
+		// The hidden-files toggle filters the listing, not the Details measurement.
+		s.sizes.annotate(u.ID, access, page)
 		s.media.disk.prioritize(v.ID, page)
 	}
 	respond(w, object{"items": page, "cursor": cursor, "total": total, "folderID": folderID, "revision": revision, "rights": v.rightsAt(p)})

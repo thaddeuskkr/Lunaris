@@ -300,13 +300,23 @@ function useShares<T>(endpoint: string) {
     return { rows, error, reload: () => refresh((n) => n + 1) };
 }
 
-function RemoveShare({ row, reload, disabled }: { row: Sent; reload: () => void; disabled?: boolean }) {
+function RemoveShare({
+    row,
+    reload,
+    disabled,
+    quiet = false,
+}: {
+    row: Sent;
+    reload: () => void;
+    disabled?: boolean;
+    quiet?: boolean;
+}) {
     const { ask, dialog } = useConfirmation();
     return (
         <>
             <Button
                 compact
-                tone="quiet"
+                tone={quiet ? 'quiet' : 'secondary'}
                 disabled={disabled}
                 aria-label={'Remove access for ' + account(row.person)}
                 onClick={() =>
@@ -327,17 +337,28 @@ function RemoveShare({ row, reload, disabled }: { row: Sent; reload: () => void;
                     })
                 }
             >
-                Remove
+                {quiet ? 'Remove' : 'Remove access'}
             </Button>
             {dialog}
         </>
     );
 }
 
+export function ShareLocation({ location }: { location?: string }) {
+    if (!location) return <strong>Unavailable item</strong>;
+    const start = location.lastIndexOf('/') + 1;
+    return (
+        <strong className="share-location">
+            <bdi className="font-normal">{location.slice(0, start)}</bdi>
+            <bdi>{location.slice(start)}</bdi>
+        </strong>
+    );
+}
+
 export function SentShares({ inbox }: { inbox: ReactNode }) {
     const { rows, error, reload } = useShares<Sent>('/direct-shares?sent=1');
     return (
-        <div className="sent-shares">
+        <section className="sent-shares">
             <div className="between">
                 <h2>Shared by me</h2>
                 {inbox}
@@ -345,26 +366,28 @@ export function SentShares({ inbox }: { inbox: ReactNode }) {
             {error ? (
                 <LoadError retry={reload}>{error}</LoadError>
             ) : !rows?.length ? (
-                <p className="muted my-3">
+                <p className="muted mt-2">
                     {rows
                         ? 'Choose Share on a file or folder to give someone access.'
                         : 'Loading shared items…'}
                 </p>
             ) : (
                 rows.map((row) => (
-                    <div className="line" key={row.id}>
-                        <div className="min-w-0 flex-1 wrap-anywhere">
-                            <strong>{row.location || 'Unavailable item'}</strong>
-                            <p>
+                    <div className="sharing-row" key={row.id}>
+                        <div className="sharing-info">
+                            <ShareLocation location={row.location} />
+                            <p className="muted">
                                 <bdi>{account(row.person)}</bdi> · {permissionNames(row.rights).join(', ')}
                             </p>
                         </div>
-                        {row.pending && <Ownership row={row} reload={reload} />}
-                        <RemoveShare row={row} reload={reload} />
+                        <div className="sharing-actions">
+                            {row.pending && <Ownership row={row} reload={reload} />}
+                            <RemoveShare row={row} reload={reload} />
+                        </div>
                     </div>
                 ))
             )}
-        </div>
+        </section>
     );
 }
 
@@ -686,6 +709,7 @@ export function SharePeople({
                                 reload={sent.reload}
                                 remove={
                                     <RemoveShare
+                                        quiet
                                         row={row}
                                         disabled={busy}
                                         reload={() => {

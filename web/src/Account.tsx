@@ -3,13 +3,14 @@ import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
 import { SentShares } from './DirectShares';
-import { PublicLinks } from './Links';
+import { DriveLinks, PublicLinks } from './Links';
 import { DriveRules, useDriveRules } from './DriveRules';
 import { AppPasswords } from './AppPasswords';
 import { TransferAlerts, readAlerts, prepareAlerts, saveAlerts } from './TransferAlerts';
 import { Shortcuts } from './Shortcuts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+    ArrowRight,
     Check,
     ChevronsUpDown,
     ChevronLeft,
@@ -684,15 +685,18 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                             }
                         />
                     ) : tab === 'sharing' ? (
-                        <>
+                        <div className="sharing-settings">
                             <SentShares
                                 inbox={
-                                    <a className="queue-link" {...workspace.link('shared')}>
-                                        Shared with me
+                                    <a className="sharing-inbox-link" {...workspace.link('shared')}>
+                                        Shared with me <ArrowRight aria-hidden="true" />
                                     </a>
                                 }
                             />
-                            <PublicLinks volumes={profile.volumes} />
+                            <section>
+                                <PublicLinks />
+                            </section>
+                            {profile.volumes && <DriveLinks volumes={profile.volumes} />}
                             <details className="mark-settings">
                                 <summary>Default photo watermark</summary>
                                 <form
@@ -731,7 +735,7 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                                     </fieldset>
                                 </form>
                             </details>
-                        </>
+                        </div>
                     ) : (
                         <form
                             id="settings-form"

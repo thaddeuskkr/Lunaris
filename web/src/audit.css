@@ -1,9 +1,6 @@
 .admin-content.audit-log {
     max-width: 70rem;
 }
-.audit-log .admin-heading button {
-    margin-inline-start: auto;
-}
 .audit-log > input {
     margin-block: 1.25rem;
     width: min(100%, 28rem);

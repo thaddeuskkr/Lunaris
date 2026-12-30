@@ -10,11 +10,13 @@ import {
     type RefObject,
     type ReactNode,
     memo,
+    useCallback,
     useEffect,
     useLayoutEffect,
     useMemo,
     useRef,
     useState,
+    useSyncExternalStore,
 } from 'react';
 import { Compare, Histogram } from './Compare';
 import { PreviewFileList, usePreviewFiles } from './PreviewFileList';
@@ -217,6 +219,42 @@ export const FileRows = memo(
     (prev, next) => prev.hidden && next.hidden && prev.items === next.items,
 );
 
+// Keep a measurement with the loaded item even when its row scrolls out of
+// the window. A new listing gets its own permission-checked server snapshot.
+const measuredSizes = new WeakMap<Item, number>();
+const sizeListeners = new Map<string, Set<(folder: Item, size: number) => void>>();
+
+function recordFolderSize(folder: Item, size: number) {
+    measuredSizes.set(folder, size);
+    sizeListeners.get(folder.ID)?.forEach((update) => update(folder, size));
+}
+
+function useItemSize(item?: Item) {
+    const subscribe = useCallback(
+        (notify: () => void) => {
+            if (!item?.Dir) return () => {};
+            // Both panes can show the same folder with distinct item objects.
+            const update = (folder: Item, size: number) => {
+                if (folder.Path !== item.Path || folder.Modified !== item.Modified) return;
+                measuredSizes.set(item, size);
+                notify();
+            };
+            const listeners = sizeListeners.get(item.ID) ?? new Set();
+            sizeListeners.set(item.ID, listeners);
+            listeners.add(update);
+            return () => {
+                listeners.delete(update);
+                if (!listeners.size) sizeListeners.delete(item.ID);
+            };
+        },
+        [item],
+    );
+    const size = useSyncExternalStore(subscribe, () =>
+        item?.Dir ? (measuredSizes.get(item) ?? item.FolderSize) : item?.Size,
+    );
+    return size === undefined ? undefined : bytes(size);
+}
+
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({
     item,
@@ -239,7 +277,8 @@ export const FileCells = memo(function FileCells({
     hint?: NameHint;
     drive?: string;
 }) {
-    const { Name, Path, Dir, Size, Captured } = item;
+    const { Name, Path, Dir, Captured } = item;
+    const size = useItemSize(item);
     const marks = markings(item);
     const description = markSummary(marks);
     const date = fileDate(item, captureSort);
@@ -261,7 +300,7 @@ export const FileCells = memo(function FileCells({
                         <FileLabel item={item} hint={hint} compact={grid || !search} />
                         {marks && <MarkIcons marks={marks} />}
                     </span>
-                    {!grid && !Dir && !search && <small className="row-size">{bytes(Size)}</small>}
+                    {!grid && !search && size && <small className="row-size">{size}</small>}
                     {search && (
                         <ResultParent path={drive ? drive + '/' + Path : Path} group={duplicateGroup} />
                     )}
@@ -274,11 +313,9 @@ export const FileCells = memo(function FileCells({
                     ? Captured
                         ? date
                         : 'No capture date'
-                    : Dir
-                      ? grid
-                          ? ''
-                          : '—'
-                      : bytes(Size)}
+                    : grid && Dir
+                      ? ''
+                      : (size ?? '—')}
             </span>
             <span>{fileType(item)}</span>
         </>
@@ -308,6 +345,7 @@ export function NameEditor({
 }) {
     const fieldId = secondary ? 'second-name' : 'name';
     const item = edit.op === 'rename' ? edit.item : undefined;
+    const size = useItemSize(item);
     const dir = item?.Dir ?? (edit.op === 'mkdir' || edit.op === 'group');
     const playlist = edit.op === 'playlist';
     const initial = item?.Name ?? (dir ? 'Untitled folder' : playlist ? 'Playlist.m3u8' : 'Untitled file');
@@ -396,7 +434,7 @@ export function NameEditor({
                 </div>
             </div>
             <span>{fileDate(item, captureSort)}</span>
-            <span>{dir ? '—' : bytes(item?.Size ?? 0)}</span>
+            <span>{size ?? (dir ? '—' : bytes(0))}</span>
             <div className="edit-controls">
                 <Icon type="submit" label={item ? 'Rename' : 'Create'} icon={Check} disabled={busy} />
                 <Icon label="Cancel" icon={X} onClick={cancel} disabled={busy} />
@@ -471,6 +509,8 @@ export function Inspector({
                         'GET',
                         signal,
                     );
+                    if (signal.aborted) return;
+                    recordFolderSize(item, measured.bytes);
                     total += measured.bytes;
                     count += measured.files;
                     dirs += measured.folders;
