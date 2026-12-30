@@ -68,6 +68,12 @@ type guestTarget struct {
 // Caller holds rootsMu. Reopen the creator's storage and intersect the grant
 // with current rights, including when the visitor is signed in as an admin.
 func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn func(guestTarget)) {
+	s.openPublic(w, r, need, fn, func(link publicShare) {
+		s.visit(w, r, link, func(out http.ResponseWriter) { s.serveSelection(out, r, link, need) })
+	})
+}
+
+func (s *Server) openPublic(w http.ResponseWriter, r *http.Request, need int, fn func(guestTarget), selection func(publicShare)) {
 	link := s.lookupShare(r)
 	if link.hash != "" {
 		key := cookieValue(r, "unlocked")
@@ -77,12 +83,18 @@ func (s *Server) withGuest(w http.ResponseWriter, r *http.Request, need int, fn 
 			return
 		}
 	}
+	s.withPublicTarget(link, need, fn, selection)
+}
+
+// The caller has checked the password, or is filtering saved names without
+// returning protected metadata. Always recheck the owner's live permissions.
+func (s *Server) withPublicTarget(link publicShare, need int, fn func(guestTarget), selection func(publicShare)) {
 	link.owner.home = s.openHome(link.owner.ID)
 	if link.owner.home != nil {
 		defer link.owner.home.Root.Close()
 	}
 	if strings.HasPrefix(link.identity, "set:") {
-		s.visit(w, r, link, func(out http.ResponseWriter) { s.serveSelection(out, r, link, need) })
+		selection(link)
 		return
 	}
 	v, p, st := s.linkedItem(link.owner, link.fid, List|Read|Share)
@@ -155,7 +167,7 @@ func (s *Server) sharedReadRoutes(base string, route func(string, int, func(http
 		}
 		if !g.info.IsDir() {
 			metadata["size"] = g.info.Size()
-			if token := r.PathValue("token"); token != "" && g.link.permissions&guestGet != 0 {
+			if token := r.PathValue("token"); token != "" && !strings.HasPrefix(token, "saved-") && g.link.permissions&guestGet != 0 {
 				metadata["downloadUrl"] = publicDownloadURL(r, token, g.root)
 			}
 		}
@@ -292,8 +304,8 @@ func (g guestTarget) destination(r *http.Request) string {
 // Reserve before reading the request body, then reauthorize before publishing.
 // Staged guest data cannot be resumed or accessed through the user's queue.
 func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarget) {
-	b := s.limits(g.link.owner.ID).up.admin.upload(w, r)
-	defer b.up.streams.Add(-1)
+	_, doneReading := s.sharedUploadBody(w, r, g)
+	defer doneReading()
 	size := r.ContentLength
 	require(size >= 0 && size <= 8<<40, 400, "Provide a file size up to 8 TiB")
 	j := job{ID: token(), UID: g.link.owner.ID, Volume: g.drive.ID, Size: size, Policy: "guest"}
@@ -320,7 +332,7 @@ func (s *Server) guestUpload(w http.ResponseWriter, r *http.Request, g guestTarg
 	check(f.Close())
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.withGuest(w, r, guestWrite, func(g guestTarget) {
+	s.withSharedUpload(w, r, func(g guestTarget) {
 		require(g.drive.ID == v.ID && g.destination(r) == target, 409, "Shared folder moved. Retry the upload.")
 		s.admitUpload(r.Context(), g.link.owner, g.drive, size, j.ID)
 		s.publishGuest(g.drive, j, g.drive.organized(target, now()), st, "guest")

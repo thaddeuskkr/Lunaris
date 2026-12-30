@@ -84,6 +84,8 @@ type ToolbarProps = LocationProps & {
     sortDescription: string;
     selectionMenu: ReactNode;
     navigation?: ReactNode;
+    back?: ReactNode;
+    uploadFiles?: () => void;
     itemCount: string;
     mobile: boolean;
     searching: boolean;
@@ -112,6 +114,8 @@ export function FileToolbar({
     sortDescription,
     selectionMenu,
     navigation,
+    back,
+    uploadFiles,
     itemCount,
     mobile,
     status,
@@ -143,6 +147,7 @@ export function FileToolbar({
     return (
         <div className="titlebar">
             <div className="heading">
+                {!path && back}
                 {path && (
                     <Icon
                         label="Up a folder"
@@ -158,7 +163,7 @@ export function FileToolbar({
                     {searching ? 'Search results' : parts.at(-1) || volume?.Name || 'Files'}
                 </h1>
                 {navigation}
-                {count && !write ? (
+                {count && (!write || uploadFiles) ? (
                     <div className="folder-access">
                         {status}
                         {count}
@@ -222,17 +227,19 @@ export function FileToolbar({
                     {storageFull && (
                         <small className="capacity-message">Storage full. Free up space to upload.</small>
                     )}
-                    <Button
-                        tone="secondary"
-                        disabled={!canUpload}
-                        title={uploadDestination ? 'New in ' + uploadDestination : 'New'}
-                        aria-label="New"
-                        {...newAction}
-                    >
-                        <Plus />
-                        <span>New</span>
-                        <ChevronDown ref={arrow} />
-                    </Button>
+                    {(write || !uploadFiles) && (
+                        <Button
+                            tone="secondary"
+                            disabled={!canUpload}
+                            title={uploadDestination ? 'New in ' + uploadDestination : 'New'}
+                            aria-label="New"
+                            {...newAction}
+                        >
+                            <Plus />
+                            <span>New</span>
+                            <ChevronDown ref={arrow} />
+                        </Button>
+                    )}
                     <Button
                         disabled={storageFull || !canUpload}
                         title={
@@ -244,7 +251,7 @@ export function FileToolbar({
                         }
                         aria-label={uploadLabel}
                         aria-description={!canUpload ? 'This folder is read-only.' : undefined}
-                        {...trigger('upload')}
+                        {...(uploadFiles ? { onClick: uploadFiles } : trigger('upload'))}
                     >
                         <Upload />
                         <span className="truncate">

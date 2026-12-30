@@ -223,6 +223,14 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	check(e)
 	s.db.SetMaxOpenConns(8)
 	run(s.db, schema)
+	// Preserve existing saved URLs and stars as the personal library expands.
+	if s.exists("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='shared_favourites'") {
+		s.tx(func(t *sql.Tx) {
+			run(t, `INSERT INTO shared_library(id,uid,kind,fid,direct,link,label,folder,created)
+				SELECT id,uid,'favourites',fid,direct,link,label,folder,created FROM shared_favourites`)
+			run(t, "DROP TABLE shared_favourites")
+		})
+	}
 	if !s.exists("SELECT 1 FROM pragma_table_info('direct_shares') WHERE name='rights'") {
 		s.tx(func(t *sql.Tx) {
 			run(t, "ALTER TABLE direct_shares ADD COLUMN rights INTEGER NOT NULL DEFAULT 1")
@@ -230,6 +238,13 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 		})
 	}
 	run(s.db, "CREATE INDEX IF NOT EXISTS direct_via ON direct_shares(via)")
+	// Before Upload was separate, every folder editor could add files.
+	if !s.exists("SELECT 1 FROM settings WHERE key='direct_upload'") {
+		s.tx(func(t *sql.Tx) {
+			run(t, "UPDATE direct_shares SET rights=rights|? WHERE identity LIKE 'dir:%' AND rights & ? != 0", directUpload, directEdit)
+			run(t, "INSERT INTO settings VALUES('direct_upload','1')")
+		})
+	}
 	// Older public links have a four-bit CHECK constraint. Preserve their
 	// grants verbatim when making room for the opt-in review permission.
 	if s.exists("SELECT 1 FROM sqlite_schema WHERE name='share_permissions' AND sql LIKE '%BETWEEN 1 AND 15%'") {
@@ -283,6 +298,7 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	s.pruneRoutes()
 	s.linkRoutes()
 	s.directShareRoutes()
+	s.shareBrowserRoutes()
 	s.emailRoutes()
 	s.storageRoute("GET /api/v1/admin/overview", s.overview)
 	s.storageRoute("GET /api/v1/admin/storage", s.storageAnalysis)

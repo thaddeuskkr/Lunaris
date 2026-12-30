@@ -1,5 +1,13 @@
-import { useLayoutEffect, useRef, useState, type RefObject, type ReactNode } from 'react';
-import { api, ApiError, type Item } from './api';
+import {
+    useCallback,
+    useSyncExternalStore,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type RefObject,
+    type ReactNode,
+} from 'react';
+import { api, ApiError, bytes, type Item } from './api';
 import { gridWindows } from './motion';
 type Root = RefObject<HTMLDivElement | null>;
 
@@ -312,9 +320,55 @@ export function useBand(root: Root, props: BandProps) {
     }, [root, props.scope, props.disabled]);
 }
 
+// Keep a measurement with the loaded item even when its row scrolls out of
+// the window. A new listing gets its own permission-checked server snapshot.
+const measuredSizes = new WeakMap<Item, number>();
+const sizeListeners = new Map<string, Set<(folder: Item, size: number) => void>>();
+const sizeOrderListeners = new Set<(changed: Set<string>) => void>();
+
+export function recordFolderSize(folder: Item, size: number) {
+    const changed = itemSize(folder) !== size;
+    measuredSizes.set(folder, size);
+    sizeListeners.get(folder.ID)?.forEach((update) => update(folder, size));
+    return changed;
+}
+
+export function refreshSizeOrder(changed: Set<string>) {
+    if (changed.size) sizeOrderListeners.forEach((update) => update(changed));
+}
+
+export function useItemSize(item?: Item) {
+    const subscribe = useCallback(
+        (notify: () => void) => {
+            if (!item?.Dir) return () => {};
+            // Both panes can show the same folder with distinct item objects.
+            const update = (folder: Item, size: number) => {
+                if (folder.Path !== item.Path || folder.Modified !== item.Modified) return;
+                measuredSizes.set(item, size);
+                notify();
+            };
+            const listeners = sizeListeners.get(item.ID) ?? new Set();
+            sizeListeners.set(item.ID, listeners);
+            listeners.add(update);
+            return () => {
+                listeners.delete(update);
+                if (!listeners.size) sizeListeners.delete(item.ID);
+            };
+        },
+        [item],
+    );
+    const size = useSyncExternalStore(subscribe, () => item && itemSize(item));
+    return size === undefined ? undefined : bytes(size);
+}
+
+export function itemSize(item: Item) {
+    return item.Dir ? (measuredSizes.get(item) ?? item.FolderSize) : item.Size;
+}
+
 type Watched = {
     volume: string;
     path: string;
+    sort: string;
     revision?: string;
     items: Item[];
     paused: boolean;
@@ -323,11 +377,28 @@ type Watched = {
 export function useFolderWatch(root: Root, now: Watched) {
     const latest = useRef(now);
     latest.current = now;
+    // Re-fetch the ordered page once per Details calculation. A folder can
+    // move across a page boundary, including in a search with no watch.
+    useLayoutEffect(() => {
+        if (now.sort !== 'size') return;
+        const update = (changed: Set<string>) => {
+            const { items, refresh } = latest.current;
+            if (items.some((it) => changed.has(it.ID))) refresh();
+        };
+        sizeOrderListeners.add(update);
+        return () => {
+            sizeOrderListeners.delete(update);
+        };
+    }, [now.sort]);
     useLayoutEffect(() => {
         if (!now.revision || !now.volume) return;
         const controller = new AbortController();
         let timer = 0,
             busy = false;
+        // A reload disables the selection trigger, which would close the
+        // picker and cancel a selection that is still paging through results.
+        const interacting = () =>
+            document.querySelector('.selection-band,dialog[open],.file-select:popover-open');
         async function check() {
             if (document.hidden || busy || controller.signal.aborted) return;
             busy = true;
@@ -335,8 +406,7 @@ export function useFolderWatch(root: Root, now: Watched) {
             try {
                 const { paused, items, volume, path, revision } = latest.current;
                 const el = root.current;
-                if (!el?.clientHeight || paused || document.querySelector('.selection-band,dialog[open]'))
-                    return;
+                if (!el?.clientHeight || paused || interacting()) return;
                 const bounds = el.getBoundingClientRect();
                 const visible = [];
                 for (const row of el.querySelectorAll<HTMLElement>('[data-file-index]')) {
@@ -346,16 +416,22 @@ export function useFolderWatch(root: Root, now: Watched) {
                     const item = items[Number(row.dataset.fileIndex)];
                     if (item) {
                         const { Path, Size, Modified, Dir } = item;
-                        visible.push({ Path, Size, Modified, Dir });
+                        visible.push({
+                            Path,
+                            Size,
+                            Modified,
+                            Dir,
+                            FolderSize: Dir ? itemSize(item) : undefined,
+                        });
                     }
                 }
                 const data = await api<{ changed: boolean }>(
                     '/files/changes',
-                    { volume, path, revision, visible },
+                    { volume, path, revision, visible, watchSizes: true },
                     'POST',
                     controller.signal,
                 );
-                if (data.changed && !controller.signal.aborted && !latest.current.paused)
+                if (data.changed && !controller.signal.aborted && !latest.current.paused && !interacting())
                     latest.current.refresh();
             } catch (e) {
                 if (!controller.signal.aborted && e instanceof ApiError && [403, 404].includes(e.status))

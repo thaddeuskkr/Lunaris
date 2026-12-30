@@ -1,7 +1,7 @@
 import { queueJob } from './Jobs';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowUp, ArchiveRestore, Folder, File, TriangleAlert } from 'lucide-react';
-import { api, parentPath, bytes, message, type Item } from './api';
+import { fileURL, api, parentPath, bytes, message, type Item } from './api';
 import { Button, Icon } from './controls';
 import { FileLabel } from './FileLabel';
 import './archive.css';
@@ -55,7 +55,7 @@ export function ArchivePreview({
     const prefix = useId();
     useEffect(() => {
         const c = new AbortController();
-        api<Manifest>(base + '/entries', undefined, 'GET', c.signal)
+        api<Manifest>(fileURL(file, '/entries'), undefined, 'GET', c.signal)
             .then(setInfo)
             .catch((e) => {
                 if (!c.signal.aborted) fail(message(e));

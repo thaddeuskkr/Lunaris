@@ -206,6 +206,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 		require(v.permits(p, List|Read), 403, "Read access required")
 		photos.selection = newPhotoSelection(by, strings.TrimSpace(q.Get("value")))
 	}
+	// Resolve the same totals for display and sorting. The optional hidden
+	// filter changes the listing, not the caller's visibility in Details.
+	if !dirs && photos.selection == nil && q.Get("sort") == "size" {
+		photos.sortSizes = func(batch []item) { s.annotateFolderSizes(u.ID, access, batch) }
+	}
 	indexed := !dirs && (advanced || q.Get("q") != "") && s.indexAvailable(v.ID)
 	if indexed && q.Get("cursor") == "" {
 		valid(p)
@@ -237,8 +242,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	folderID := s.listingIDs(r.Context(), v, u.ID, p, page, dirs)
 	if !dirs && photos.selection == nil {
-		// The hidden-files toggle filters the listing, not the Details measurement.
-		s.sizes.annotate(u.ID, access, page)
+		if photos.sortSizes == nil {
+			s.annotateFolderSizes(u.ID, access, page)
+		}
 		s.media.disk.prioritize(v.ID, page)
 	}
 	respond(w, object{"items": page, "cursor": cursor, "total": total, "folderID": folderID, "revision": revision, "rights": v.rightsAt(p)})
@@ -299,6 +305,7 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 	q := r.URL.Query()
 
 	order, desc := q.Get("sort"), q.Get("desc") == "1"
+	sortFolders := photos != nil && photos.sortSizes != nil
 	compare := func(a, b *item) int {
 		if a.Dir != b.Dir {
 			if a.Dir {
@@ -325,7 +332,20 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 		case "modified":
 			c = cmp.Compare(a.Modified, b.Modified)
 		case "size":
-			c = cmp.Compare(a.Size, b.Size)
+			if a.Dir && sortFolders {
+				// Pending totals follow all known sizes in either direction.
+				if (a.FolderSize == nil) != (b.FolderSize == nil) {
+					if a.FolderSize == nil {
+						return 1
+					}
+					return -1
+				}
+				if a.FolderSize != nil {
+					c = cmp.Compare(*a.FolderSize, *b.FolderSize)
+				}
+			} else {
+				c = cmp.Compare(a.Size, b.Size)
+			}
 		case "type":
 			c = cmp.Compare(path.Ext(a.Name), path.Ext(b.Name))
 		}
@@ -357,20 +377,30 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 			best.trim()
 		}
 	}
-	if photos.scan() {
-		// Filter before counting and cursor comparison. Limit transient photo
-		// data independently of the size of the folder or recursive result.
+	scanPhotos := photos.scan()
+	if scanPhotos || sortFolders {
+		// Resolve sort keys and filters before cursor comparison and trimming.
+		// Batch folder lookups without retaining the whole listing.
 		batch := make([]item, 0, 512)
 		flush := func() {
-			photos.s.loadMarkings(r.Context(), v, photos.uid, batch, photos.dates)
+			if scanPhotos {
+				photos.s.loadMarkings(r.Context(), v, photos.uid, batch, photos.dates)
+			}
+			if sortFolders {
+				photos.sortSizes(batch)
+			}
 			for _, it := range batch {
-				if photos.matches(it) && (photos.selection == nil || photos.selection.include(it)) {
+				if !scanPhotos || photos.matches(it) && (photos.selection == nil || photos.selection.include(it)) {
 					accept(it)
 				}
 			}
 			batch = batch[:0]
 		}
 		walk(func(it item) {
+			if !scanPhotos && !it.Dir {
+				accept(it)
+				return
+			}
 			batch = append(batch, it)
 			if len(batch) == cap(batch) {
 				flush()

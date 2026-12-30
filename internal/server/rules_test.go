@@ -31,6 +31,10 @@ func TestFolderRestrictions(t *testing.T) {
 	waitForIndex(f, "SELECT 1 FROM file_index WHERE vid=? AND content<>'' GROUP BY vid HAVING count(*)=3", f.vid)
 	f.cookie = f.call("POST", "login", object{"name": "editor", "password": "a valid password"}, 200).Result().Cookies()[0].Value
 	editor := f.cookie
+	size := "size?volume=" + f.vid + "&path=Area"
+	if f.call("GET", size, nil, 200).Body.String() != "12\n" {
+		t.Fatal("expected all files before applying restrictions")
+	}
 	id := f.post("uploads", f.upload("Area/Café/book", []byte("ok")))
 	f.cookie = admin
 	rules := driveRules{HideHidden: true, Folders: []folderRule{{Principal: group, Path: "AREA/Cafe\u0301", Rights: 0}, {Principal: uid, Path: "Area/public", Rights: List | Read | Write | Move | Share}}}
@@ -76,6 +80,9 @@ func TestFolderRestrictions(t *testing.T) {
 	f.restart()
 	f.call("GET", "files/"+secret, nil, 200)
 	f.cookie = editor
+	if f.call("GET", size, nil, 200).Body.String() != "4\n" {
+		t.Fatal("reused a folder size from before access was restricted")
+	}
 	f.call("GET", route, nil, 403)
 	f.call("GET", target+"Area", nil, 403)
 	f.call("POST", "rules/preview", preview, 403)

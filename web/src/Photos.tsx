@@ -143,7 +143,9 @@ function FileTags({ items, edit, guest }: { items: Item[]; edit: EditMarkings; g
                 <small>
                     {guest
                         ? 'The sender has read-only access to these tags.'
-                        : 'Write access required to edit shared tags.'}
+                        : items[0].shared
+                          ? 'Shared tags are read-only.'
+                          : 'Write access required to edit shared tags.'}
                 </small>
             )}
             {canTag && <small>Separate tags with commas.</small>}
@@ -191,7 +193,7 @@ export function ViewerMarkings({ file, edit }: { file: Item; edit: EditMarkings 
                     <h2>{label}</h2>
                     <Icon icon={X} label="Close markings" onClick={close} />
                 </div>
-                <MarkingEditor items={[file]} edit={edit} />
+                <MarkingEditor items={[file]} edit={edit} guest={file.shared?.review} />
             </div>
         </div>
     );
@@ -316,8 +318,13 @@ export function MarkingEditor({
             </div>
             {!viewer && !canColour && (
                 <small>
-                    Write access required to edit shared{' '}
-                    {photos ? 'flags and colour labels' : 'colour labels'}.
+                    {items[0].shared
+                        ? 'Shared ' +
+                          (photos ? 'flags and colour labels' : 'colour labels') +
+                          ' are read-only.'
+                        : 'Write access required to edit shared ' +
+                          (photos ? 'flags and colour labels' : 'colour labels') +
+                          '.'}
                 </small>
             )}
             {viewer && (guest || first.SharedFlags) && (

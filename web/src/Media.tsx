@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ListMusic, Music, Play } from 'lucide-react';
-import { api, base, join, kind, message, type Item } from './api';
+import { scopedFile, fileURL, api, base, join, kind, message, type Item } from './api';
 import { Button } from './controls';
 import { engine } from './engine';
 import './media.css';
@@ -43,10 +43,6 @@ export function clock(seconds: number) {
         .join(':');
 }
 
-export function mediaPath(file: Item) {
-    return '/files/' + file.ID;
-}
-
 export function useMedia<T>(url: string): { data?: T; error?: string } {
     const [state, set] = useState<{ url: string; data?: T; error?: string }>();
     useEffect(() => {
@@ -66,7 +62,7 @@ export function useMedia<T>(url: string): { data?: T; error?: string } {
 }
 
 export function useMetadata(file: Item) {
-    return useMedia<Metadata>(mediaPath(file) + '/metadata?v=' + file.Modified);
+    return useMedia<Metadata>(fileURL(file, '/metadata?v=' + file.Modified));
 }
 
 export function createPlaylist(name: string, tracks: Item[], path: string, volume: string) {
@@ -175,7 +171,7 @@ export function VideoPreview({ file, play }: { file: Item; play: Play }) {
                     ref={video}
                     preload="metadata"
                     autoPlay={converted}
-                    src={base + mediaPath(file) + (converted ? '/stream' : '?preview')}
+                    src={base + fileURL(file, converted ? '/stream' : '?preview')}
                     onError={() => fail(true)}
                 />
             )}
@@ -212,11 +208,13 @@ export function VideoPreview({ file, play }: { file: Item; play: Play }) {
 
 export function PlaylistPreview({ file, play }: { file: Item; play: Play }) {
     const { data, error } = useMedia<{ tracks: Item[]; skipped: number }>(
-        mediaPath(file) + '/playlist?v=' + file.Modified,
+        fileURL(file, '/playlist?v=' + file.Modified),
     );
     if (error) return <p role="alert">{error}</p>;
     if (!data) return <p role="status">Opening playlist…</p>;
-    const { tracks, skipped } = data;
+    const { skipped } = data;
+    const shared = file.shared;
+    const tracks = shared ? data.tracks.map((item) => scopedFile(item, shared)) : data.tracks;
     return (
         <section className="playlist-preview" aria-label="Playlist">
             <div className="between">

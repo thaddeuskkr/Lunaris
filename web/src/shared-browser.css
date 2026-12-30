@@ -1,0 +1,124 @@
+.shared-browser {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    flex-direction: column;
+    outline: none;
+}
+.shared-mode {
+    white-space: nowrap;
+}
+.shared-browser .guest-results {
+    max-height: 30dvh;
+    flex-shrink: 0;
+    overflow: auto;
+    margin: 0 0 1rem;
+}
+.share-notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1rem;
+    margin: auto;
+    max-width: min(100%, 30rem);
+    padding: var(--page-gutter);
+    overflow: auto;
+    overflow-wrap: anywhere;
+}
+.share-notice p {
+    color: var(--muted);
+}
+.share-notice .upload-symbol {
+    width: 3rem;
+    height: 3rem;
+    color: var(--link);
+}
+.shared-warning {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--error);
+    padding-inline: var(--page-gutter);
+}
+.shared-selection-actions {
+    margin-inline-start: auto;
+    display: flex;
+    gap: 0.25rem;
+}
+@container (max-width: 25rem) {
+    .shared-selection-actions {
+        gap: 0;
+    }
+}
+.shared-star svg {
+    transform-origin: center;
+}
+.shared-star[aria-pressed='true'] {
+    color: var(--link);
+}
+.received-row:has(.shared-star) {
+    column-gap: 0.25rem;
+}
+.received-rights,
+.received-item time {
+    font-size: var(--label-size);
+    color: var(--muted);
+}
+.received-item .file-label {
+    flex-wrap: nowrap;
+}
+.received-item .file-label > span:nth-child(2) {
+    flex: none;
+    max-width: 55%;
+}
+.received-rights {
+    flex: 0 1 32%;
+}
+.received-item small {
+    display: flex;
+    gap: 0.25rem;
+    white-space: nowrap;
+}
+.received-summary {
+    display: none;
+}
+.received-item time {
+    font-variant-numeric: tabular-nums;
+}
+.shared-browser .create-actions:has(> :only-child) {
+    grid-template-columns: 1fr;
+}
+@media (max-width: 600px) {
+    .shared-browser .viewer-heading .file-label {
+        flex-wrap: wrap;
+    }
+    .shared-browser .viewer-heading h1 .file-label > span:nth-child(2) {
+        max-width: 100%;
+    }
+}
+@media (max-width: 42rem) {
+    .received-item time {
+        display: none;
+    }
+    .received-rights {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .received-summary {
+        display: block;
+        flex: none;
+    }
+    .shared-browser .heading {
+        gap: 0.25rem;
+    }
+    .shared-browser .heading h1 {
+        font-size: 1.5rem;
+    }
+    .shared-mode {
+        font-size: 0.875rem;
+    }
+}

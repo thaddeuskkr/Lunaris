@@ -61,12 +61,22 @@ func rememberItems(t *sql.Tx, uid string, ids ...string) {
 	first := time.Now().UnixNano() - int64(len(ids)-1)
 	run(t, `INSERT OR REPLACE INTO recently_used
 		SELECT u.id,a.value,?+a.key FROM users u,json_each(?) a WHERE u.id=? ORDER BY a.key`, first, jsonText(ids), uid)
-	run(t, "DELETE FROM recently_used WHERE rowid IN (SELECT rowid FROM recently_used WHERE uid=? ORDER BY touched DESC LIMIT -1 OFFSET 100)", uid)
+	trimRecent(t, uid)
+}
+
+// Both writes run in the same transaction. Removing anything outside the
+// first 100 leaves the same first 100 for the second delete.
+func trimRecent(t *sql.Tx, uid string) {
+	const older = `(SELECT fid AS id,0 AS shared,touched AS at FROM recently_used WHERE uid=?1
+		UNION ALL SELECT id,1,created FROM shared_library WHERE uid=?1 AND kind='recent'
+		ORDER BY at DESC,shared,id LIMIT -1 OFFSET 100)`
+	run(t, "DELETE FROM recently_used WHERE uid=?1 AND fid IN (SELECT id FROM "+older+" WHERE shared=0)", uid)
+	run(t, "DELETE FROM shared_library WHERE uid=?1 AND kind='recent' AND id IN (SELECT id FROM "+older+" WHERE shared=1)", uid)
 }
 
 func (s *Server) libraryRoutes() {
 	s.storageRoute("GET /api/v1/recent", func(w http.ResponseWriter, r *http.Request, u user) {
-		s.savedItems(w, r, u, s.rows("SELECT f.id,f.vid,f.path FROM recently_used a JOIN files f ON a.fid=f.id WHERE a.uid=? ORDER BY a.touched DESC", u.ID))
+		s.savedItems(w, r, u, s.rows("SELECT f.id,f.vid,f.path,a.touched AS created FROM recently_used a JOIN files f ON a.fid=f.id WHERE a.uid=? ORDER BY a.touched DESC", u.ID), "recent", "")
 	})
 	s.storageRoute("POST /api/v1/recent", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct {
@@ -86,11 +96,18 @@ func (s *Server) libraryRoutes() {
 		respond(w, true)
 	})
 	s.route("DELETE /api/v1/recent", func(w http.ResponseWriter, r *http.Request, u user) {
-		run(s.db, "DELETE FROM recently_used WHERE uid=?", u.ID)
+		s.tx(func(t *sql.Tx) {
+			run(t, "DELETE FROM recently_used WHERE uid=?", u.ID)
+			run(t, "DELETE FROM shared_library WHERE uid=? AND kind='recent'", u.ID)
+		})
 		respond(w, true)
 	})
 	s.route("DELETE /api/v1/recent/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
-		run(s.db, "DELETE FROM recently_used WHERE uid=? AND fid=?", u.ID, r.PathValue("id"))
+		if id, shared := strings.CutPrefix(r.PathValue("id"), "shared:"); shared {
+			run(s.db, "DELETE FROM shared_library WHERE uid=? AND kind='recent' AND id=?", u.ID, id)
+		} else {
+			run(s.db, "DELETE FROM recently_used WHERE uid=? AND fid=?", u.ID, id)
+		}
 		respond(w, true)
 	})
 	s.storageRoute("GET /api/v1/collections", func(w http.ResponseWriter, r *http.Request, u user) {
@@ -128,8 +145,8 @@ func (s *Server) libraryRoutes() {
 	s.storageRoute("GET /api/v1/collections/{id}/items", func(w http.ResponseWriter, r *http.Request, u user) {
 		id := r.PathValue("id")
 		require(s.exists("SELECT 1 FROM collections WHERE uid=? AND id=? AND search IS NULL", u.ID, id), 404, "Collection unavailable")
-		s.savedItems(w, r, u, s.rows(`SELECT f.id,f.vid,f.path FROM collection_items a JOIN files f ON a.fid=f.id JOIN collections c ON c.id=a.collection
-    WHERE c.uid=? AND a.collection=? ORDER BY a.created DESC,f.path`, u.ID, id))
+		s.savedItems(w, r, u, s.rows(`SELECT f.id,f.vid,f.path,a.created FROM collection_items a JOIN files f ON a.fid=f.id JOIN collections c ON c.id=a.collection
+    WHERE c.uid=? AND a.collection=? ORDER BY a.created DESC,f.path`, u.ID, id), "collection", id)
 	})
 	s.storageRoute("PUT /api/v1/collections/{id}/items", func(w http.ResponseWriter, r *http.Request, u user) {
 		var in struct {
@@ -153,14 +170,38 @@ func (s *Server) libraryRoutes() {
 func changeMembers(t *sql.Tx, id string, ids []string, remove bool) {
 	for _, fid := range ids {
 		if remove {
-			run(t, "DELETE FROM collection_items WHERE collection=? AND fid=?", id, fid)
+			if entry, shared := strings.CutPrefix(fid, "shared:"); shared {
+				run(t, "DELETE FROM shared_library WHERE collection=? AND id=?", id, entry)
+			} else {
+				run(t, "DELETE FROM collection_items WHERE collection=? AND fid=?", id, fid)
+			}
 		} else {
 			run(t, "INSERT OR IGNORE INTO collection_items VALUES(?,?,?)", id, fid, now())
 		}
 	}
+	checkCollectionLimit(t, id)
+}
+
+func checkCollectionLimit(t *sql.Tx, id string) {
 	var n int
-	check(t.QueryRow("SELECT count(*) FROM collection_items WHERE collection=?", id).Scan(&n))
+	check(t.QueryRow("SELECT (SELECT count(*) FROM collection_items WHERE collection=?1)+(SELECT count(*) FROM shared_library WHERE collection=?1)", id).Scan(&n))
 	require(n <= 500, 409, "Each collection holds up to 500 items")
+}
+
+func (s *Server) collectionName(uid, id, value string) string {
+	name := strings.TrimSpace(value)
+	require(name != "" && utf8.RuneCountInString(name) <= 80 && strings.IndexFunc(name, unicode.IsControl) < 0 && !strings.EqualFold(name, "Favourites") && !strings.EqualFold(name, "Recent"), 400, "Choose a unique name of up to 80 characters")
+	require(!s.exists("SELECT 1 FROM collections WHERE uid=? AND name=? AND id<>?", uid, name, id), 409, "This name is already in use")
+	return name
+}
+
+func newCollection(t *sql.Tx, uid, name string, vid, folder, spec any) string {
+	var n int
+	check(t.QueryRow("SELECT count(*) FROM collections WHERE uid=?", uid).Scan(&n))
+	require(n < 100, 409, "Remove a collection or smart folder before adding another")
+	id := token()
+	run(t, "INSERT INTO collections(id,uid,name,vid,folder,search) VALUES(?,?,?,?,?,?)", id, uid, name, vid, folder, spec)
+	return id
 }
 
 func (s *Server) saveCollection(w http.ResponseWriter, r *http.Request, u user) {
@@ -170,12 +211,10 @@ func (s *Server) saveCollection(w http.ResponseWriter, r *http.Request, u user) 
 		Search                 *savedSearch
 	}
 	decode(r, &in)
-	name := strings.TrimSpace(in.Name)
-	require(name != "" && utf8.RuneCountInString(name) <= 80 && strings.IndexFunc(name, unicode.IsControl) < 0 && !strings.EqualFold(name, "Favourites") && !strings.EqualFold(name, "Recent"), 400, "Choose a unique name of up to 80 characters")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	name := s.collectionName(u.ID, in.ID, in.Name)
 	require(len(in.IDs) <= 500 && (len(in.IDs) == 0 || in.Search == nil && in.ID == ""), 400, "Choose up to 500 items for a new collection")
-	require(!s.exists("SELECT 1 FROM collections WHERE uid=? AND name=? AND id<>?", u.ID, name, in.ID), 409, "This name is already in use")
 	s.checkLibraryItems(u, in.IDs)
 	var spec, vid, folder any
 	if in.Search != nil {
@@ -200,11 +239,7 @@ func (s *Server) saveCollection(w http.ResponseWriter, r *http.Request, u user) 
 			require(n == 1, 404, "Collection unavailable")
 			return
 		}
-		var n int
-		check(t.QueryRow("SELECT count(*) FROM collections WHERE uid=?", u.ID).Scan(&n))
-		require(n < 100, 409, "Remove a collection or smart folder before adding another")
-		id = token()
-		run(t, "INSERT INTO collections(id,uid,name,vid,folder,search) VALUES(?,?,?,?,?,?)", id, u.ID, name, vid, folder, spec)
+		id = newCollection(t, u.ID, name, vid, folder, spec)
 		changeMembers(t, id, in.IDs, false)
 	})
 	respond(w, object{"id": id})

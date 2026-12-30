@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,4 +131,169 @@ func TestIndexVisibility(t *testing.T) {
 		t.Fatal("detached index survived")
 	}
 	f.call("GET", "index?volume="+f.vid, nil, 403)
+}
+
+func TestIndexedFolderSizesRespectList(t *testing.T) {
+	f := setup(t)
+	admin := f.cookie
+	group := f.post("admin/group", object{"name": "Team"})
+	uid := f.post("admin/user", object{"name": "member", "password": "a valid password", "groups": []string{group}})
+	f.post("admin/grant", object{"principal": uid, "id": f.vid, "rights": List | Read})
+	for _, folder := range []string{"Art/.archive", "Art/Café/Private", "Art/Café2"} {
+		check(os.MkdirAll(f.file(folder), 0700))
+	}
+	for i, name := range []string{"Art/open", "Art/Café2/a", "Art/note", "Art/.dot", "Art/.archive/b", "Art/Café/a", "Art/Café/Private/b"} {
+		check(os.WriteFile(f.file(name), make([]byte, 1<<i), 0600))
+	}
+	route := "rules?volume=" + f.vid
+	rules := driveRules{HideHidden: true, Folders: []folderRule{
+		{Principal: group, Path: "ART/Cafe\u0301", Rights: 0},
+		{Principal: uid, Path: "Art/Café/Private", Rights: 0},
+		{Principal: uid, Path: "Art/note", Rights: 0},
+		{Principal: uid, Path: "Art/Café2", Rights: List},
+	}}
+	f.call("PUT", route, rules, 200)
+	f.s.indexPass(t.Context(), map[string]bool{f.vid: true})
+	list := func(query string) item {
+		t.Helper()
+		var page struct{ Items []item }
+		check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+query, nil, 200).Body.Bytes(), &page))
+		if len(page.Items) != 1 || page.Items[0].Name != "Art" {
+			t.Fatal(page)
+		}
+		return page.Items[0]
+	}
+	assertSize := func(it item, want int64) {
+		t.Helper()
+		if it.FolderSize == nil || *it.FolderSize != want {
+			t.Fatalf("wrong size for %q, expected %d: %s", it.Path, want, jsonText(it))
+		}
+	}
+	assertSize(list("&hidden=0"), 127)
+	f.cookie = f.call("POST", "login", object{"name": "member", "password": "a valid password"}, 200).Result().Cookies()[0].Value
+	member := f.cookie
+	art := list("")
+	assertSize(art, 3)
+	assertSize(list("&q=art&kind=folder"), 3)
+	f.call("PUT", "favourites", object{"ids": []string{art.ID}}, 200)
+	var saved []struct{ Item item }
+	check(json.Unmarshal(f.call("GET", "favourites", nil, 200).Body.Bytes(), &saved))
+	if len(saved) != 1 {
+		t.Fatal(saved)
+	}
+	assertSize(saved[0].Item, 3)
+	var sizes sizeSummary
+	check(json.Unmarshal(f.call("GET", "size?volume="+f.vid+"&path=Art&details", nil, 200).Body.Bytes(), &sizes))
+	if sizes.Bytes != 3 || sizes.Files != 2 || sizes.Folders != 1 || f.s.exists("SELECT 1 FROM folder_sizes") {
+		t.Fatalf("Details should reuse only listable entries: %+v", sizes)
+	}
+	f.call("GET", "size?volume="+f.vid+"&path=Art/Caf%C3%A9", nil, 403)
+	// Membership changes take effect immediately, even before another scan.
+	f.cookie = admin
+	f.post("admin/user", object{"id": uid, "name": "member", "groups": []string{}})
+	f.cookie = member
+	assertSize(list(""), 35)
+	// A new restriction must never expose a total from an unsplit index.
+	f.cookie = admin
+	rules.Revision = 1
+	rules.Folders = append(rules.Folders, folderRule{Principal: uid, Path: "Art/open"})
+	f.call("PUT", route, rules, 200)
+	f.cookie = member
+	if it := list(""); it.FolderSize != nil {
+		assertSize(it, 34)
+	}
+	f.s.indexPass(t.Context(), map[string]bool{f.vid: true})
+	assertSize(list(""), 34)
+	f.cookie = admin
+	assertSize(list(""), 127)
+
+	// The same folders must sort differently for the two viewers.
+	check(os.Mkdir(f.file("Artist"), 0700))
+	check(os.WriteFile(f.file("Artist/data"), make([]byte, 50), 0600))
+	f.s.indexPass(t.Context(), map[string]bool{f.vid: true})
+	for _, q := range []string{"&hidden=0", "&kind=folder&q=art"} {
+		for cookie, first := range map[string]string{admin: "Artist", member: "Art"} {
+			f.cookie = cookie
+			var page struct{ Items []item }
+			check(json.Unmarshal(f.call("GET", "files?volume="+f.vid+"&sort=size"+q, nil, 200).Body.Bytes(), &page))
+			if len(page.Items) != 2 || page.Items[0].Name != first {
+				t.Fatalf("expected %s first for %q: %s", first, q, jsonText(page.Items))
+			}
+		}
+	}
+}
+
+func TestFolderSizeSort(t *testing.T) {
+	f := setup(t)
+	// Equal zero-byte folders straddle a page boundary in both directions.
+	var known []string
+	for i := range pageSize + 1 {
+		known = append(known, fmt.Sprintf("top-empty-%03d", i))
+	}
+	known = append(known, "top-small", "top-big")
+	const pending = "top-absent"
+	for _, name := range append(slices.Clone(known), pending) {
+		check(os.Mkdir(f.file(name), 0700))
+	}
+	for name, size := range map[string]int{"top-small/data": 1, "top-big/data": 20, "top-z": 0, "top-a": 2} {
+		check(os.WriteFile(f.file(name), make([]byte, size), 0600))
+	}
+	f.call("POST", "index", object{"volume": f.vid}, 200)
+	waitForIndex(f, "SELECT 1 FROM indexed_sizes WHERE vid=? AND path=?", f.vid, pending)
+	f.s.invalidateFolderSizes(f.vid, pending)
+	files := []string{"top-z", "top-a"}
+	for desc := range 2 {
+		want := append(slices.Clone(known), pending)
+		want = append(want, files...)
+		for _, query := range []string{"", "&q=top-&exclude=skip", "&q=top-&exclude=skip&hideRaw=1"} {
+			base := fmt.Sprintf("files?volume=%s&sort=size&desc=%d%s", f.vid, desc, query)
+			var got []string
+			var cursor string
+			for {
+				var page struct {
+					Items  []item
+					Cursor string
+					Total  int
+				}
+				check(json.Unmarshal(f.call("GET", base+"&cursor="+url.QueryEscape(cursor), nil, 200).Body.Bytes(), &page))
+				if page.Total != len(want) || len(page.Items) != min(pageSize, len(want)-len(got)) || len(page.Items) == 0 {
+					t.Fatalf("%s: total %d, page length %d after %d entries", base, page.Total, len(page.Items), len(got))
+				}
+				for _, it := range page.Items {
+					got = append(got, it.Name)
+				}
+				cursor = page.Cursor
+				if cursor == "" {
+					break
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("%s: wrong size order: %v", base, got)
+			}
+		}
+		slices.Reverse(known)
+		slices.Reverse(files)
+	}
+	if f.s.exists("SELECT 1 FROM folder_sizes") {
+		t.Fatal("sorting should never measure a folder")
+	}
+}
+
+func TestSizeInventoryConcurrentChanges(t *testing.T) {
+	// A changed file invalidates its ancestors. Removing a parent also
+	// excludes any descendants already visited under the old name.
+	var tree sizeInventory
+	tree.invalidate([]string{"", "a", "a/b", "a/b/file"}, "a/b/file", true)
+	tree.invalidate([]string{"", "a", "a/old"}, "a/old", true)
+	tree.invalidate([]string{"", "a", "a/old", "a/old/other"}, "a/old/other", true)
+	for _, path := range []string{"", "a", "a/b", "a/old", "a/old/deep/child"} {
+		if !tree.stale(path) {
+			t.Fatalf("would publish stale total for %q", path)
+		}
+	}
+	for _, path := range []string{"b", "a/b/keep", "a/older", "a/sibling/deep"} {
+		if tree.stale(path) {
+			t.Fatalf("would discard unchanged total for %q", path)
+		}
+	}
 }

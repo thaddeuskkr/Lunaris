@@ -315,6 +315,7 @@ export function SecondPane({
     useFolderWatch(listing, {
         volume: id,
         path,
+        sort,
         revision: page?.revision,
         items,
         paused: !!(loading || editing || failure || q || filters || menu),

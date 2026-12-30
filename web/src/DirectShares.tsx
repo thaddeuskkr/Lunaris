@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ArrowUpRight,
     Check,
     ChevronRight,
     ChevronDown,
@@ -8,19 +7,23 @@ import {
     Globe,
     RefreshCw,
     Search,
+    Star,
     UserRoundPlus,
     X,
 } from 'lucide-react';
-import { api, base, message, params, type Item } from './api';
+import { api, base, message, params, setSharedFavourite, type Item } from './api';
 import { Button, Icon, LoadError } from './controls';
 import { Avatar, FileIcon } from './ui';
+import { FileLabel } from './FileLabel';
 import { Reveal } from './Reveal';
-import { fadeIn } from './motion';
+import { fadeIn, play } from './motion';
+import type { Workspace } from './navigation';
 import { useConfirmation } from './Confirmation';
 
 type Person = { name: string; username: string; email: string };
 type Match = Person & { id: string };
 export type Grant = {
+    favourite?: boolean;
     rights: number;
     pending: boolean;
     delegated: boolean;
@@ -60,18 +63,34 @@ function PersonLabel({ person }: { person: Person }) {
 
 const permissions = [
     [1, 'View', 'Open and download'],
-    [2, 'Edit', 'Replace content and add files or folders'],
+    [32, 'Upload', 'Add new files and folders'],
+    [2, 'Edit', 'Edit or replace existing files and change shared markings'],
     [4, 'Move', 'Rename or move within shared locations'],
     [8, 'Delete', 'Remove the original for everyone'],
     [16, 'Share', 'Give other accounts access within these permissions'],
 ] as const;
 
 export function shareRights(drive: number) {
-    return 1 | 16 | ((drive & 12) === 12 ? 2 : 0) | ((drive & 36) === 36 ? 4 : 0) | (drive & 8);
+    return (
+        1 |
+        16 |
+        (drive & 4 ? 32 : 0) |
+        ((drive & 12) === 12 ? 2 : 0) |
+        ((drive & 36) === 36 ? 4 : 0) |
+        (drive & 8)
+    );
 }
 
-function permissionNames(rights: number) {
+export function permissionNames(rights: number) {
     return permissions.filter(([bit]) => rights & bit).map(([, label]) => label);
+}
+
+export function accessLabel(rights: number) {
+    if (rights === 32) return 'Upload only';
+    if (rights === 1) return 'View only';
+    if (rights === 33) return 'View and upload';
+    if (rights & 2) return 'Can edit';
+    return 'View + ' + (permissionNames(rights).length - 1);
 }
 
 function Ownership({
@@ -209,11 +228,13 @@ function PersonAccess({
                             set(rights);
                         }}
                     >
-                        {names.length === 1
-                            ? 'View'
-                            : names.length === 2
-                              ? names[1]
-                              : 'View + ' + (names.length - 1)}
+                        {value === 32
+                            ? 'Upload only'
+                            : names.length === 1
+                              ? names[0]
+                              : names.length === 2
+                                ? names[1]
+                                : 'View + ' + (names.length - 1)}
                         <ChevronDown />
                     </Button>
                 ) : (
@@ -227,24 +248,40 @@ function PersonAccess({
                         <legend className="sr-only">Permissions for {person.name}</legend>
                         {permissions.map(
                             ([bit, title, help]) =>
-                                (available & bit) !== 0 && (
+                                (available & bit) !== 0 &&
+                                (bit !== 32 || folder) && (
                                     <label key={bit}>
                                         <input
                                             type="checkbox"
                                             aria-label={title}
                                             checked={!!(value & bit)}
-                                            disabled={bit === 1}
-                                            onChange={() => (change || set)(value ^ bit)}
+                                            disabled={
+                                                bit === 1
+                                                    ? !folder || !(available & 32)
+                                                    : bit === 32
+                                                      ? value === 32
+                                                      : !(value & 1)
+                                            }
+                                            onChange={() =>
+                                                (change || set)(bit === 1 && value & 1 ? 32 : value ^ bit)
+                                            }
                                         />
                                         <span>
                                             {title}
                                             <small className="block">
-                                                {bit === 2 && !folder ? 'Replace file contents' : help}
+                                                {bit === 1 && folder && available & 32
+                                                    ? 'Open and download. Turn off for upload only.'
+                                                    : help}
                                             </small>
                                         </span>
                                     </label>
                                 ),
                         )}
+                        <Reveal open={value === 32} className="disclosure">
+                            <small className="block muted" role="status">
+                                Upload only. This person can add items without seeing the folder contents.
+                            </small>
+                        </Reveal>
                         {row?.delegated && (
                             <small>
                                 Saving makes this person’s access independent of the person who shared it.
@@ -272,7 +309,9 @@ function PersonAccess({
                             </div>
                         )}
                     </fieldset>
-                    {row?.canTransfer && !row.pending && reload && <Ownership row={row} reload={reload} />}
+                    {row?.canTransfer && !!(rights & 1) && !row.pending && reload && (
+                        <Ownership row={row} reload={reload} />
+                    )}
                 </div>
             </Reveal>
             {row?.pending && reload && <Ownership row={row} reload={reload} />}
@@ -297,7 +336,7 @@ function useShares<T>(endpoint: string) {
             });
         return () => controller.abort();
     }, [endpoint, version]);
-    return { rows, error, reload: () => refresh((n) => n + 1) };
+    return { rows, set, error, reload: () => refresh((n) => n + 1) };
 }
 
 function RemoveShare({
@@ -391,8 +430,65 @@ export function SentShares({ inbox }: { inbox: ReactNode }) {
     );
 }
 
-export function SharedWithMe({ query, back }: { query: string; back: ReactNode }) {
-    const { rows, error, reload } = useShares<Grant>('/direct-shares');
+export function SharedStar({
+    name,
+    active,
+    disabled,
+    toggle,
+}: {
+    name?: string;
+    active: boolean;
+    disabled: boolean;
+    toggle: () => void;
+}) {
+    const icon = useRef<SVGSVGElement>(null);
+    const label = active ? 'Remove from favourites' : 'Add to favourites';
+    return (
+        <Button
+            tone="quiet"
+            className="icon-btn shared-star"
+            title={label}
+            aria-label={name ? label + ' · ' + name : label}
+            aria-pressed={active}
+            disabled={disabled}
+            onClick={() => {
+                if (icon.current)
+                    void play(icon.current, { transform: ['scale(1)', 'scale(0.8)', 'scale(1)'] }, 0.2);
+                toggle();
+            }}
+        >
+            <Star ref={icon} fill={active ? 'currentColor' : 'none'} />
+        </Button>
+    );
+}
+
+export function SharedWithMe({
+    query,
+    back,
+    link,
+}: {
+    query: string;
+    back: ReactNode;
+    link: Workspace['link'];
+}) {
+    const { rows, set, error, reload } = useShares<Grant>('/direct-shares');
+    const reveal = useRef(history.state?.entity);
+    const [pending, busy] = useState('');
+    const [failure, fail] = useState('');
+    async function toggle(row: Grant) {
+        busy(row.id);
+        fail('');
+        try {
+            await setSharedFavourite('/direct-shares/' + row.id, [''], !!row.favourite);
+            set((current) =>
+                current?.map((it) => (it.id === row.id ? { ...it, favourite: !row.favourite } : it)),
+            );
+        } catch (e) {
+            fail(message(e));
+        } finally {
+            busy('');
+        }
+    }
     const term = query.trim().toLowerCase();
     const visible = rows?.filter(
         (row) => row.name.toLowerCase().includes(term) || account(row.person).toLowerCase().includes(term),
@@ -407,6 +503,7 @@ export function SharedWithMe({ query, back }: { query: string; back: ReactNode }
                     </div>
                     <Icon icon={RefreshCw} label="Refresh shared items" onClick={reload} />
                 </div>
+                {failure && <p role="alert">{failure}</p>}
                 {error ? (
                     <LoadError retry={reload}>{error}</LoadError>
                 ) : !visible?.length ? (
@@ -421,10 +518,15 @@ export function SharedWithMe({ query, back }: { query: string; back: ReactNode }
                     visible.map((row) => (
                         <div className="line received-row" key={row.id} ref={fadeIn}>
                             <a
-                                href={'/shared/' + row.id}
-                                target="_blank"
-                                rel="noopener"
+                                {...link('shared', row.id)}
                                 className="received-item"
+                                ref={(el) => {
+                                    if (el && reveal.current === '/direct-shares/' + row.id) {
+                                        reveal.current = undefined;
+                                        el.focus();
+                                        el.scrollIntoView({ block: 'nearest' });
+                                    }
+                                }}
                             >
                                 <FileIcon
                                     item={{
@@ -437,25 +539,52 @@ export function SharedWithMe({ query, back }: { query: string; back: ReactNode }
                                     }}
                                 />
                                 <span className="min-w-0 flex-1">
-                                    <strong className="block truncate" title={row.name}>
-                                        <bdi>{row.name}</bdi>
+                                    <strong className="block" title={row.name} aria-label={row.name}>
+                                        <FileLabel item={{ Name: row.name, Dir: row.folder }} compact />
                                     </strong>
-                                    <small className="block truncate">
-                                        From <bdi>{account(row.person)}</bdi> ·{' '}
-                                        {new Date(row.created * 1000).toLocaleDateString()} ·{' '}
-                                        {permissionNames(row.rights).join(', ')}
+                                    <small>
+                                        <span className="truncate">
+                                            From <bdi>{account(row.person)}</bdi>
+                                        </span>
+                                        <span className="received-summary" aria-hidden>
+                                            · {accessLabel(row.rights)}
+                                        </span>
                                     </small>
                                 </span>
-                                <ArrowUpRight aria-hidden="true" />
+                                <span
+                                    className="received-rights"
+                                    title={permissionNames(row.rights).join(', ')}
+                                >
+                                    {row.rights === 32
+                                        ? 'Upload only'
+                                        : permissionNames(row.rights).join(', ')}
+                                </span>
+                                <time dateTime={new Date(row.created * 1000).toISOString()}>
+                                    {new Date(row.created * 1000).toLocaleDateString()}
+                                </time>
                             </a>
-                            <a
-                                className="btn quiet icon-btn"
-                                href={base + '/direct-shares/' + row.id + '/download'}
-                                aria-label={'Download ' + row.name}
-                                title={row.folder ? 'Download ZIP' : 'Download'}
-                            >
-                                <Download />
-                            </a>
+                            {!!(row.rights & 1) && (
+                                <SharedStar
+                                    name={row.name}
+                                    active={!!row.favourite}
+                                    disabled={!!pending}
+                                    toggle={() => toggle(row)}
+                                />
+                            )}
+                            {!!(row.rights & 1) ? (
+                                <a
+                                    className="btn quiet icon-btn"
+                                    href={base + '/direct-shares/' + row.id + '/download'}
+                                    aria-label={'Download ' + row.name}
+                                    title={row.folder ? 'Download ZIP' : 'Download'}
+                                >
+                                    <Download />
+                                </a>
+                            ) : (
+                                <span className="icon-btn" aria-hidden="true">
+                                    <ChevronRight />
+                                </span>
+                            )}
                             {row.pending && <Ownership received row={row} reload={reload} />}
                         </div>
                     ))
@@ -500,6 +629,7 @@ export function SharePeople({
     const [index, highlight] = useState(0);
     const field = useRef<HTMLInputElement>(null);
     const term = query.trim();
+    const showHelp = !folder || (!chosen.length && !sent.rows?.length);
     useEffect(() => {
         if (!term) return;
         const controller = new AbortController();
@@ -583,7 +713,7 @@ export function SharePeople({
                     aria-label="Share (Username or email address)"
                     aria-controls="share-results"
                     aria-autocomplete="list"
-                    aria-describedby="share-help"
+                    aria-describedby={showHelp ? 'share-help' : undefined}
                     aria-expanded={!!term}
                     aria-activedescendant={matches?.[index] ? 'match-' + index : undefined}
                     onChange={(e) => change(e.target.value)}
@@ -675,12 +805,13 @@ export function SharePeople({
                     }
                 />
             ))}
-            <small id="share-help" className="share-help">
-                View includes downloads.{' '}
-                {folder
-                    ? 'Access includes current and future folder contents.'
-                    : 'Recipients can find shared items in Shared with me.'}
-            </small>
+            {showHelp && (
+                <small id="share-help" className="share-help">
+                    {folder
+                        ? 'View lets people open and download current and future files.'
+                        : 'View includes downloads. Recipients can find shared items in Shared with me.'}
+                </small>
+            )}
             {status && (
                 <p role="status" ref={fadeIn} className="share-success">
                     <Check />

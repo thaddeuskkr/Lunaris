@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A public link isn't a resume credential. Multiple strangers may have it.
@@ -28,31 +29,59 @@ const (
 	guestCancelled
 )
 
-func (s *Server) guestTransferRoutes() {
-	const base = "/api/v1/public/{token}/uploads"
-	route := func(pattern string, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
-		s.entryRoute(pattern, func(w http.ResponseWriter, r *http.Request) {
-			s.rootsMu.RLock()
-			defer s.rootsMu.RUnlock()
-			s.withGuest(w, r, guestWrite, func(g guestTarget) {
-				require(g.info.IsDir(), 400, "Select a shared folder")
-				fn(w, r, g)
-			})
-		})
+// All phases, including rechecks after streaming, resolve the original
+// share again. A direct grant also requires a current recipient session.
+func (s *Server) withSharedUpload(w http.ResponseWriter, r *http.Request, fn func(guestTarget)) {
+	if r.PathValue("token") != "" {
+		s.withGuest(w, r, guestWrite, fn)
+		return
 	}
-	route("POST "+base, s.guestStart)
-	route("GET "+base+"/{id}/{index}", func(w http.ResponseWriter, r *http.Request, g guestTarget) {
-		j, done := s.guestJob(r, g)
-		if done {
-			respond(w, object{"id": r.PathValue("id"), "state": "done", "confirmed": true, "writing": false, "version": 0})
-			return
-		}
-		s.chunkStatus(w, j, r.PathValue("index"))
+	u := s.current(r)
+	require(u.ID != "", 401, "Sign in required")
+	id := r.PathValue("grant")
+	if id == "" {
+		id = r.PathValue("id")
+	}
+	s.withDirect(id, u, directUpload, func(g guestTarget) {
+		require(g.info.IsDir(), 400, "Select a shared folder")
+		g.drive.required |= Write
+		fn(g)
 	})
-	route("PUT "+base+"/{id}/{index}", s.guestPart)
-	route("POST "+base+"/{id}/finish", s.guestFinish)
-	route("DELETE "+base, s.guestCancel)
-	route("DELETE "+base+"/{id}", s.guestCancel)
+}
+
+func (s *Server) guestTransferRoutes() {
+	for _, base := range []string{publicBase + "/uploads", "/api/v1/direct-shares/{grant}/uploads"} {
+		route := func(pattern string, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				s.withSharedUpload(w, r, func(g guestTarget) {
+					require(g.info.IsDir(), 400, "Select a shared folder")
+					fn(w, r, g)
+				})
+			}
+			if strings.HasPrefix(base, publicBase) {
+				s.entryRoute(pattern, func(w http.ResponseWriter, r *http.Request) {
+					s.rootsMu.RLock()
+					defer s.rootsMu.RUnlock()
+					handler(w, r)
+				})
+			} else {
+				s.storageRoute(pattern, func(w http.ResponseWriter, r *http.Request, _ user) { handler(w, r) })
+			}
+		}
+		route("POST "+base, s.guestStart)
+		route("GET "+base+"/{id}/{index}", func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+			j, done := s.guestJob(r, g)
+			if done {
+				respond(w, object{"id": r.PathValue("id"), "state": "done", "confirmed": true, "writing": false, "version": 0})
+				return
+			}
+			s.chunkStatus(w, j, r.PathValue("index"))
+		})
+		route("PUT "+base+"/{id}/{index}", s.guestPart)
+		route("POST "+base+"/{id}/finish", s.guestFinish)
+		route("DELETE "+base, s.guestCancel)
+		route("DELETE "+base+"/{id}", s.guestCancel)
+	}
 }
 func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarget) {
 	var in manifest
@@ -64,7 +93,7 @@ func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarge
 	in.Policy = "guest"
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.withGuest(w, r, guestWrite, func(g guestTarget) {
+	s.withSharedUpload(w, r, func(g guestTarget) {
 		in.Path = g.destination(r)
 		key := hashManifest(fmt.Sprintf("%s:%d:", in.Path, in.Size), hashes)
 		var id, stored string
@@ -137,9 +166,31 @@ func (s *Server) guestJob(r *http.Request, g guestTarget) (job, bool) {
 	return j, false
 }
 
-func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget) {
+// Direct submissions count against the recipient's bandwidth and the
+// owner's storage quota. Public uploads retain the owner's server limit.
+func (s *Server) sharedUploadBody(w http.ResponseWriter, r *http.Request, g guestTarget) (*pacedBody, func()) {
+	if g.link.direct != 0 {
+		return s.accountUpload(w, r, s.current(r).ID)
+	}
 	b := s.limits(g.link.owner.ID).up.admin.upload(w, r)
-	defer b.up.streams.Add(-1)
+	return b, func() { b.up.streams.Add(-1) }
+}
+
+func (s *Server) accountUpload(w http.ResponseWriter, r *http.Request, uid string) (*pacedBody, func()) {
+	require(uid != "", 401, "Sign in required")
+	b := s.limits(uid).up.upload(w, r)
+	start := time.Now()
+	return b, func() {
+		b.up.streams.Add(-1)
+		if b.bytes > 0 {
+			transferUsage(s.db, uid, b.bytes, 0, max(1, time.Since(start).Milliseconds()), 0, 0, 0)
+		}
+	}
+}
+
+func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	b, doneReading := s.sharedUploadBody(w, r, g)
+	defer doneReading()
 	lock := s.lockFor(r.PathValue("id"))
 	lock.RLock()
 	defer lock.RUnlock()
@@ -152,7 +203,7 @@ func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget
 	require(err == nil && n >= 0 && n < j.count(), 400, "Invalid chunk")
 	s.checkReservation(r.Context(), g.link.owner, g.drive, j)
 	s.writeChunk(b, g.drive, j, n, func() {
-		s.withGuest(w, r, guestWrite, func(fresh guestTarget) {
+		s.withSharedUpload(w, r, func(fresh guestTarget) {
 			s.guestJob(r, fresh)
 			s.checkReservation(r.Context(), fresh.link.owner, fresh.drive, j)
 		})
@@ -194,7 +245,7 @@ func (s *Server) guestFinish(w http.ResponseWriter, r *http.Request, g guestTarg
 	bad := s.verifyUpload(r.Context(), j, part, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.withGuest(w, r, guestWrite, func(fresh guestTarget) {
+	s.withSharedUpload(w, r, func(fresh guestTarget) {
 		s.guestJob(r, fresh)
 		if s.repairParts(fresh.drive, j, st, bad) {
 			respond(w, s.status(j))
@@ -212,7 +263,7 @@ func (s *Server) guestCancel(w http.ResponseWriter, r *http.Request, _ guestTarg
 	secret, expected := guestSecret(r), r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.withGuest(w, r, guestWrite, func(g guestTarget) {
+	s.withSharedUpload(w, r, func(g guestTarget) {
 		dest := g.destination(r)
 		var id string
 		var state int
@@ -253,7 +304,7 @@ func (s *Server) guestCancel(w http.ResponseWriter, r *http.Request, _ guestTarg
 }
 
 func (s *Server) expireGuestJobs() {
-	for _, id := range s.textColumn(`SELECT id FROM guest_jobs WHERE touched<? OR NOT EXISTS(SELECT 1 FROM shares WHERE shares.id=guest_jobs.share)`, now()-86400) {
+	for _, id := range s.textColumn(`SELECT id FROM guest_jobs WHERE touched<? OR (NOT EXISTS(SELECT 1 FROM shares WHERE shares.id=guest_jobs.share) AND NOT EXISTS(SELECT 1 FROM direct_shares WHERE direct_shares.id=guest_jobs.share))`, now()-86400) {
 		lock := s.lockFor(id)
 		if !lock.TryLock() {
 			continue
@@ -263,7 +314,7 @@ func (s *Server) expireGuestJobs() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			s.tx(func(t *sql.Tx) {
-				res := run(t, `DELETE FROM guest_jobs WHERE id=? AND (touched<? OR NOT EXISTS(SELECT 1 FROM shares WHERE shares.id=guest_jobs.share))`, id, now()-86400)
+				res := run(t, `DELETE FROM guest_jobs WHERE id=? AND (touched<? OR (NOT EXISTS(SELECT 1 FROM shares WHERE shares.id=guest_jobs.share) AND NOT EXISTS(SELECT 1 FROM direct_shares WHERE direct_shares.id=guest_jobs.share)))`, id, now()-86400)
 				if n, _ := res.RowsAffected(); n != 0 {
 					run(t, "UPDATE uploads SET state='abandoned' WHERE id=? AND policy='guest' AND state='active'", id)
 				}

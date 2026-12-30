@@ -3,7 +3,7 @@ import { fadeIn } from './motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChartNoAxesColumn, Link2, Maximize, Minus, Plus, X, Flag } from 'lucide-react';
-import { api, base, kind, message, type Item } from './api';
+import { fileURL, api, base, kind, message, type Item } from './api';
 import { Icon } from './controls';
 import type { EditMarkings } from './Photos';
 import { FileLabel } from './FileLabel';
@@ -23,7 +23,7 @@ export function Histogram({ file }: { file: Item }) {
         [error, fail] = useState('');
     useEffect(() => {
         const c = new AbortController();
-        api<Distribution>('/files/' + file.ID + '/histogram', undefined, 'GET', c.signal)
+        api<Distribution>(fileURL(file, '/histogram'), undefined, 'GET', c.signal)
             .then((info) => {
                 if (!c.signal.aborted) set(info);
             })
@@ -154,7 +154,7 @@ function Frame({
                 <img
                     draggable={false}
                     alt={file.Name}
-                    src={base + '/files/' + file.ID + (large ? '/thumbnail?large=1' : '?preview')}
+                    src={base + fileURL(file, large ? '/thumbnail?large=1' : '?preview')}
                     data-id={file.ID}
                     onError={() => fail(true)}
                     style={{ transform: 'translate(' + x + 'px,' + y + 'px) scale(' + view.zoom + ')' }}
@@ -284,13 +284,15 @@ export function Compare({ files, edit, close }: { files: Item[]; edit?: EditMark
                     </div>
                     <Icon label="Zoom in" icon={Plus} disabled={view.zoom >= 12} onClick={() => zoom(1.5)} />
                     <Icon label="Fit photos" icon={Maximize} onClick={() => update(initial)} />
-                    <Icon
-                        label="Histograms"
-                        icon={ChartNoAxesColumn}
-                        aria-pressed={show}
-                        active={show}
-                        onClick={() => toggle(!show)}
-                    />
+                    {files.every((file) => file.shared?.download !== false) && (
+                        <Icon
+                            label="Histograms"
+                            icon={ChartNoAxesColumn}
+                            aria-pressed={show}
+                            active={show}
+                            onClick={() => toggle(!show)}
+                        />
+                    )}
                 </div>
                 <Icon label="Close comparison" icon={X} onClick={close} />
             </header>

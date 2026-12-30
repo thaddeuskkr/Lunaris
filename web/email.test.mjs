@@ -85,7 +85,7 @@ await exercise('email', async ({ p, api, shot, url, vid, storage, makePage }) =>
         assert(!/OpenID Connect|Local account/.test(await dialog.innerText()));
         const permissions = dialog.getByRole('button', { name: /Permissions for Alex/ });
         await permissions.click();
-        await dialog.getByText('Replace file contents').waitFor();
+        await dialog.getByText('Edit or replace existing files and change shared markings').waitFor();
         assert(await dialog.getByLabel('View', { exact: true }).isChecked());
         for (const name of ['Edit', 'Move', 'Delete', 'Share'])
             assert(!(await dialog.getByRole('checkbox', { name, exact: true }).isChecked()));
@@ -118,18 +118,18 @@ await exercise('email', async ({ p, api, shot, url, vid, storage, makePage }) =>
         await reader.goto(url + '/shared/' + grant.id);
         await button(reader, 'Actions for Report.txt').click();
         await shot(reader, 'actions-mobile');
-        assert.equal(await button(reader, 'Delete original').count(), 0);
-        await button(reader, 'Share').click();
+        assert.equal(await reader.getByRole('menuitem', { name: 'Delete original' }).count(), 0);
+        await reader.getByRole('menuitem', { name: 'Share', exact: true }).click();
         await reader
             .getByRole('combobox', { name: 'Share (Username or email address)', exact: true })
             .waitFor();
-        await button(reader, 'Back to actions').click();
-        await button(reader, 'Edit file').click();
+        await reader.getByRole('dialog').getByRole('button', { name: 'Close', exact: true }).click();
+        await button(reader, 'Edit').click();
         const text = reader.getByLabel('File contents');
         await text.waitFor();
         assert.equal(await text.inputValue(), 'Report contents');
         await text.fill('Updated report');
-        await button(reader, 'Save file').click();
+        await button(reader, 'Save').click();
         await reader.getByText('Updated report', { exact: true }).waitFor();
         await button(p, 'Transfer ownership').click();
         await button(p, 'Request transfer').click();

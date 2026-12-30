@@ -27,7 +27,7 @@ func (g guestTarget) directPath(rel string, need int) (volume, string, fs.FileIn
 func (s *Server) directAction(w http.ResponseWriter, r *http.Request, u user) {
 	var in struct{ Op, Path, To, Destination string }
 	decode(r, &in)
-	need := map[string]int{"delete": directDelete, "move": directMove, "mkdir": directEdit}[in.Op]
+	need := map[string]int{"delete": directDelete, "move": directMove, "mkdir": directUpload}[in.Op]
 	require(need != 0, 400, "Unknown operation")
 	valid(in.To)
 	s.mu.Lock()
@@ -39,9 +39,14 @@ func (s *Server) directAction(w http.ResponseWriter, r *http.Request, u user) {
 			v, p, _ := g.directPath(in.Path, Delete)
 			s.mutateOne(r.Context(), u, v, "delete", p, "", false)
 		case "mkdir":
-			v, p, st := g.directPath(in.Path, Write|Delete)
+			require(g.link.direct&directView != 0 || in.Path == "", 403, "Cannot select a subfolder")
+			v, p, st := g.directPath(in.Path, Write)
 			require(st.IsDir() && safeName(in.To), 400, "Choose a folder and a valid name")
-			s.mutateOne(r.Context(), u, v, "mkdir", path.Join(p, in.To), "", false)
+			target := path.Join(p, in.To)
+			if g.link.direct&directView == 0 && v.inspect(target, true) != nil {
+				target = nextFreeName(v, target)
+			}
+			s.mutateOne(r.Context(), u, v, "mkdir", target, "", false)
 		case "move":
 			v, p, _ := g.directPath(in.Path, Move|Write)
 			require(in.To != "", 400, "Choose a destination")
@@ -87,7 +92,8 @@ func (s *Server) transferDirect(w http.ResponseWriter, r *http.Request, u user) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var owner, recipient, fid, identity string
-	check(s.db.QueryRow("SELECT uid,recipient,fid,identity FROM direct_shares WHERE id=? AND (uid=? OR recipient=?)", id, u.ID, u.ID).Scan(&owner, &recipient, &fid, &identity))
+	var rights int
+	check(s.db.QueryRow("SELECT uid,recipient,fid,identity,rights FROM direct_shares WHERE id=? AND (uid=? OR recipient=?)", id, u.ID, u.ID).Scan(&owner, &recipient, &fid, &identity, &rights))
 	switch in.Action {
 	case "cancel", "decline":
 		require(in.Action == "cancel" && u.ID == owner || in.Action == "decline" && u.ID == recipient, 403, "Permission denied")
@@ -97,6 +103,7 @@ func (s *Server) transferDirect(w http.ResponseWriter, r *http.Request, u user) 
 		})
 		s.audit(u.ID, "Withdraw ownership request", "")
 	case "request":
+		require(rights&directView != 0, 403, "Grant View before offering ownership.")
 		require(u.ID == owner, 403, "Only the owner can offer this item.")
 		v, p, st := s.linkedItem(u, fid, List|Read|Share)
 		require(linkIdentity(st) == identity, 409, "Item changed")
@@ -157,14 +164,8 @@ func (s *Server) directText(w http.ResponseWriter, r *http.Request, u user) {
 	})
 }
 
-func (g guestTarget) writeTarget(rel, name, expected string) (volume, string, string) {
+func (g guestTarget) writeTarget(rel, expected string) (volume, string, string) {
 	v, p, st := g.directPath(rel, Write|Delete)
-	if name != "" {
-		require(st.IsDir() && safeName(name), 400, "Choose a valid filename")
-		p = path.Join(p, name)
-		require(v.inspect(p, true) == nil, 409, "File already exists")
-		return v, p, ""
-	}
 	require(st.Mode().IsRegular(), 400, "Select a file")
 	rev := fileRevision(v, p, st)
 	if textName(p) && st.Size() <= textLimit {
@@ -178,17 +179,18 @@ func (g guestTarget) writeTarget(rel, name, expected string) (volume, string, st
 }
 
 func (s *Server) directWrite(w http.ResponseWriter, r *http.Request, u user) {
-	b := s.limits(u.ID).up.upload(w, r)
-	defer b.up.streams.Add(-1)
-	start := time.Now()
-	defer func() {
-		if b.bytes > 0 {
-			transferUsage(s.db, u.ID, b.bytes, 0, max(1, time.Since(start).Milliseconds()), 0, 0, 0)
-		}
-	}()
+	if r.URL.Query().Has("name") {
+		s.withSharedUpload(w, r, func(g guestTarget) { s.guestUpload(w, r, g) })
+		return
+	}
+	_, doneReading := s.accountUpload(w, r, u.ID)
+	defer doneReading()
 	id := r.PathValue("id")
 	q := r.URL.Query()
 	size := r.ContentLength
+	if q.Has("document") {
+		require(size <= textLimit, 413, "Keep edited files under 1 MiB.")
+	}
 	require(size >= 0 && size <= 8<<40, 413, "Provide a file size up to 8 TiB.")
 	j := job{ID: token(), State: "guest", Size: size, Chunk: indexChunk(size), Policy: "fail"}
 	lock := s.lockFor(j.ID)
@@ -202,7 +204,7 @@ func (s *Server) directWrite(w http.ResponseWriter, r *http.Request, u user) {
 	}()
 	var before string
 	target := func(g guestTarget) (volume, string, string) {
-		return g.writeTarget(q.Get("path"), q.Get("name"), r.Header.Get("If-Match"))
+		return g.writeTarget(q.Get("path"), r.Header.Get("If-Match"))
 	}
 	func() {
 		s.mu.Lock()
@@ -247,6 +249,11 @@ func (s *Server) directWrite(w http.ResponseWriter, r *http.Request, u user) {
 		j.directBefore = before
 		s.publishVerified(r.Context(), g.link.owner, v, j, f, info, "")
 		s.auditFile(v, u.ID, "Edit shared item", p, "")
+		if q.Has("document") {
+			st := v.inspect(p, false)
+			respond(w, object{"size": st.Size(), "modified": st.ModTime().UnixMilli(), "revision": textVersion(v, p, st, textWindow(v, p, st, textLimit))})
+		} else {
+			respond(w, true)
+		}
 	})
-	respond(w, true)
 }

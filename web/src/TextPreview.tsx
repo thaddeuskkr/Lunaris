@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Code, Eye, FileText, Pencil, RefreshCw, WrapText } from 'lucide-react';
-import { api, bytes, message, params, type Item } from './api';
+import { fileURL, api, bytes, message, params, type Item } from './api';
 import { Button, Icon, LoadError } from './controls';
 import { confirmDiscard, useUnsavedChanges } from './navigation';
 import { TextContent } from './TextContent';
@@ -27,7 +27,7 @@ export const TextPreview = memo(function TextPreview({
     changed: () => void;
     measure?: (value: { id: string; size: number }) => void;
 }) {
-    const url = '/files/' + file.ID + '/text';
+    const url = fileURL(file, '/text');
     const [doc, set] = useState<Document>();
     const [error, fail] = useState('');
     const [saved, status] = useState('');
@@ -49,7 +49,7 @@ export const TextPreview = memo(function TextPreview({
         set(undefined);
         fail('');
         status('');
-        api<Document>(full ? url : url + '?preview=1', undefined, 'GET', signal).then(
+        api<Document>(full ? url : fileURL(file, '/text?preview=1'), undefined, 'GET', signal).then(
             (next) => {
                 if (!signal.aborted) set(next);
             },
@@ -74,7 +74,10 @@ export const TextPreview = memo(function TextPreview({
         try {
             const body = new Blob([text]);
             if (body.size > 1048576) throw Error('Keep the edited file under 1 MiB.');
-            const result = await api<Saved>(url, body, 'PUT', undefined, {
+            const destination = file.shared
+                ? file.shared.apiPath + '/content' + params({ path: file.Path, document: '1' })
+                : url;
+            const result = await api<Saved>(destination, body, 'PUT', undefined, {
                 'If-Match': '"' + doc.revision + '"',
             });
             set({ ...doc, ...result, text });

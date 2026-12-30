@@ -7,15 +7,27 @@ Open **Share** from the item's **…** menu or by right-clicking the selection. 
 1. Search by username, display name or email. Enter at least two characters for a partial match. Check the address under the name before selecting an account. An administrator can set a local address in **Administration → Users**. OIDC accounts use the address from the identity provider.
 2. Select a result with the mouse or the arrow keys and Enter. Repeat to add more people. For someone without an account, choose **Public link** in the same dialog.
 3. Open **View** beside each person to choose what they can do. Select **Share** to grant access. With email notifications enabled, recipients with addresses get one message for the selection.
-4. Recipients sign in and open **Shared with me**. Each selected file appears separately. Open an item and choose **Actions** for the operations available to you.
+4. Recipients sign in and open **Shared with me**. Each selected file appears separately. Folders open in the file browser. A single file opens in its usual preview. Choose **Back to files** to see the one-item listing. Use **…** for actions on the item.
 
 | Permission | What it allows |
 | --- | --- |
-| View | Open and download the item. This is always included. |
-| Edit | Edit supported text files, replace a file, add files and create folders. |
+| View | Browse, preview and download. Required for all permissions except Upload. |
+| Upload | Add new files and create folders inside a shared folder. A matching filename keeps both copies. |
+| Edit | Edit existing text and Markdown, replace an existing file or change shared markings. |
 | Move | Rename the item or move it to an accessible destination on the same drive. |
 | Delete | Delete the original for everyone, including the owner. |
 | Share | Give other accounts a subset of your access. These people cannot pass the grant on again. |
+
+For a drop-off folder, turn off **View**. Lunaris keeps **Upload** on and clears the other permissions. The recipient can add items at the top level and see progress for their own submissions. Folder contents, final filenames and download controls stay hidden. To let someone add files and browse without changing existing files, select **View** and **Upload**. Existing folder editors keep both **Upload** and **Edit** on upgrade.
+
+With **View**, files and folders you open appear in **Recent**. You can save the shared item itself or items inside a shared folder.
+
+- Select the star in **Shared with me** or choose **Add to favourites** in the item’s menu.
+- Choose **Add to collection** in the item’s menu or preview. Pick an existing collection or enter a name to create one. For several items, use the collection button in the selection bar.
+
+Recent, Favourites and collections are private to your account. Removing an entry or clearing Recent leaves the original and your other lists alone. If you lose access, the item disappears from your lists. Upload-only folders stay out of these lists.
+
+Use **Details** to check your access, label files or change tags. Viewers can save personal markings to their own account. [Drive rules](MEDIA.md#who-sees-markings) control sharing for flags and colour labels separately from tags. A shared category is read-only unless you have **Edit**. Use **Edit** in a supported document preview to save changes to the original, or **… → Replace file** to upload different contents under the existing name.
 
 Shared folders include current and future contents. A share gives no access to parent folders or adjacent files. Permissions are limited by the sender's current drive access and folder rules. A file replaced outside the shared editor needs a fresh grant.
 
@@ -23,7 +35,7 @@ Reopen **Share** for a single item to change a person's permissions and choose *
 
 ### Transfer ownership
 
-Share a single file or folder first. Expand the person's permissions and choose **Transfer ownership**, then **Request transfer**. The item stays in place until that person accepts. The owner can cancel, and the recipient can decline from **Shared with me**. Either action leaves existing access in place.
+Share a single file or folder with **View** first. Switching to upload-only access withdraws a pending offer. Expand the person's permissions and choose **Transfer ownership**, then **Request transfer**. The item stays in place until that person accepts. The owner can cancel, and the recipient can decline from **Shared with me**. Either action leaves existing access in place.
 
 Accepting moves the item and its contents into the recipient's **Private files**. Lunaris checks storage limits, keeps both items on a name collision and verifies the copy before removing the source. The old location loses its shares and links. The source drive's trash retention still applies. On shared drives, transfer is available for individual files owned by the sender or unowned files managed by an administrator with the required drive permissions.
 
@@ -53,6 +65,10 @@ Select files on one drive, including from a search. Right-click a selected file 
 - Selected files appear in a single level. The original folder paths and unselected siblings stay private. If two names would clash, Lunaris adds a number such as `photo (2).jpg`. Open **View guest filenames** after creating the link or in Settings → Sharing to match guest names to your paths.
 - Upload and deletion controls are unavailable on a selection. A shared folder can allow new uploads, and its visible contents can change.
 
+## Open a public link
+
+When signed in, you use the Lunaris file browser. When signed out, you use the guest page. Both honour the link password, expiry, watermark and allowed actions. A link with **Browse and preview** lets signed-in visitors use their own personal markings. Drive-wide markings stay read-only. **Review files** switches everyone using the link to the sender’s review set. Recent, Favourites and collections stay private even in Review. A saved link still requires its password and stops working if the link expires or is revoked.
+
 ## Review a shared folder
 
 Select a folder, choose **Share → Public link** and enable **Browse and preview** and **Review files**. To update an existing link, open **Settings → Sharing → Public links → Edit permissions**. Review is off by default and works independently of Download, Upload and Delete. Removing Browse and preview also removes Review.
@@ -61,7 +77,7 @@ Select a folder, choose **Share → Public link** and enable **Browse and previe
 
 Open a photo to **Pick** or **Reject** it. Choose a colour or open **Tags** to add and remove custom tags on any file. Click an active flag or colour to clear it. Use P, X and U to pick, reject or clear a flag. Use 6 through 0 for colours and 5 to clear a colour.
 
-On wider screens the file list opens beside the shared preview. Choose **Files** to hide or show it. On phones, tap the list icon to switch files. The left and right arrow keys step through files in the current folder. The file list also works on browse-only links and shared selections.
+On the guest page, the file list opens beside the shared preview on wider screens. Choose **Files** to hide or show it. On phones, tap the list icon to switch files. The left and right arrow keys step through files in the current folder. The file list also works on browse-only links and shared selections.
 
 ## Photo watermarks
 

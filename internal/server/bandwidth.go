@@ -192,7 +192,7 @@ func (p *pacing) download(w http.ResponseWriter, r *http.Request) *pacedDownload
 func (s *Server) metered(pattern string, fn endpoint) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, u user) {
 		switch pattern {
-		case "GET /api/v1/direct-shares/{id}/download", "GET /api/v1/direct-shares/{id}/preview", "GET /api/v1/jobs/{id}/archive", "GET /api/v1/downloads/{id}", "GET /api/v1/files/{id}", "GET /api/v1/archives/{id}", "POST /api/v1/archive":
+		case "GET /api/v1/direct-shares/{id}/browser/archive", "GET /api/v1/direct-shares/{id}/download", "GET /api/v1/direct-shares/{id}/preview", "GET /api/v1/jobs/{id}/archive", "GET /api/v1/downloads/{id}", "GET /api/v1/files/{id}", "GET /api/v1/archives/{id}", "POST /api/v1/archive":
 			if r.Method != "HEAD" {
 				if pattern == "GET /api/v1/direct-shares/{id}/preview" || pattern == "GET /api/v1/files/{id}" && r.URL.Query().Has("preview") {
 					d := s.limits(u.ID).down.admin.download(w, r)

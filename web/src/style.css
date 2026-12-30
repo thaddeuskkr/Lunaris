@@ -3580,16 +3580,24 @@ dialog.confirmation[inert] {
 /* Keep the decision in reach while long forms scroll behind the footer. */
 .confirmation:is(.link-dialog, .batch-rename):has(
         > div > form > .confirmation-actions,
-        > div > fieldset ~ .confirmation-actions
+        > div > fieldset ~ .confirmation-actions,
+        > div > .share-people,
+        > div > :not([hidden]) > .share-people
     ) {
     scroll-padding-block-end: calc(var(--control-height) + 2rem);
 }
 .confirmation:is(.link-dialog, .batch-rename)
-    > div:has(> form > .confirmation-actions, > fieldset ~ .confirmation-actions) {
+    > div:has(
+        > form > .confirmation-actions,
+        > fieldset ~ .confirmation-actions,
+        > .share-people,
+        > :not([hidden]) > .share-people
+    ) {
     padding-bottom: 0;
 }
 .confirmation:is(.link-dialog, .batch-rename) > div > form > .confirmation-actions,
-.confirmation.link-dialog > div > fieldset ~ .confirmation-actions {
+.confirmation.link-dialog > div > fieldset ~ .confirmation-actions,
+.confirmation.link-dialog .share-people > .confirmation-actions {
     position: sticky;
     bottom: 0;
     z-index: 2;
@@ -4829,8 +4837,10 @@ dialog.confirmation[inert] {
     height: var(--control-height);
     color: var(--link);
 }
-.favourites .saved-star:enabled:hover svg {
-    fill: none;
+@media (hover: hover) and (pointer: fine) {
+    .favourites .saved-star:enabled:hover svg {
+        fill: none;
+    }
 }
 .favourites .grid-view .saved-star {
     left: 0.375rem;

@@ -89,6 +89,14 @@ func (s *Server) emitEvent(v volume, actor, op, p, dest string) {
 		}
 	}
 	if s.db != nil {
+		// Every published change reaches here, even with hooks disabled.
+		// Copies, restores and extractions leave their source untouched.
+		if dest != "" {
+			s.invalidateFolderSizes(v.ID, dest)
+		}
+		if dest == "" || op == "move" || op == "rename" {
+			s.invalidateFolderSizes(v.ID, p)
+		}
 		s.auditFile(v, actor, op, p, dest)
 	}
 	if s.events == nil || v.Personal {

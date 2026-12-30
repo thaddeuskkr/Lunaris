@@ -144,6 +144,7 @@ import {
     useUploadHistory,
     type UploadCheck,
 } from './Transfers';
+import { SharedBrowser } from './SharedBrowser';
 import { SharedWithMe } from './DirectShares';
 import { ShareDialog, CopyDialog, useLinkStatus, LinkStatus } from './Links';
 import { Confirmation } from './Confirmation';
@@ -460,7 +461,11 @@ export default function Browser({
         }));
     }
     useEffect(() => {
-        if (playback && !volumes.some((v) => v.ID === playback.volume && (v.Rights & 3) === 3))
+        if (
+            playback &&
+            playback.volume !== 'shared' &&
+            !volumes.some((v) => v.ID === playback.volume && (v.Rights & 3) === 3)
+        )
             setPlayback(undefined);
     }, [volumes, playback]);
     const [path, setPath] = useState(() =>
@@ -497,7 +502,7 @@ export default function Browser({
     );
     const [version, tick] = useState(0);
     const library = useLibrary(volumes, version);
-    const { section, link, fileView, showFile, go, libraryID } = workspace;
+    const { section, link, fileView, showFile, go, libraryID, sharePath } = workspace;
     const libraryName =
         libraryID === 'favourites'
             ? 'Favourites'
@@ -526,12 +531,15 @@ export default function Browser({
         historyDrives[0]?.ID;
     const historyDrive = historyDrives.find((v) => v.ID === historyID);
     const settings = section && !collection ? section : undefined;
+    const [sharedSearchable, setSharedSearchable] = useState(false);
     const [savedSearch, filterSaved] = useState('');
     const [transferSearch, filterTransfers] = useState('');
     const [transferFocus, focusTransfer] = useState<number | string>();
     const searchText = saved ? savedSearch : queue ? transferSearch : input;
     const searchLabel = shared
-        ? 'Search shared items'
+        ? sharePath
+            ? 'Search shared files'
+            : 'Search shared items'
         : past
           ? 'Search trash and versions'
           : favourites
@@ -547,7 +555,7 @@ export default function Browser({
     useEffect(() => {
         if (!queue) filterTransfers('');
         filterSaved('');
-    }, [queue, keepFavourites, past, libraryID, shared]);
+    }, [queue, keepFavourites, past, libraryID, shared, sharePath]);
     useEffect(() => {
         // A retry can fail again with the same task key.
         if (transferFocus !== undefined) focusTransfer(undefined);
@@ -843,15 +851,17 @@ export default function Browser({
     );
     // Move focus with the active pane. Keep the initiating file focused on return.
     const mounted = useRef(false);
-    const pane = preview
-        ? '.viewer'
-        : detailView
-          ? '.inspector'
-          : favourites
-            ? '.favourites .listing'
-            : section
-              ? '.admin-page'
-              : '.listing';
+    const pane = sharePath
+        ? '.shared-browser'
+        : preview
+          ? '.viewer'
+          : detailView
+            ? '.inspector'
+            : favourites
+              ? '.favourites .listing'
+              : section
+                ? '.admin-page'
+                : '.listing';
     useLayoutEffect(() => {
         if (!mounted.current) {
             mounted.current = true;
@@ -908,7 +918,7 @@ export default function Browser({
         select([]);
     }, []);
     const open = (p: string, next = id, push = false) => {
-        if (fileView && !confirmDiscard()) return false;
+        if ((fileView || sharePath) && !confirmDiscard()) return false;
         if (section || fileView) go();
         else if (push || p !== path || next !== id || searching)
             history.pushState({ folder: { volume: next, path: p } }, '', '/');
@@ -983,7 +993,7 @@ export default function Browser({
         edit(undefined);
         confirmDelete(false);
         hover(undefined);
-    }, [section, !!fileView]);
+    }, [section, !!fileView, sharePath]);
     useEffect(() => {
         if (!mobile) toggle(false);
     }, [mobile]);
@@ -1184,6 +1194,7 @@ export default function Browser({
     useFolderWatch(scroll, {
         volume: id,
         path,
+        sort,
         revision,
         items,
         paused:
@@ -2608,7 +2619,11 @@ export default function Browser({
                         )}
                         {mobile && settings && <strong className="truncate">{workspace.area}</strong>}
                         {mobile && detailView && back}
-                        {((!hidden && list) || queue || favourites || shared || (past && historyDrive)) && (
+                        {((!hidden && list) ||
+                            queue ||
+                            favourites ||
+                            (shared && (!sharePath || sharedSearchable)) ||
+                            (past && historyDrive)) && (
                             <Finder
                                 key={collection ? section : JSON.stringify([id, path, read])}
                                 tools={
@@ -2727,7 +2742,30 @@ export default function Browser({
                         )}
                     </header>
                 )}
-                {shared && <SharedWithMe query={savedSearch} back={back} />}
+                {shared &&
+                    (sharePath ? (
+                        <SharedBrowser
+                            key={sharePath}
+                            apiPath={sharePath}
+                            library={library}
+                            recordVisit={visits.record}
+                            onSearchable={setSharedSearchable}
+                            favourited={(removed) =>
+                                say({
+                                    status: 'success',
+                                    title: removed ? 'Removed from favourites' : 'Added to favourites',
+                                })
+                            }
+                            query={savedSearch}
+                            clear={() => filterSaved('')}
+                            profile={profile}
+                            mobile={mobile}
+                            workspace={workspace}
+                            play={(tracks, index, converted) => play(tracks, index, converted, 'shared')}
+                        />
+                    ) : (
+                        <SharedWithMe link={link} query={savedSearch} back={back} />
+                    ))}
                 {past && (
                     <DriveHistory
                         key={JSON.stringify([historyID, workspace.retained.file])}
@@ -2754,7 +2792,7 @@ export default function Browser({
                                 status: 'success',
                                 title: 'Removed from ' + collection,
                                 detail: item.Name,
-                                undo: { endpoint, id: item.ID, collection },
+                                undo: item.shared ? undefined : { endpoint, id: item.ID, collection },
                             })
                         }
                         {...{ volumes, version, error }}
@@ -2763,6 +2801,23 @@ export default function Browser({
                         query={savedSearch}
                         refresh={refreshHistory}
                         locate={({ volume, item }, parent, origin) => {
+                            if (item.shared) {
+                                if (
+                                    parent &&
+                                    item.Dir &&
+                                    !item.Path &&
+                                    item.shared.apiPath.startsWith('/direct-shares/')
+                                ) {
+                                    go('shared', item.shared.apiPath);
+                                    return;
+                                }
+                                const hash = new URLSearchParams({
+                                    saved: item.ID,
+                                    ...(parent ? { parent: '1' } : {}),
+                                });
+                                go('shared', libraryID, item.shared.apiPath + '#' + hash);
+                                return;
+                            }
                             // A preview is a temporary view. Only explicit navigation
                             // changes the working folder or the next upload destination.
                             if (!parent && !item.Dir && (item.Rights ?? 0) & 2) {

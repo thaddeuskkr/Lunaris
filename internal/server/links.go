@@ -404,11 +404,28 @@ type publicShare struct {
 }
 
 func (s *Server) lookupShare(r *http.Request) publicShare {
+	key := r.PathValue("token")
+	if id, ok := strings.CutPrefix(key, "saved-"); ok {
+		// A saved public link is an account bookmark, never a bearer token.
+		u := s.current(r)
+		require(u.ID != "" && u.device == nil, 404, "Link unavailable")
+		return s.savedPublicLink(id, u.ID)
+	}
+	return s.publicLinkByDigest(digest(key))
+}
+
+func (s *Server) savedPublicLink(id, uid string) publicShare {
+	var secret string
+	check(s.db.QueryRow("SELECT l.secret FROM shared_library a JOIN shares l ON l.id=a.link WHERE a.id=? AND a.uid=?", id, uid).Scan(&secret))
+	return s.publicLinkByDigest(secret)
+}
+
+func (s *Server) publicLinkByDigest(secret string) publicShare {
 	var link publicShare
 	require(s.settings.Load().Revision > 0, 404, "Link unavailable")
 	check(s.db.QueryRow(`SELECT l.id,l.fid,l.identity,l.password,l.expires,u.id,u.admin,g.rights,coalesce(m.value,'')
  FROM shares l JOIN users u ON u.id=l.uid JOIN share_permissions g ON g.share=l.id LEFT JOIN share_watermarks m ON m.share=l.id WHERE l.secret=? AND (l.expires=0 OR l.expires>?)
- AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(r.PathValue("token")), now(), s.settings.Load().OIDC.Only).
+ AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, secret, now(), s.settings.Load().OIDC.Only).
 		Scan(&link.id, &link.fid, &link.identity, &link.hash, &link.expires, &link.owner.ID, &link.owner.Admin, &link.permissions, &link.watermark))
 	return link
 }

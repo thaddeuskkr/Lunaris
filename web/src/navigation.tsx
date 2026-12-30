@@ -79,6 +79,7 @@ function libraryLocation() {
         : (location.pathname.match(/^\/collections\/([a-f0-9]+)$/)?.[1] ?? 'favourites');
 }
 function current(path = location.pathname): Page | undefined {
+    if (/^\/(shared|s)\/[^/]+$/.test(path)) return 'shared';
     if (path === '/recent' || /^\/collections\/[a-f0-9]+$/.test(path)) return 'favourites';
     if (path === '/settings') return 'account';
     if (path === '/admin/settings') return 'appearance';
@@ -144,6 +145,11 @@ function historyPage() {
     };
 }
 function pageURL(to?: Page, drive?: string) {
+    if (to === 'shared' && drive) {
+        if (drive.startsWith('/direct-shares/')) return '/shared/' + drive.slice('/direct-shares/'.length);
+        if (drive.startsWith('/public/saved-')) return '/s/' + drive.slice('/public/'.length);
+        return '/shared/' + drive;
+    }
     if (to === 'favourites' && drive && drive !== 'favourites')
         return drive === 'recent' ? '/recent' : '/collections/' + drive;
     return pathFor(to) + (to === 'history' && drive ? '?volume=' + encodeURIComponent(drive) : '');
@@ -159,6 +165,7 @@ export function useWorkspace(
 ) {
     const [libraryID, setLibraryID] = useState(libraryLocation);
     const [route, setRoute] = useState(current);
+    const [address, setAddress] = useState(location.pathname);
     const [modified, setModified] = useState<Partial<Record<ServerSection, number>>>({});
     const [retained, setRetained] = useState(historyPage);
     const [fileView, setFileView] = useState<FileView | undefined>(() =>
@@ -194,6 +201,7 @@ export function useWorkspace(
         const sync = () => {
             flushStep();
             setRoute(current());
+            setAddress(location.pathname);
             if (current() === 'favourites') setLibraryID(libraryLocation());
             setRetained(historyPage());
             setFileView(history.state?.fileView);
@@ -261,6 +269,7 @@ export function useWorkspace(
         if (to === 'favourites') setLibraryID(libraryLocation());
         if (to === 'history') setRetained(historyPage());
         setRoute(to);
+        setAddress(location.pathname);
     }
     function link(to?: Page, drive?: string) {
         const href = pageURL(to, drive);
@@ -269,13 +278,21 @@ export function useWorkspace(
             onClick(e: MouseEvent<HTMLAnchorElement>) {
                 if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                if (to === section || (isServerSection(section) && isServerSection(to)) || confirmDiscard())
+                if (
+                    (to === section && (to !== 'shared' || address === href)) ||
+                    (isServerSection(section) && isServerSection(to)) ||
+                    confirmDiscard()
+                )
                     go(to, undefined, drive);
             },
         };
     }
     return {
         libraryID,
+        sharePath:
+            section === 'shared' && address !== '/shared'
+                ? address.replace(/^\/shared\//, '/direct-shares/').replace(/^\/s\//, '/public/')
+                : '',
         section,
         link,
         area,

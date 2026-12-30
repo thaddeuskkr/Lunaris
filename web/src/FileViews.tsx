@@ -1,7 +1,7 @@
 import { usePresence } from './Reveal';
 import { DialogLayer } from './DialogLayer';
 import { arrive, fadeIn, useListingMotion } from './motion';
-import { WindowedRows, focusRow } from './Listing';
+import { WindowedRows, focusRow, recordFolderSize, refreshSizeOrder, useItemSize } from './Listing';
 import { FileLabel, type NameHint } from './FileLabel';
 export { FileLabel, nameHints } from './FileLabel';
 import {
@@ -10,13 +10,11 @@ import {
     type RefObject,
     type ReactNode,
     memo,
-    useCallback,
     useEffect,
     useLayoutEffect,
     useMemo,
     useRef,
     useState,
-    useSyncExternalStore,
 } from 'react';
 import { Compare, Histogram } from './Compare';
 import { PreviewFileList, usePreviewFiles } from './PreviewFileList';
@@ -32,7 +30,19 @@ import {
     RotateCw,
     X,
 } from 'lucide-react';
-import { api, parentPath, base, bytes, kind, markings, message, params, request, type Item } from './api';
+import {
+    fileURL,
+    api,
+    parentPath,
+    base,
+    bytes,
+    kind,
+    markings,
+    message,
+    params,
+    request,
+    type Item,
+} from './api';
 import { Button, Icon } from './controls';
 import { FileIcon } from './ui';
 import { AccessSummary, LinkStatus, type LinkAccess } from './Links';
@@ -219,42 +229,6 @@ export const FileRows = memo(
     (prev, next) => prev.hidden && next.hidden && prev.items === next.items,
 );
 
-// Keep a measurement with the loaded item even when its row scrolls out of
-// the window. A new listing gets its own permission-checked server snapshot.
-const measuredSizes = new WeakMap<Item, number>();
-const sizeListeners = new Map<string, Set<(folder: Item, size: number) => void>>();
-
-function recordFolderSize(folder: Item, size: number) {
-    measuredSizes.set(folder, size);
-    sizeListeners.get(folder.ID)?.forEach((update) => update(folder, size));
-}
-
-function useItemSize(item?: Item) {
-    const subscribe = useCallback(
-        (notify: () => void) => {
-            if (!item?.Dir) return () => {};
-            // Both panes can show the same folder with distinct item objects.
-            const update = (folder: Item, size: number) => {
-                if (folder.Path !== item.Path || folder.Modified !== item.Modified) return;
-                measuredSizes.set(item, size);
-                notify();
-            };
-            const listeners = sizeListeners.get(item.ID) ?? new Set();
-            sizeListeners.set(item.ID, listeners);
-            listeners.add(update);
-            return () => {
-                listeners.delete(update);
-                if (!listeners.size) sizeListeners.delete(item.ID);
-            };
-        },
-        [item],
-    );
-    const size = useSyncExternalStore(subscribe, () =>
-        item?.Dir ? (measuredSizes.get(item) ?? item.FolderSize) : item?.Size,
-    );
-    return size === undefined ? undefined : bytes(size);
-}
-
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({
     item,
@@ -281,16 +255,19 @@ export const FileCells = memo(function FileCells({
     const size = useItemSize(item);
     const marks = markings(item);
     const description = markSummary(marks);
-    const date = fileDate(item, captureSort);
+    const locked = item.shared?.locked;
+    const date = locked ? '—' : fileDate(item, captureSort);
     return (
         <>
             <button
                 className="filename"
-                aria-label={drive ? drive + ' / ' + Path : search ? Path : Name}
+                aria-label={drive ? drive + ' / ' + (Path || Name) : search ? Path : Name}
                 aria-description={
-                    !Dir && !read
-                        ? 'Open details. Preview is unavailable with this level of access.'
-                        : description || undefined
+                    locked
+                        ? 'Link password required'
+                        : !Dir && !read
+                          ? 'Open details. Preview is unavailable with this level of access.'
+                          : description || undefined
                 }
                 title={description ? Path + ' · ' + description : Path}
             >
@@ -302,20 +279,25 @@ export const FileCells = memo(function FileCells({
                     </span>
                     {!grid && !search && size && <small className="row-size">{size}</small>}
                     {search && (
-                        <ResultParent path={drive ? drive + '/' + Path : Path} group={duplicateGroup} />
+                        <ResultParent
+                            path={drive ? drive + '/' + (Path || Name) : Path}
+                            group={duplicateGroup}
+                        />
                     )}
                 </span>
                 <LinkStatus access={access} />
             </button>
             <span title={captureSort ? Captured : undefined}>{date}</span>
             <span>
-                {grid && captureSort && !Dir
-                    ? Captured
-                        ? date
-                        : 'No capture date'
-                    : grid && Dir
-                      ? ''
-                      : (size ?? '—')}
+                {locked
+                    ? '—'
+                    : grid && captureSort && !Dir
+                      ? Captured
+                          ? date
+                          : 'No capture date'
+                      : grid && Dir
+                        ? ''
+                        : (size ?? '—')}
             </span>
             <span>{fileType(item)}</span>
         </>
@@ -445,6 +427,7 @@ export function NameEditor({
 
 export function Inspector({
     editMarkings,
+    shareInfo,
     download,
     docked = false,
     back,
@@ -460,7 +443,8 @@ export function Inspector({
     close,
 }: {
     editMarkings: EditMarkings;
-    download: (file: Item) => void;
+    shareInfo?: ReactNode;
+    download?: (file: Item) => void;
     docked?: boolean;
     back?: ReactNode;
     access?: LinkAccess;
@@ -484,6 +468,7 @@ export function Inspector({
         if (!items.length) return;
         const controller = new AbortController();
         const { signal } = controller;
+        const changed = new Set<string>();
         async function measure() {
             // Search results can contain both a folder and its descendants.
             const folders = new Set<string>();
@@ -498,19 +483,21 @@ export function Inspector({
                 if (folders.size && hasSelectedParent(item.Path, folders)) continue;
                 if (item.Dir) {
                     const measured = await api<{ files: number; folders: number; bytes: number }>(
-                        '/size' +
-                            params({
-                                volume,
-                                path: item.Path,
-                                details: '1',
-                                ...(refresh ? { refresh: '1' } : {}),
-                            }),
+                        item.shared
+                            ? fileURL(item, '/size')
+                            : '/size' +
+                                  params({
+                                      volume,
+                                      path: item.Path,
+                                      details: '1',
+                                      ...(refresh ? { refresh: '1' } : {}),
+                                  }),
                         undefined,
                         'GET',
                         signal,
                     );
                     if (signal.aborted) return;
-                    recordFolderSize(item, measured.bytes);
+                    if (recordFolderSize(item, measured.bytes)) changed.add(item.ID);
                     total += measured.bytes;
                     count += measured.files;
                     dirs += measured.folders;
@@ -530,9 +517,13 @@ export function Inspector({
                         : ''),
             );
         }
-        measure().catch((e) => {
-            if (!signal.aborted) set(message(e));
-        });
+        measure()
+            .catch((e) => {
+                if (!signal.aborted) set(message(e));
+            })
+            .finally(() => {
+                if (!signal.aborted) refreshSizeOrder(changed);
+            });
         return () => controller.abort();
     }, [items, volume, revision]);
     const location = useMemo(() => {
@@ -607,7 +598,12 @@ export function Inspector({
                                 Markings apply to selected files only. Folders are skipped.
                             </small>
                         )}
-                        <MarkingEditor items={files} edit={editMarkings} download={download} />
+                        <MarkingEditor
+                            items={files}
+                            edit={editMarkings}
+                            guest={single?.shared?.review || files[0]?.shared?.review}
+                            download={download}
+                        />
                     </>
                 ) : (
                     <p className="muted">Select up to 500 files to edit markings.</p>
@@ -615,6 +611,7 @@ export function Inspector({
             {read &&
                 single &&
                 !single.Dir &&
+                single.shared?.download !== false &&
                 ['image', 'video', 'audio'].includes(kind(single.Name, true)) && (
                     <MediaDetails file={single} key={single.ID} />
                 )}
@@ -630,19 +627,20 @@ export function Inspector({
                     You can browse names and details. Reading files requires Read access.
                 </p>
             )}
-            {!write && (!items.length || single?.Dir) && (
+            {!shareInfo && !write && (!items.length || single?.Dir) && (
                 <p className="muted mt-3">You need Write access to create files or upload to this folder.</p>
             )}
-            {items.length < 2 && (
-                <AccessSummary
-                    key={JSON.stringify([volume, single?.Path ?? path])}
-                    volume={volume}
-                    path={single?.Path ?? path}
-                    access={access}
-                    manage={manage}
-                    folder={single?.Dir ?? true}
-                />
-            )}
+            {shareInfo ||
+                (items.length < 2 && (
+                    <AccessSummary
+                        key={JSON.stringify([volume, single?.Path ?? path])}
+                        volume={volume}
+                        path={single?.Path ?? path}
+                        access={access}
+                        manage={manage}
+                        folder={single?.Dir ?? true}
+                    />
+                ))}
         </ResizablePanel>
     );
 }
@@ -724,6 +722,7 @@ function ViewerBody({
     const file = alternate === original.ID && pair ? pair : original;
     const other = file === original ? pair : original;
     const zoom = useImageZoom(file.ID);
+    const originalAllowed = file.shared?.download !== false;
     const [currentSize, measure] = useState<{ id: string; size: number }>();
     return (
         <section ref={arrive} className="viewer" tabIndex={-1} aria-label="File viewer">
@@ -749,20 +748,22 @@ function ViewerBody({
                             <span>View</span> {pairType(other)}
                         </Button>
                     )}
-                    <Button
-                        tone="secondary"
-                        aria-label="Download"
-                        title={'Download ' + file.Name}
-                        onClick={() => save(file)}
-                    >
-                        <Download />
-                        <span>Download</span>
-                    </Button>
+                    {originalAllowed && (
+                        <Button
+                            tone="secondary"
+                            aria-label="Download"
+                            title={'Download ' + file.Name}
+                            onClick={() => save(file)}
+                        >
+                            <Download />
+                            <span>Download</span>
+                        </Button>
+                    )}
                     {listButton}
                     {drawer}
                 </div>
             </div>
-            {archiveType.test(file.Name) ? (
+            {originalAllowed && archiveType.test(file.Name) ? (
                 <ArchivePreview
                     key={file.ID}
                     file={file}
@@ -775,13 +776,16 @@ function ViewerBody({
                     key={kind(file.Name, true) === 'image' ? 'image' : file.ID}
                     file={file}
                     play={play}
-                    changed={changed}
+                    source={!originalAllowed ? fileURL(file, '?preview') : undefined}
+                    changed={originalAllowed ? changed : undefined}
                     measure={measure}
                     zoom={zoom}
                     fallback={
-                        <Button onClick={() => save(file)}>
-                            <Download /> Download file
-                        </Button>
+                        originalAllowed && (
+                            <Button onClick={() => save(file)}>
+                                <Download /> Download file
+                            </Button>
+                        )
                     }
                 />
             )}
@@ -792,7 +796,14 @@ function ViewerBody({
             <DialogLayer>
                 {comparing && other && <Compare files={[file, other]} close={() => compare(false)} />}
             </DialogLayer>
-            {original.Photo && <MarkingEditor viewer items={[original]} edit={editMarkings} />}
+            {original.Photo && (
+                <MarkingEditor
+                    viewer
+                    guest={original.shared?.review}
+                    items={[original]}
+                    edit={editMarkings}
+                />
+            )}
             <footer>
                 <span>{bytes(currentSize?.id === file.ID ? currentSize.size : file.Size)}</span>
                 <div className="flex items-center gap-1">
@@ -816,13 +827,15 @@ function ViewerBody({
                         {other && (
                             <Icon label="Compare JPEG and RAW" icon={Images} onClick={() => compare(true)} />
                         )}
-                        <Icon
-                            label="Histogram"
-                            icon={ChartNoAxesColumn}
-                            active={histogram}
-                            aria-pressed={histogram}
-                            onClick={() => display(!histogram)}
-                        />
+                        {originalAllowed && (
+                            <Icon
+                                label="Histogram"
+                                icon={ChartNoAxesColumn}
+                                active={histogram}
+                                aria-pressed={histogram}
+                                onClick={() => display(!histogram)}
+                            />
+                        )}
                         <ZoomControls zoom={zoom} />
                     </div>
                 )}
@@ -851,9 +864,7 @@ export function Preview({
     const k = kind(file.Name, true) === 'image' ? 'image' : kind(file.Name, !source),
         url =
             source ??
-            '/files/' +
-                file.ID +
-                (k === 'image' && kind(file.Name) !== 'image' ? '/thumbnail?large=1' : '?preview'),
+            fileURL(file, k === 'image' && kind(file.Name) !== 'image' ? '/thumbnail?large=1' : '?preview'),
         src = base + url;
     const [text, set] = useState('Loading…'),
         [error, fail] = useState('');

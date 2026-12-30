@@ -17,8 +17,10 @@ await exercise('bulk-restore', async ({ p, url, vid, storage, api, shot }) => {
     });
     await p.goto(url + '/drive/' + vid);
     const size = (name) => p.locator('[data-destination="' + name + '"] > span:nth-of-type(2)');
-    await size('Research').waitFor();
-    assert.equal(await size('Research').textContent(), '—');
+    await api('index', { volume: vid });
+    await size('Research').filter({ hasText: '14 B' }).waitFor();
+    assert.equal(await size('Uninspected').textContent(), '0 B');
+    assert.deepEqual(measured, []);
     await p.getByLabel('Select Research', { exact: true }).check();
     await p.locator('.floating.selection').getByRole('button', { name: 'Details', exact: true }).click();
     await p.getByText('14 B · 2 files', { exact: true }).waitFor();
@@ -31,7 +33,16 @@ await exercise('bulk-restore', async ({ p, url, vid, storage, api, shot }) => {
     await p.reload();
     await size('Research').waitFor();
     assert.equal(await size('Research').textContent(), '20 B');
-    assert.equal(await size('Uninspected').textContent(), '—');
+    assert.equal(await size('Uninspected').textContent(), '0 B');
+    const order = p.locator('.row.labels').getByRole('button', { name: /^size$/i });
+    for (const first of ['Uninspected', 'Research']) {
+        await order.click();
+        await p
+            .locator('.listing .entry')
+            .first()
+            .and(p.locator('[data-destination="' + first + '"]'))
+            .waitFor();
+    }
     assert.deepEqual(measured, ['Research', 'Research']);
     await api('files', { volume: vid, op: 'delete', paths: files });
     await p.setViewportSize({ width: 375, height: 812 });

@@ -1,8 +1,9 @@
+import { fileURL } from './api';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Pause, Play, SkipBack, SkipForward, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import { Button, Icon, Slider } from './controls';
 import { base, kind, type Item } from './api';
-import { clock, mediaPath, useMedia, useMetadata, type Queue } from './Media';
+import { clock, useMedia, useMetadata, type Queue } from './Media';
 
 const Waveform = memo(function Waveform({ peaks }: { peaks: number[] }) {
     return (
@@ -92,7 +93,7 @@ export function MediaDock({
         try {
             sessionStorage.removeItem(queueKey);
             sessionStorage.removeItem(timeKey);
-            if (!queue) return;
+            if (!queue || queue.volume === 'shared') return;
             const { index, volume, converted } = queue;
             const tracks = queue.tracks.map((track) => (typeof track === 'string' ? track : track.ID));
             sessionStorage.setItem(queueKey, JSON.stringify({ tracks, index, volume, converted }));
@@ -142,7 +143,7 @@ function Track({
     const [error, fail] = useState('');
     const { data: meta, error: metaError } = useMetadata(file);
     const { data: wave } = useMedia<{ peaks: number[] }>(
-        meta?.waveform ? mediaPath(file) + '/waveform?v=' + file.Modified : '',
+        meta?.waveform ? fileURL(file, '/waveform?v=' + file.Modified) : '',
     );
     const total = duration || meta?.duration || 0;
     const native = kind(file.Name) === 'audio';
@@ -151,7 +152,7 @@ function Track({
     const problem = error || (unsupported && (meta || metaError) ? 'Conversion needed' : '');
     const offset = converted ? (resumeAt ?? 0) : 0;
     const start = offset ? '&startMs=' + Math.round(offset * 1000) : '';
-    const src = base + mediaPath(file) + (converted ? '/stream?audio=1' + start : '?preview');
+    const src = base + fileURL(file, converted ? '/stream?audio=1' + start : '?preview');
     const next = (by: number) => {
         const n = index + by;
         if (n >= 0 && n < tracks.length)

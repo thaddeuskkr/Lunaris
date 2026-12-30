@@ -1,3 +1,4 @@
+import { fileURL } from './api';
 import { Segments } from './controls';
 import {
     Moon,
@@ -67,9 +68,15 @@ export function FileIcon({
         );
     const k = kind(item.Name, true);
     const small = !grid && k === 'image' ? '&small=1' : '';
-    const src = base + '/files/' + item.ID + '/thumbnail?optional=1&v=' + item.Modified + small;
+    const src = base + fileURL(item, '/thumbnail?optional=1&v=' + item.Modified + small);
     const original = src + '-original';
-    const show = !!(read && item.ID && src !== failed && original !== failed);
+    const show = !!(
+        read &&
+        (!item.shared || item.shared.download || k === 'image') &&
+        item.ID &&
+        src !== failed &&
+        original !== failed
+    );
     // Browser-native WebP/AVIF previews remain available without server tools.
     const fallback = grid && read && item.ID && item.Size <= 12 << 20 && /\.(webp|avif)$/i.test(item.Name);
     if ((show && ['image', 'audio', 'video'].includes(k)) || (fallback && failed === src))
@@ -79,7 +86,7 @@ export function FileIcon({
                 ref={loadThumbnail}
                 decoding="async"
                 className={grid ? 'thumb large' : 'thumb'}
-                data-src={show ? src : base + '/files/' + item.ID + '?preview'}
+                data-src={show ? src : base + fileURL(item, '?preview')}
                 alt=""
                 onError={(e) => {
                     if (e.currentTarget.hasAttribute('src')) set(show ? src : original);

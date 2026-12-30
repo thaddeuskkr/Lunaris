@@ -155,11 +155,24 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 	for _, tag := range tags {
 		add("instr(i.tags,?)>0", tag)
 	}
-	if photos.scan() {
-		// Pairs can span index pages. Stream the candidates in path order and
-		// use the live comparator for photo filtering, capture order and cursors.
+	raw := q.Get("cursor")
+	after := decodeCursor(raw)
+	var total int
+	var page []item
+	scanPhotos := photos.scan()
+	if !scanPhotos {
+		check(s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM file_index i WHERE "+where, args...).Scan(&total))
+	}
+	// Folder totals depend on the viewer. Use the live comparator for those
+	// candidates, then fill the remainder of the page with SQL-ordered files.
+	// Once the cursor is a file, subsequent pages need no folder lookups.
+	if scanPhotos || photos.sortSizes != nil && (raw == "" || after.Dir) {
+		candidates := where
+		if !scanPhotos {
+			candidates += " AND i.dir=1"
+		}
 		// Release each query before the separate batched metadata lookup.
-		return v.selectPage(r, false, photos, func(visit func(item)) {
+		selected, count, next := v.selectPage(r, false, photos, func(visit func(item)) {
 			after := ""
 			stale := false
 			defer func() {
@@ -169,15 +182,17 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 			}()
 			for {
 				check(r.Context().Err())
-				rows := s.rows("SELECT i.path,i.stamp,i.content FROM file_index i WHERE "+where+" AND i.path>? ORDER BY i.path LIMIT 512", append(args, after)...)
+				rows := s.rows("SELECT i.path,i.stamp,i.content FROM file_index i WHERE "+candidates+" AND i.path>? ORDER BY i.path LIMIT 512", append(args, after)...)
 				for _, row := range rows {
 					after = row["path"].(string)
 					if !v.permits(after, need) {
+						total--
 						continue
 					}
 					st, err := visibleEntry(v.Root, after)
 					if err != nil || st == nil || stamp(st) != row["stamp"] {
 						stale = true
+						total--
 						continue
 					}
 					it := liveItem(after, st)
@@ -191,11 +206,15 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 				}
 			}
 		})
+		if scanPhotos {
+			return selected, count, next
+		}
+		if next != "" {
+			return selected, total, next
+		}
+		page = selected
+		add("i.dir=0")
 	}
-	var total int
-	check(s.db.QueryRowContext(r.Context(), "SELECT count(*) FROM file_index i WHERE "+where, args...).Scan(&total))
-	raw := q.Get("cursor")
-	after := decodeCursor(raw)
 	columns := []string{"i.folded", "i.path"}
 	values := []any{strings.ToLower(after.Name), after.Path}
 	prefix := func(column string, value any) {
@@ -224,7 +243,9 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 	rows, e := s.db.QueryContext(r.Context(), "SELECT i.path,i.name,i.dir,i.size,i.modified,i.stamp,i.content FROM file_index i WHERE "+where+" ORDER BY "+order, args...)
 	check(e)
 	defer rows.Close()
-	page := make([]item, 0, pageSize)
+	if page == nil {
+		page = make([]item, 0, pageSize)
+	}
 	stale := false
 	defer func() {
 		if stale {

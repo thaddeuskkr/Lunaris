@@ -104,6 +104,20 @@ CREATE TABLE IF NOT EXISTS recently_used(
  touched INTEGER NOT NULL,PRIMARY KEY(uid,fid));
 CREATE INDEX IF NOT EXISTS recent_by_file ON recently_used(fid);
 CREATE INDEX IF NOT EXISTS recent_by_user ON recently_used(uid,touched DESC);
+CREATE TABLE IF NOT EXISTS shared_library(
+ id TEXT PRIMARY KEY,uid TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('favourites','recent','collection')),
+ collection TEXT REFERENCES collections ON DELETE CASCADE,
+ fid TEXT NOT NULL REFERENCES files ON DELETE CASCADE,
+ direct TEXT REFERENCES direct_shares ON DELETE CASCADE,link TEXT REFERENCES shares ON DELETE CASCADE,
+ label TEXT NOT NULL,folder INTEGER NOT NULL,created INTEGER NOT NULL,
+ CHECK((direct IS NULL) <> (link IS NULL)), CHECK((kind='collection') = (collection IS NOT NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS shared_library_item ON shared_library(
+ uid,kind,ifnull(collection,''),ifnull(direct,''),ifnull(link,''),fid);
+CREATE INDEX IF NOT EXISTS shared_library_file ON shared_library(fid);
+CREATE INDEX IF NOT EXISTS shared_library_direct ON shared_library(direct);
+CREATE INDEX IF NOT EXISTS shared_library_link ON shared_library(link);
+CREATE INDEX IF NOT EXISTS shared_library_collection ON shared_library(collection);
 CREATE TABLE IF NOT EXISTS photo_marks(
  fid TEXT NOT NULL REFERENCES files ON DELETE CASCADE, scope TEXT NOT NULL,
  flag TEXT NOT NULL DEFAULT '', colour TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]',
@@ -173,6 +187,15 @@ END;
 CREATE TABLE IF NOT EXISTS recent_uploads(id TEXT PRIMARY KEY,vid TEXT REFERENCES volumes ON DELETE CASCADE,
  actor TEXT NOT NULL,target TEXT NOT NULL,size INTEGER NOT NULL,finished INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS activity_by_drive ON recent_uploads(vid,finished DESC);
+CREATE TABLE IF NOT EXISTS indexed_sizes(
+ vid TEXT NOT NULL REFERENCES volumes ON DELETE CASCADE, path TEXT NOT NULL, stamp TEXT NOT NULL,
+ policy TEXT NOT NULL, parts TEXT NOT NULL, measured INTEGER NOT NULL, PRIMARY KEY(vid,path)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS folder_sizes(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, vid TEXT NOT NULL REFERENCES volumes ON DELETE CASCADE,
+ path TEXT NOT NULL, uid TEXT NOT NULL REFERENCES users ON DELETE CASCADE,
+ visibility TEXT NOT NULL, stamp TEXT NOT NULL, signature BLOB NOT NULL,
+ bytes INTEGER NOT NULL, files INTEGER NOT NULL, folders INTEGER NOT NULL, measured INTEGER NOT NULL,
+ UNIQUE(vid,path,uid));
 CREATE TABLE IF NOT EXISTS file_index(
  vid TEXT NOT NULL REFERENCES volumes ON DELETE CASCADE, path TEXT NOT NULL,
  name TEXT NOT NULL, folded TEXT NOT NULL, location TEXT NOT NULL, ext TEXT NOT NULL,

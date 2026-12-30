@@ -2,14 +2,11 @@ package server
 
 import (
 	"fmt"
-	"io/fs"
 	"net"
 	"net/http"
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -124,89 +121,4 @@ func (s *Server) storageAnalysis(w http.ResponseWriter, r *http.Request, u user)
 	history := s.rows(`SELECT kind,count(*) files,sum(size) bytes FROM retained WHERE vid=? AND state='stored' AND instr(path,?)=1 GROUP BY kind ORDER BY kind`, v.ID, prefix)
 	info := s.rows("SELECT scanned,failed FROM index_status WHERE vid=?", v.ID)
 	respond(w, object{"totals": totals, "types": types, "folders": folders, "duplicates": dupes, "retained": history, "index": info})
-}
-
-// This cache is for display only. Quota and mutation checks always walk
-// their own trees. The key includes the effective folder restrictions.
-type folderSizes struct {
-	generation atomic.Uint64
-	mu         sync.Mutex
-	entries    map[folderSizeKey]sizeSummary
-}
-
-type folderSizeKey struct {
-	scope, path, stamp string
-}
-
-type sizeSummary struct {
-	Bytes    int64 `json:"bytes"`
-	Files    int   `json:"files"`
-	Folders  int   `json:"folders"`
-	Measured int64 `json:"measured"`
-}
-
-func (c *folderSizes) scope(uid string, v volume) string {
-	return digest(jsonText([]any{uid, v.ID, v.hide, v.restricted, c.generation.Load()}))
-}
-
-func (c *folderSizes) cached(key folderSizeKey) (sizeSummary, bool) {
-	c.mu.Lock()
-	summary, ok := c.entries[key]
-	c.mu.Unlock()
-	return summary, ok && summary.Measured+30 > now()
-}
-
-// Use the listing's existing stamps. A cache miss must never start a walk.
-func (c *folderSizes) annotate(uid string, v volume, items []item) {
-	var scope string
-	for i := range items {
-		it := &items[i]
-		if !it.Dir {
-			continue
-		}
-		if scope == "" {
-			scope = c.scope(uid, v)
-		}
-		if summary, ok := c.cached(folderSizeKey{scope, it.Path, it.stamp}); ok {
-			size := summary.Bytes
-			it.FolderSize = &size
-		}
-	}
-}
-
-func (s *Server) folderSize(w http.ResponseWriter, r *http.Request, u user) {
-	q := r.URL.Query()
-	v := s.access(u, q.Get("volume"), List)
-	p := q.Get("path")
-	st := v.inspect(p, false)
-	if !st.IsDir() {
-		respond(w, st.Size())
-		return
-	}
-	c := &s.sizes
-	key := folderSizeKey{c.scope(u.ID, v), p, stamp(st)}
-	summary, ok := c.cached(key)
-	if !ok || q.Has("refresh") {
-		summary = sizeSummary{}
-		v.walk(r.Context(), p, true, func(_ string, f fs.FileInfo) {
-			if f.IsDir() {
-				summary.Folders++
-			} else {
-				summary.Files++
-				summary.Bytes += f.Size()
-			}
-		})
-		summary.Measured = now()
-		c.mu.Lock()
-		if c.entries == nil || len(c.entries) >= 512 {
-			c.entries = make(map[folderSizeKey]sizeSummary)
-		}
-		c.entries[key] = summary
-		c.mu.Unlock()
-	}
-	if q.Has("details") {
-		respond(w, summary)
-	} else {
-		respond(w, summary.Bytes)
-	}
 }

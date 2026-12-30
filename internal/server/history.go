@@ -69,6 +69,7 @@ func (s *Server) deleteItem(ctx context.Context, v volume, p, actor string, st f
 		} else {
 			if err := v.Root.RemoveAll(p); err != nil {
 				// Recursive deletion may have already removed some entries.
+				s.invalidateFolderSizes(v.ID, p)
 				s.invalidateUsage(v.ID)
 				check(err)
 			}
@@ -226,6 +227,7 @@ func (s *Server) sweepHistory() {
 				}
 				require(linkIdentity(st) == identity || s.exists("SELECT 1 FROM trash_snapshots WHERE id=? AND suffix=''", id), 409, "History identity changed")
 				s.finishDelete(v, p, id)
+				s.invalidateFolderSizes(v.ID, p)
 				s.refreshIndex(v.ID)
 			case "restoring":
 				if _, e := v.Root.Lstat(vault(id)); e == nil {
@@ -233,6 +235,7 @@ func (s *Server) sweepHistory() {
 				} else if errors.Is(e, fs.ErrNotExist) {
 					if st := v.inspect(dest, true); st != nil && linkIdentity(st) == identity {
 						s.finishRestore(v, id, dest)
+						s.invalidateFolderSizes(v.ID, dest)
 					}
 				}
 			case "stored", "purging":

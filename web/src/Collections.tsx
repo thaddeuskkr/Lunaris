@@ -15,6 +15,7 @@ type Criteria = { query: string; filters?: Filters };
 export type Collection = { id: string; name: string; volume: string; path: string; search?: Criteria };
 type Draft = {
     ids?: string[];
+    shared?: { apiPath: string; paths: string[] };
     smart?: Pick<Collection, 'path' | 'volume' | 'search'>;
     manage?: boolean;
 };
@@ -43,7 +44,7 @@ export function useLibrary(volumes: Volume[], version: number) {
     }, [permissions, version]);
     return { rows, failure, draft, edit };
 }
-type LibraryState = ReturnType<typeof useLibrary>;
+export type LibraryState = ReturnType<typeof useLibrary>;
 export function LibraryLinks({
     library,
     workspace,
@@ -156,21 +157,29 @@ export function CollectionEditor({
     const candidates = rows.filter((item) => draft.manage || !!item.search === !!draft.smart);
     const chosen = candidates.find((item) => item.id === choice);
     const smart = !!(chosen?.search || draft.smart);
+    const items = draft.shared?.paths ?? draft.ids;
     const title = draft.manage
         ? 'Manage collections'
-        : draft.ids
+        : items
           ? 'Add to collection'
           : smart
             ? 'Save smart folder'
             : 'New collection';
-    const adding = !!draft.ids && !!chosen;
+    const adding = !!items && !!chosen;
     useDialog(ref);
     async function submit() {
         if (busy) return;
         wait(true);
         warn('');
         try {
-            if (adding) {
+            if (draft.shared) {
+                const { apiPath, paths } = draft.shared;
+                await api(
+                    apiPath + '/browser/collections',
+                    adding ? { id: chosen.id, paths } : { name, paths },
+                );
+                done(adding ? 'Added to ' + chosen.name : 'Created ' + name.trim());
+            } else if (adding) {
                 await api('/collections/' + chosen.id + '/items', { ids: draft.ids }, 'PUT');
                 done('Added to ' + chosen.name);
             } else {
@@ -228,13 +237,13 @@ export function CollectionEditor({
                                 </Select>
                             </label>
                         )}
-                        {draft.ids && (
+                        {items && (
                             <p className="confirmation-description">
-                                {draft.ids.length === 1 ? 'One item' : draft.ids.length + ' items'} ·
-                                Originals stay in place.
+                                {items.length === 1 ? 'One item' : items.length + ' items'} · Originals stay
+                                in place.
                             </p>
                         )}
-                        {(draft.manage || draft.ids || draft.smart) && !!candidates.length && (
+                        {(draft.manage || items || draft.smart) && !!candidates.length && (
                             <label className="mt-4">
                                 {draft.manage
                                     ? 'Collection or smart folder'

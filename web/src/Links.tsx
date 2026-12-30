@@ -1,6 +1,6 @@
 import { ShareLocation, SharePeople, shareRights } from './DirectShares';
 import { DialogLayer } from './DialogLayer';
-import { arrive } from './motion';
+import { arrive, fadeIn } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
 import {
     useEffect,
@@ -19,6 +19,7 @@ import {
     base,
     download,
     kind,
+    parentPath,
     message,
     params,
     request,
@@ -1104,18 +1105,65 @@ export function DownloadLink({ id }: { id: string }) {
 type SharedItem = { locked: true } | GuestInfo;
 export function PublicLink({ profile }: { profile: Profile }) {
     const path = '/public/' + location.pathname.slice(3);
+    return (
+        <OpenShare path={path} profile={profile}>
+            {(info) => <GuestPage info={info} apiPath={path} profile={profile} />}
+        </OpenShare>
+    );
+}
+export function OpenShare({
+    profile,
+    path,
+    children,
+    back,
+}: {
+    profile: Profile;
+    path: string;
+    children: (info: GuestInfo) => React.ReactNode;
+    back?: React.ReactNode;
+}) {
     const [info, set] = useState<SharedItem>();
     const [error, fail] = useState('');
     const [busy, submit] = useState(false);
     async function load() {
         fail('');
         try {
-            set(await api<SharedItem>(path));
+            const opening = location.href;
+            const info = await api<SharedItem>(path);
+            const params = new URLSearchParams(location.hash.slice(1));
+            const saved = params.get('saved') ?? params.get('favourite');
+            if (back && !info.locked && saved && location.href === opening) {
+                // Resolve the current path only after the link is unlocked. A
+                // moved item must not open a replacement by name.
+                const target = await api<{ path: string; folder: boolean }>(
+                    path + '/browser/locate?id=' + encodeURIComponent(saved),
+                );
+                if (location.href !== opening) return;
+                const parent = params.has('parent');
+                const folder = parent || !target.folder ? parentPath(target.path) : target.path;
+                const file = !parent && !target.folder ? target.path : '';
+                const hash = !info.folder
+                    ? parent
+                        ? '#files'
+                        : ''
+                    : folder || file
+                      ? '#' + new URLSearchParams({ path: folder, ...(file ? { file } : {}) })
+                      : '';
+                const reveal = parent && (!target.folder || target.path) ? target.path : undefined;
+                history.replaceState(
+                    { fromLibrary: history.state?.entity ?? 'favourites', reveal },
+                    '',
+                    location.pathname + hash,
+                );
+            }
+            set(info);
         } catch (e) {
             set(undefined);
             fail(
                 e instanceof ApiError && e.status < 500
-                    ? 'This link is unavailable. Ask the sender for a new link.'
+                    ? path.startsWith('/direct-shares/')
+                        ? 'This item is no longer available to your account.'
+                        : 'This link is unavailable. Ask the sender for a new link.'
                     : 'Couldn’t open this link. Check your connection and try again.',
             );
         }
@@ -1124,10 +1172,10 @@ export function PublicLink({ profile }: { profile: Profile }) {
         load();
     }, [path]);
     if (!info && !error) return null;
-    if (info && !info.locked) return <GuestPage info={info} apiPath={path} profile={profile} />;
-    return (
-        <LinkNotice>
-            <Brand appearance={profile.appearance} />
+    if (info && !info.locked) return children(info);
+    const body = (
+        <>
+            {back || <Brand appearance={profile.appearance} />}
             {info?.locked && (
                 <form
                     className="stack"
@@ -1161,36 +1209,13 @@ export function PublicLink({ profile }: { profile: Profile }) {
             )}
             {error &&
                 (info?.locked ? <p role="alert">{error}</p> : <LoadError retry={load}>{error}</LoadError>)}
-        </LinkNotice>
+        </>
     );
-}
-
-export function SharedItemPage({ profile }: { profile: Profile }) {
-    const path = '/direct-shares/' + location.pathname.slice('/shared/'.length);
-    const [info, set] = useState<GuestInfo>();
-    const [error, fail] = useState('');
-    useEffect(() => {
-        const controller = new AbortController();
-        api<GuestInfo>(path, undefined, 'GET', controller.signal)
-            .then(set)
-            .catch((e) => {
-                if (!controller.signal.aborted)
-                    fail(
-                        e instanceof ApiError && e.status < 500
-                            ? 'This item is no longer available to your account.'
-                            : message(e),
-                    );
-            });
-        return () => controller.abort();
-    }, [path]);
-    if (error)
-        return (
-            <LinkNotice>
-                <p role="alert">{error}</p>
-                <ActionLink tone="secondary" href="/shared">
-                    Shared with me
-                </ActionLink>
-            </LinkNotice>
-        );
-    return info ? <GuestPage profile={profile} info={info} apiPath={path} direct /> : null;
+    return back ? (
+        <div className="share-notice" ref={fadeIn}>
+            {body}
+        </div>
+    ) : (
+        <LinkNotice>{body}</LinkNotice>
+    );
 }

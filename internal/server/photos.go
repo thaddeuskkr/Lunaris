@@ -255,7 +255,9 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 	if len(paths) == 0 {
 		return
 	}
-	s.pairPhotos(ctx, v, items)
+	if v.markAccess == nil || v.markAccess.pairs {
+		s.pairPhotos(ctx, v, items)
+	}
 	for _, it := range items {
 		if it.Photo != nil && it.Photo.Pair != nil {
 			pair := it.Photo.Pair
@@ -294,10 +296,14 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		if info == nil {
 			continue
 		}
-		writable := v.permits(it.Path, Write)
+		need := Write
+		if access := v.markAccess; access != nil {
+			need = access.write
+		}
+		writable := need != 0 && v.permits(it.Path, need)
 		if pair := info.Pair; pair != nil {
 			other := records[pair.Path]
-			writable = writable && pair.Rights&Write != 0
+			writable = writable && pair.Rights&need == need
 			if it.Captured == "" {
 				it.Captured = other.captured
 			}
@@ -458,6 +464,7 @@ type photoQuery struct {
 	folder            bool
 	extensions        map[string]bool
 	selection         *photoSelection
+	sortSizes         func([]item)
 }
 
 func (s *Server) photoQuery(q url.Values, u user, v volume, p string) *photoQuery {

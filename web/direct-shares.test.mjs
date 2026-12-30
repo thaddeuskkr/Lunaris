@@ -82,8 +82,11 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     assert.equal(await item.count(), 1);
     await shot(reader, 'inbox-mobile');
     const href = await item.getAttribute('href');
-    await reader.goto(url + href);
-    await reader.getByRole('link', { name: 'notes.txt', exact: true }).click();
+    await item.click();
+    await reader.waitForURL(url + href);
+    await reader.locator('.shared-browser .listing').waitFor();
+    await reader.getByRole('button', { name: 'notes.txt', exact: true }).click();
+    assert.equal(await reader.locator('.guest-page').count(), 0);
     await reader.getByText('Project notes').waitFor();
     await shot(reader, 'preview-mobile');
     await open('Deliverables');

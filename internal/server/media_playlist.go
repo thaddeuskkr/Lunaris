@@ -3,6 +3,7 @@ package server
 import (
 	"database/sql"
 	"io"
+	"io/fs"
 	"net/http"
 	"path"
 	"strings"
@@ -30,6 +31,17 @@ func localTrack(folder, line string) string {
 
 func (s *Server) playlist(w http.ResponseWriter, r *http.Request, u user) {
 	v, p, st := s.linkedItem(u, r.PathValue("id"), List|Read)
+	tracks, skipped := readPlaylist(r, v, p, st, func(name string) string { return name })
+	s.tx(func(t *sql.Tx) {
+		for i := range tracks {
+			tracks[i].ID = fileID(t, v.ID, tracks[i].Path)
+		}
+	})
+	respond(w, object{"tracks": tracks, "skipped": skipped})
+}
+
+// Only resolve local audio that is also in the caller's browsing scope.
+func readPlaylist(r *http.Request, v volume, p string, st fs.FileInfo, visible func(string) string) ([]item, int) {
 	ext := strings.ToLower(path.Ext(p))
 	require(!st.IsDir() && (ext == ".m3u8" || ext == ".m3u"), 415, "Choose a playlist")
 	const limit = 2 << 20
@@ -54,18 +66,18 @@ func (s *Server) playlist(w http.ResponseWriter, r *http.Request, u user) {
 		}
 		require(len(tracks)+skipped < 5000, 413, "Playlists are limited to 5,000 tracks")
 		name := localTrack(parent(p), line)
-		if name != "" && v.permits(name, List|Read) {
+		if name != "" && v.permits(name, v.required|List|Read) {
+			rel := visible(name)
+			if rel == "" {
+				skipped++
+				continue
+			}
 			if info, err := sharedFile(v.Root, name); err == nil && info != nil {
-				tracks = append(tracks, item{Path: name, Name: path.Base(name), Size: info.Size(), Modified: info.ModTime().UnixMilli()})
+				tracks = append(tracks, item{Path: rel, Name: path.Base(rel), Size: info.Size(), Modified: info.ModTime().UnixMilli()})
 				continue
 			}
 		}
 		skipped++
 	}
-	s.tx(func(t *sql.Tx) {
-		for i := range tracks {
-			tracks[i].ID = fileID(t, v.ID, tracks[i].Path)
-		}
-	})
-	respond(w, object{"tracks": tracks, "skipped": skipped})
+	return tracks, skipped
 }

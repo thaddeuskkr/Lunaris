@@ -1,4 +1,3 @@
-import { SharedActions } from './SharedActions';
 import { DialogLayer } from './DialogLayer';
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { arrive, fadeIn } from './motion';
@@ -50,7 +49,7 @@ export type GuestInfo = {
     size?: number;
     expires: number;
 };
-type Props = { profile: Profile; apiPath: string; info: GuestInfo; direct?: boolean };
+type Props = { profile: Profile; apiPath: string; info: GuestInfo };
 
 function currentPath() {
     return new URLSearchParams(location.hash.slice(1)).get('path') || '';
@@ -71,7 +70,7 @@ type Submission = {
 
 // The file list remounts on navigation. Submissions and their original
 // destinations stay here, and only the matching directory is refreshed.
-function useSubmissions(apiPath: string, uploadRetries: number) {
+export function useSubmissions(apiPath: string, uploadRetries: number) {
     const [results, set] = useState<Submission[]>([]);
     const [uploading, sending] = useState(false);
     const [recoveryError, setRecoveryError] = useState(false);
@@ -147,7 +146,7 @@ function useSubmissions(apiPath: string, uploadRetries: number) {
 }
 type Submissions = ReturnType<typeof useSubmissions>;
 
-function UploadResults({ submissions, root }: { submissions: Submissions; root: string }) {
+export function UploadResults({ submissions, root }: { submissions: Submissions; root: string }) {
     const { results, uploading, upload, dismiss } = submissions;
     if (!results.length) return null;
     return (
@@ -225,7 +224,6 @@ function focusError(element: HTMLElement | null) {
 
 function GuestView({
     profile,
-    direct,
     apiPath,
     info,
     path,
@@ -284,10 +282,9 @@ function GuestView({
         }
     }
     function downloadProps(target: string, isFile = false) {
-        const url =
-            isFile && !direct
-                ? namedDownload(target || info.name)
-                : apiPath + '/download' + (target ? params({ path: target }) : '');
+        const url = isFile
+            ? namedDownload(target || info.name)
+            : apiPath + '/download' + (target ? params({ path: target }) : '');
         return {
             href: base + url,
             async onClick(event: MouseEvent<HTMLAnchorElement>) {
@@ -443,7 +440,7 @@ function GuestView({
             <span>{file ? 'Download' : 'Download ZIP'}</span>
         </ActionLink>
     );
-    const linkButton = get && !direct && (
+    const linkButton = get && (
         <Button
             tone="secondary"
             aria-label="Direct download link"
@@ -457,19 +454,8 @@ function GuestView({
             <span>{checking ? 'Checking…' : 'Direct link'}</span>
         </Button>
     );
-    const directActions = direct && info.rights && (info.rights & (path ? 14 : 30)) !== 0 && (
-        <SharedActions
-            key={path}
-            apiPath={apiPath}
-            path={path}
-            file={!!file}
-            name={name}
-            rights={info.rights}
-        />
-    );
     const fileActions = file && (
         <>
-            {directActions}
             {downloadButton}
             {linkButton}
             {remove && (
@@ -507,15 +493,7 @@ function GuestView({
     return (
         <main className="guest-page">
             <div className="guest-masthead">
-                {direct ? (
-                    <ActionLink tone="quiet" href="/shared">
-                        <ArrowLeft />
-                        Shared with me
-                    </ActionLink>
-                ) : (
-                    brand
-                )}
-                {expires}
+                {brand} {expires}
             </div>
             <section
                 className={
@@ -572,14 +550,7 @@ function GuestView({
                     <>
                         <div className="guest-actions">
                             {uploadButton}
-                            {file ? (
-                                fileActions
-                            ) : (
-                                <>
-                                    {directActions}
-                                    {downloadButton}
-                                </>
-                            )}
+                            {file ? fileActions : <>{downloadButton}</>}
                         </div>
                         {write && !file && (
                             <small>

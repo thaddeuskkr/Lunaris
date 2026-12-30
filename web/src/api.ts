@@ -111,7 +111,14 @@ export type FileMarks = {
     CanColour: boolean;
     CanTag: boolean;
 };
+export type SharedSource = { apiPath: string; download: boolean; review: boolean; locked?: boolean };
+
+export function setSharedFavourite(apiPath: string, paths: string[], remove: boolean) {
+    return api<{ closed: boolean }>(apiPath + '/browser/favourites', { paths, remove }, 'PUT');
+}
 export type Item = {
+    shared?: SharedSource;
+    shareRights?: number;
     Photo?: FileMarks;
     Marks?: FileMarks;
     Captured?: string;
@@ -127,6 +134,25 @@ export type Item = {
     Duplicate?: string;
     Modified: number;
 };
+export function scopedFile(item: Item, shared: SharedSource): Item {
+    const next = { ...item, shared, ID: 'shared:' + item.Path, shareRights: item.Rights, Rights: 3 };
+    if (item.Photo?.Pair) next.Photo = { ...item.Photo, Pair: scopedFile(item.Photo.Pair, shared) };
+    return next;
+}
+
+export function fileURL(file: Item, suffix: string) {
+    if (!file.shared) return '/files/' + file.ID + suffix;
+    const { apiPath, download } = file.shared;
+    if (suffix === '?preview' || !download)
+        return apiPath + '/preview' + params({ path: file.Path, v: String(file.Modified) });
+    return (
+        apiPath +
+        '/browser' +
+        suffix +
+        (suffix.includes('?') ? '&' : '?') +
+        new URLSearchParams({ path: file.Path })
+    );
+}
 export function markings(item: Item) {
     return item.Photo ?? item.Marks;
 }
@@ -185,7 +211,9 @@ export async function request(
         signal,
         keepalive:
             (method === 'POST' && (path === '/recent' || path === '/uploads/cancel')) ||
-            (method === 'DELETE' && path.startsWith('/public/') && path.includes('/uploads?')),
+            (method === 'DELETE' &&
+                (path.startsWith('/public/') || path.startsWith('/direct-shares/')) &&
+                path.includes('/uploads?')),
         headers: {
             'X-Lunaris': '1',
             'Content-Type': blob ? 'application/octet-stream' : 'application/json',

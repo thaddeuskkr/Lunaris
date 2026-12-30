@@ -86,6 +86,10 @@ func (s *Server) resolveReplacement(v volume, id string) {
 			run(t, "DELETE FROM replacements WHERE id=?", id)
 		}
 	})
+	s.invalidateFolderSizes(v.ID, dst)
+	if move {
+		s.invalidateFolderSizes(v.ID, src)
+	}
 	s.refreshIndex(v.ID)
 }
 

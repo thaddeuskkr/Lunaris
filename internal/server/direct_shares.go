@@ -15,7 +15,8 @@ const (
 	directMove
 	directDelete
 	directDelegate
-	directAll = directView | directEdit | directMove | directDelete | directDelegate
+	directUpload
+	directAll = directView | directEdit | directMove | directDelete | directDelegate | directUpload
 )
 
 func allowedDirect(mask int) int {
@@ -23,6 +24,9 @@ func allowedDirect(mask int) int {
 		return 0
 	}
 	n := directView | directDelegate
+	if mask&Write != 0 {
+		n |= directUpload
+	}
 	if mask&(Write|Delete) == Write|Delete {
 		n |= directEdit
 	}
@@ -33,6 +37,10 @@ func allowedDirect(mask int) int {
 		n |= directDelete
 	}
 	return n
+}
+
+func checkDirect(rights, available int, folder bool) {
+	require(rights&^available == 0 && (rights&directView != 0 || rights == directUpload) && (folder || rights&directUpload == 0), 403, "You cannot grant those permissions.")
 }
 
 func (s *Server) directShareRoutes() {
@@ -56,7 +64,7 @@ func (s *Server) directShareRoutes() {
 	})
 	s.sharedReadRoutes("/api/v1/direct-shares/{id}", func(pattern string, need int, fn func(http.ResponseWriter, *http.Request, guestTarget)) {
 		s.storageRoute(pattern, func(w http.ResponseWriter, r *http.Request, u user) {
-			s.withDirect(r.PathValue("id"), u, directView, func(g guestTarget) {
+			s.withDirect(r.PathValue("id"), u, 0, func(g guestTarget) {
 				require(g.link.permissions&need == need, 403, "Permission denied")
 				fn(w, r, g)
 			})
@@ -83,10 +91,12 @@ func (s *Server) withDirect(id string, u user, need int, fn func(guestTarget)) {
 	v, p, st := s.linkedItem(grant.owner, grant.fid, List|Read|Share)
 	require(linkIdentity(st) == grant.identity, 404, "Shared item unavailable")
 	grant.direct &= allowedDirect(v.Rights)
-	require(grant.direct&need == need, 403, "Permission denied")
-	grant.permissions = guestGet
-	if st.IsDir() || guestPreviewable(p) {
-		grant.permissions |= guestRead
+	require(grant.direct != 0 && grant.direct&need == need, 403, "Permission denied")
+	if grant.direct&directView != 0 {
+		grant.permissions = guestGet | guestRead
+	}
+	if grant.direct&directUpload != 0 && st.IsDir() {
+		grant.permissions |= guestWrite
 	}
 	fn(guestTarget{grant, v, p, st})
 }
@@ -167,7 +177,7 @@ func (s *Server) grantDirect(w http.ResponseWriter, u user, owner string, in sha
 			if !ok {
 				rights = directView
 			}
-			require(rights&directView != 0 && rights&^available == 0, 403, "You cannot grant those permissions.")
+			checkDirect(rights, available, len(targets) == 1 && strings.HasPrefix(targets[0].identity, "dir:"))
 			batch := token()
 			sent, created := false, false
 			for _, target := range targets {
@@ -213,12 +223,18 @@ func (s *Server) changeDirect(w http.ResponseWriter, r *http.Request, u user) {
 	check(s.db.QueryRow("SELECT fid,identity FROM direct_shares WHERE id=? AND uid=?", id, u.ID).Scan(&fid, &identity))
 	v, p, st := s.linkedItem(u, fid, List|Read|Share)
 	require(linkIdentity(st) == identity, 409, "Shared item changed.")
-	require(in.Rights&directView != 0 && in.Rights&^allowedDirect(v.Rights) == 0, 403, "You cannot grant those permissions.")
+	checkDirect(in.Rights, allowedDirect(v.Rights), st.IsDir())
 	s.tx(func(t *sql.Tx) {
 		run(t, "UPDATE direct_shares SET rights=?,via=NULL WHERE id=?", in.Rights, id)
+		if in.Rights&directView == 0 {
+			run(t, "DELETE FROM shared_library WHERE direct=?", id)
+			run(t, "DELETE FROM ownership_offers WHERE share=?", id)
+			run(t, "DELETE FROM share_mail WHERE share=? AND kind='transfer'", id)
+		}
 		if in.Rights&directDelegate == 0 {
 			run(t, "DELETE FROM direct_shares WHERE via=?", id)
 		} else {
+			run(t, "DELETE FROM direct_shares WHERE via=? AND (rights & ?)=0", id, in.Rights)
 			run(t, "UPDATE direct_shares SET rights=rights & ? WHERE via=?", in.Rights, id)
 		}
 	})
@@ -244,6 +260,7 @@ func (s *Server) directShares(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	rows := s.rows(sharePeople+`SELECT d.id,d.uid,d.recipient,d.created,d.identity,f.path,f.vid,a.admin,
  d.rights,d.via IS NOT NULL delegated,offer.share IS NOT NULL pending,
+ EXISTS(SELECT 1 FROM shared_library sf WHERE sf.kind='favourites' AND sf.direct=d.id AND sf.uid=d.recipient AND sf.fid=d.fid) favourite,
  b.name,b.username,b.email
  FROM direct_shares d JOIN files f ON f.id=d.fid JOIN users a ON a.id=d.uid
  LEFT JOIN direct_shares parent ON d.via=parent.id LEFT JOIN users delegator ON delegator.id=parent.recipient
@@ -296,11 +313,18 @@ func (s *Server) directShareGroup(owner user, group []object, sent bool) []objec
 		p, identity := row["path"].(string), row["identity"].(string)
 		if ok && shareAvailable(v, p, identity, false) != 0 {
 			available := allowedDirect(v.rightsAt(p))
+			if !strings.HasPrefix(identity, "dir:") {
+				available &^= directUpload
+			}
+			if !sent && int(row["rights"].(int64))&available == 0 {
+				continue
+			}
 			if sent {
 				item["available"] = available
-				item["canTransfer"] = s.canTransfer(owner, v, p, strings.HasPrefix(identity, "dir:"))
+				item["canTransfer"] = int(row["rights"].(int64))&directView != 0 && s.canTransfer(owner, v, p, strings.HasPrefix(identity, "dir:"))
 			} else {
 				item["rights"] = int(row["rights"].(int64)) & available
+				item["favourite"] = row["favourite"].(int64) != 0
 			}
 			item["name"] = path.Base(p)
 			item["folder"] = strings.HasPrefix(identity, "dir:")

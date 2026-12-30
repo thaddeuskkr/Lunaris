@@ -120,17 +120,22 @@ func (f shareMember) item(v volume) item {
 	return item{Path: f.alias, Name: f.alias, Size: st.Size(), Modified: st.ModTime().UnixMilli()}
 }
 
-// A selection behaves like a flat, read-only virtual folder. Resolve guest
-// input solely as an alias, never as a path on the creator's drive.
-func (s *Server) serveSelection(w http.ResponseWriter, r *http.Request, link publicShare, need int) {
-	require(r.Method == http.MethodGet || r.Method == http.MethodHead, 403, "Permission denied")
-	require(link.permissions & ^(guestRead|guestGet) == 0 && link.permissions&need == need, 403, "Permission denied")
+func (s *Server) selectionFiles(link publicShare) (volume, []shareMember) {
 	var vid string
 	check(s.db.QueryRow("SELECT vid FROM files WHERE id=?", link.fid).Scan(&vid))
 	v := s.access(link.owner, vid, List|Read|Share)
 	files := s.selection(link.id, vid)
 	require(len(files) > 1 && setIdentity(len(files)) == link.identity, 404, "Link unavailable")
 	require(selectionAllowed(v, files, List|Read|Share), 403, "Permission denied")
+	return v, files
+}
+
+// A selection behaves like a flat, read-only virtual folder. Resolve guest
+// input solely as an alias, never as a path on the creator's drive.
+func (s *Server) serveSelection(w http.ResponseWriter, r *http.Request, link publicShare, need int) {
+	require(r.Method == http.MethodGet || r.Method == http.MethodHead, 403, "Permission denied")
+	require(link.permissions & ^(guestRead|guestGet) == 0 && link.permissions&need == need, 403, "Permission denied")
+	v, files := s.selectionFiles(link)
 	action := publicAction(r)
 	q := r.URL.Query()
 	name := q.Get("path")

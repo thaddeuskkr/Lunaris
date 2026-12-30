@@ -220,6 +220,9 @@ func (m *mediaService) loadPreview(ctx context.Context, key string, disk *thumbn
 func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request, u user, action string) {
 	id := r.PathValue("id")
 	v, p, st := s.linkedItem(u, id, List|Read)
+	s.serveMediaFile(w, r, v, p, st, action)
+}
+func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume, p string, st fs.FileInfo, action string) {
 	query := r.URL.Query()
 	optional := action == "thumbnail" && query.Get("optional") == "1"
 	if st.IsDir() && optional {

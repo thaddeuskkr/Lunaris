@@ -234,6 +234,9 @@ func (s *Server) ruleRoutes() {
 			decode(r, &in)
 			s.validateRules(v, in)
 			s.tx(func(t *sql.Tx) { storeRules(t, v.ID, &in) })
+			if boundaryKey(sizeBoundaries(in)) != boundaryKey(sizeBoundaries(v.rules)) {
+				s.refreshIndex(v.ID)
+			}
 			s.auditFile(v, u.ID, "Change drive rules", "", "")
 			respond(w, in)
 		})

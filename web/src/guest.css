@@ -738,9 +738,6 @@ dialog.link-dialog:has(.link-copy-actions) {
 .existing-links .btn.compact {
     padding-inline: 0.5rem;
 }
-.share-people .confirmation-actions {
-    margin-top: 1rem;
-}
 .sharing-settings {
     container-type: inline-size;
     max-width: 68rem;
@@ -912,17 +909,6 @@ small.link-metadata {
         width: 100%;
         padding-bottom: 0.75rem;
     }
-}
-.shared-action-list {
-    display: grid;
-    gap: 0.25rem;
-    margin-top: 1rem;
-}
-.shared-action-list .btn {
-    justify-content: flex-start;
-}
-.shared-action-list .btn:last-child:has(.lucide-trash-2) {
-    color: var(--error);
 }
 .link-dialog textarea {
     width: 100%;

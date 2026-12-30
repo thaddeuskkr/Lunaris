@@ -38,7 +38,6 @@ func signalIndex(ch chan struct{}) {
 
 // An empty ID asks for all drives (startup or a change to the volume list).
 func (s *Server) refreshIndex(id string) {
-	s.sizes.generation.Add(1)
 	i := &s.index
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -228,8 +227,9 @@ func (s *Server) indexDrive(ctx context.Context, row object, enrich bool) {
 }
 
 type indexEntry struct {
-	name string
-	info fs.FileInfo
+	name    string
+	info    fs.FileInfo
+	version string
 }
 
 // Stage just the names in a connection-local table. An interrupted walk never
@@ -237,6 +237,8 @@ type indexEntry struct {
 func (s *Server) inventory(ctx context.Context, v volume) {
 	rootInfo, e := v.Root.Lstat(".")
 	check(e)
+	tree := s.beginSizeInventory(v.ID, stamp(rootInfo))
+	defer s.endSizeInventory(v.ID, tree)
 	conn, e := s.db.Conn(ctx)
 	check(e)
 	defer conn.Close()
@@ -265,7 +267,7 @@ func (s *Server) inventory(ctx context.Context, v volume) {
 		defer seen.Close()
 		for _, it := range batch {
 			n, st := it.name, it.info
-			_, err := put.Exec(v.ID, n, st.Name(), strings.ToLower(st.Name()), foldPath(n), path.Ext(st.Name()), st.IsDir(), st.Size(), st.ModTime().UnixMilli(), stamp(st))
+			_, err := put.Exec(v.ID, n, st.Name(), strings.ToLower(st.Name()), foldPath(n), path.Ext(st.Name()), st.IsDir(), st.Size(), st.ModTime().UnixMilli(), it.version)
 			check(err)
 			_, e := seen.Exec(n)
 			check(e)
@@ -274,10 +276,12 @@ func (s *Server) inventory(ctx context.Context, v volume) {
 		batch = batch[:0]
 	}
 	v.walk(ctx, "", true, func(p string, st fs.FileInfo) {
+		version := stamp(st)
+		tree.observe(p, version, st)
 		if len(p) > 4096 {
 			return
 		}
-		batch = append(batch, indexEntry{p, st})
+		batch = append(batch, indexEntry{p, st, version})
 		if len(batch) == cap(batch) {
 			flush()
 		}
@@ -285,6 +289,7 @@ func (s *Server) inventory(ctx context.Context, v volume) {
 	flush()
 	_, e = conn.ExecContext(ctx, `DELETE FROM file_index WHERE vid=? AND NOT EXISTS(SELECT 1 FROM index_seen WHERE index_seen.path=file_index.path)`, v.ID)
 	check(e)
+	s.publishFolderSizes(ctx, conn, v.ID, tree)
 	_, e = conn.ExecContext(ctx, "UPDATE index_status SET scanned=?,rootstamp=?,failed=0 WHERE vid=?", now(), stamp(rootInfo), v.ID)
 	check(e)
 }

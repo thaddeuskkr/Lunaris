@@ -31,6 +31,7 @@ type volume struct {
 	HiddenLocked  bool            `json:",omitempty"`
 	Browsing      *BrowseDefaults `json:",omitempty"`
 	required      int
+	markAccess    *shareMarkAccess
 	prefix        string
 	rules         driveRules
 	restricted    []folderRule

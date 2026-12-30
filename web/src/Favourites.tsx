@@ -5,14 +5,20 @@ import { ArrowUp, FolderOpen, RefreshCw, Star, X, Library, Clock3, Eraser } from
 import { api, message, type Item, type Volume } from './api';
 import { Icon, LoadError } from './controls';
 import { FileCells, fileType, nameHints, navigateFiles } from './FileViews';
+import { itemSize } from './Listing';
 import { ViewSwitch } from './FileToolbar';
 
-type Favourite = { volume: string; item: Item };
+type Favourite = { volume: string; item: Item; location?: string };
+type SavedRow = {
+    volume?: string;
+    item: Item;
+    share?: { apiPath: string; location: string; download: boolean; locked: boolean };
+};
 
 // Keep one writer per workspace. A slow response must never move an older
 // photo ahead of a newer one, or repopulate a list the user just cleared.
 export function createRecentVisits() {
-    const pending = new Set<string>();
+    const pending = new Map<string, { id: string; share: string }>();
     let timer: number | undefined;
     let writing: Promise<void> | undefined;
     let next = 0;
@@ -25,10 +31,20 @@ export function createRecentVisits() {
     function send() {
         clearTimeout(timer);
         timer = undefined;
-        const ids = [...pending];
-        pending.clear();
+        // Only adjacent visits to the same share can use one request.
+        // Protected links also need their own path-scoped unlock cookie.
+        const share = pending.values().next().value!.share;
+        const ids: string[] = [];
+        for (const [key, visit] of pending) {
+            if (visit.share !== share) break;
+            pending.delete(key);
+            ids.push(visit.id);
+        }
         next = performance.now() + 250;
-        writing = api<void>('/recent', ids.length === 1 ? { id: ids[0] } : { ids })
+        writing = api<void>(
+            share ? share + '/browser/recent' : '/recent',
+            share ? { paths: ids } : ids.length === 1 ? { id: ids[0] } : { ids },
+        )
             // Recording an open is best effort. Never interrupt the viewer.
             .catch(() => {})
             .finally(() => {
@@ -42,11 +58,12 @@ export function createRecentVisits() {
             await writing;
         }
     }
-    function record(id: string) {
-        pending.delete(id);
-        pending.add(id);
+    function record(id: string, share = '') {
+        const key = JSON.stringify([share, id]);
+        pending.delete(key);
+        pending.set(key, { id, share });
         // The server retains only the latest 100 distinct items.
-        if (pending.size > 100) pending.delete(pending.values().next().value!);
+        if (pending.size > 100) pending.delete(pending.keys().next().value!);
         schedule();
     }
     return { record, flush };
@@ -99,7 +116,12 @@ export function Favourites({
         setFailure('');
         async function load() {
             if (recent) await flushRecent();
-            return api<Favourite[]>(endpoint, undefined, 'GET', c.signal);
+            const entries = await api<SavedRow[]>(endpoint, undefined, 'GET', c.signal);
+            return entries.map(({ volume, item, share }): Favourite => ({
+                volume: volume ?? '',
+                location: share?.location,
+                item: share ? { ...item, shared: { ...share, review: false } } : item,
+            }));
         }
         load().then(
             (entries) => {
@@ -118,20 +140,32 @@ export function Favourites({
     const term = query.trim().toLowerCase();
     const rows = useMemo(() => {
         const rows = items?.filter(
-            ({ volume, item }) =>
-                drives.has(volume) &&
-                (!term || (drives.get(volume) + '/' + item.Path).toLowerCase().includes(term)),
+            ({ volume, item, location }) =>
+                (location || drives.has(volume)) &&
+                (!term ||
+                    ((location ?? drives.get(volume)) + '/' + (item.Path || item.Name))
+                        .toLowerCase()
+                        .includes(term)),
         );
         if (sort)
             rows?.sort(({ item: a }, { item: b }) => {
+                if (sort === 'Size') {
+                    if (a.Dir !== b.Dir) return a.Dir ? -1 : 1;
+                    const left = itemSize(a),
+                        right = itemSize(b);
+                    if ((left === undefined) !== (right === undefined)) return left === undefined ? 1 : -1;
+                    const by =
+                        (left ?? 0) - (right ?? 0) ||
+                        a.Name.localeCompare(b.Name) ||
+                        a.Path.localeCompare(b.Path);
+                    return descending ? -by : by;
+                }
                 const by =
-                    sort === 'Size'
-                        ? (a.Dir ? 0 : a.Size) - (b.Dir ? 0 : b.Size)
-                        : sort === 'Modified'
-                          ? a.Modified - b.Modified
-                          : sort === 'Type'
-                            ? fileType(a).localeCompare(fileType(b))
-                            : a.Name.localeCompare(b.Name);
+                    sort === 'Modified'
+                        ? a.Modified - b.Modified
+                        : sort === 'Type'
+                          ? fileType(a).localeCompare(fileType(b))
+                          : a.Name.localeCompare(b.Name);
                 return descending ? -by : by;
             });
         return rows;
@@ -280,9 +314,9 @@ export function Favourites({
                     ) : (
                         rows.map((entry, index) => {
                             const { volume, item } = entry;
-                            const drive = drives.get(volume)!;
-                            const name = drive + ' / ' + item.Path;
-                            const read = !!((item.Rights ?? 0) & 2);
+                            const drive = entry.location ?? drives.get(volume)!;
+                            const name = drive + ' / ' + (item.Path || item.Name);
+                            const read = item.shared ? !item.shared.locked : !!((item.Rights ?? 0) & 2);
                             return (
                                 <div
                                     className="row entry"
