@@ -36,7 +36,7 @@ Lunaris draws QR codes in the browser. No link is sent to a QR service. A scanne
 ## Direct downloads for apps
 
 1. Choose **Share → Public link** on a file. Enable **Download** and create the link.
-2. Check **Direct download link**. The address and QR code now point to the file. Choose **Copy download link** and paste it into the app.
+2. Choose **Direct download**. The address and QR code now point to the file. Choose **Copy download link** and paste it into the app.
 
 For an existing public link, open the file on the shared page and choose **Direct link** (the chain icon on phones). If browsing is off, use **Download a specific file** and enter its path relative to the shared folder or its exact guest filename for a selection.
 

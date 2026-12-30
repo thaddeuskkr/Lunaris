@@ -1,9 +1,19 @@
 import { SharedActions } from './SharedActions';
 import { DialogLayer } from './DialogLayer';
-import { CopyField, LinkDialog } from './LinkDialog';
+import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { arrive, fadeIn } from './motion';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { ArrowLeft, ChevronRight, Download, File, Folder, Link2, Trash2, Upload } from 'lucide-react';
+import {
+    ArrowLeft,
+    ChevronRight,
+    Download,
+    File,
+    Folder,
+    Hourglass,
+    Link2,
+    Trash2,
+    Upload,
+} from 'lucide-react';
 import {
     api,
     ApiError,
@@ -239,6 +249,9 @@ function GuestView({
     const { uploading, upload, changed } = submissions;
     const [downloadError, downloadFailed] = useState('');
     const [link, setLink] = useState<{ name: string; href: string }>();
+    const [checking, setChecking] = useState(false);
+    const linkCheck = useRef<AbortController>(null);
+    useEffect(() => () => linkCheck.current?.abort(), []);
     const [status, notice] = useState('');
     const [deleted, finish] = useState(false);
     const [known, enter] = useState('');
@@ -255,16 +268,17 @@ function GuestView({
     function namedDownload(target: string) {
         return apiPath + '/download/' + target.split('/').map(encodeURIComponent).join('/');
     }
-    async function canDownload(url: string) {
+    async function canDownload(url: string, signal?: AbortSignal) {
         downloadFailed('');
         try {
-            await send(url, undefined, 'HEAD');
+            await send(url, undefined, 'HEAD', signal);
             return true;
         } catch (e) {
+            if (signal?.aborted) return false;
             downloadFailed(
                 e instanceof ApiError && e.status < 500
                     ? 'Download unavailable. Check the path or ask the sender for a new link.'
-                    : 'Couldn’t start download. Check your connection and try again.',
+                    : 'Couldn’t check the download. Check your connection and try again.',
             );
             return false;
         }
@@ -283,7 +297,9 @@ function GuestView({
             },
         };
     }
-    async function showDownloadLink() {
+    async function showDownloadLink(event: MouseEvent<HTMLButtonElement>) {
+        if (linkCheck.current) return;
+        const trigger = event.currentTarget;
         const target = file ? file.Path || file.Name : known;
         // Reject dot segments before the browser can normalize a typed path.
         if (target.split('/').some((part) => !part || part === '.' || part === '..')) {
@@ -291,8 +307,18 @@ function GuestView({
             return;
         }
         const url = namedDownload(target);
-        if (await canDownload(url))
+        const check = new AbortController();
+        linkCheck.current = check;
+        const pending = window.setTimeout(() => setChecking(true), 160);
+        const available = await canDownload(url, check.signal);
+        window.clearTimeout(pending);
+        if (check.signal.aborted) return;
+        linkCheck.current = null;
+        setChecking(false);
+        if (available) {
+            trigger.focus({ preventScroll: true });
             setLink({ name: file?.Name ?? known, href: info.downloadUrl ?? location.origin + base + url });
+        }
     }
     const parts = path ? path.split('/') : [];
     const name = parts.at(-1) || info.name;
@@ -421,11 +447,14 @@ function GuestView({
         <Button
             tone="secondary"
             aria-label="Direct download link"
+            aria-haspopup="dialog"
+            aria-busy={checking}
+            aria-disabled={checking}
             title="Direct download link"
             onClick={showDownloadLink}
         >
-            <Link2 />
-            <span>Direct link</span>
+            {checking ? <Hourglass /> : <Link2 />}
+            <span>{checking ? 'Checking…' : 'Direct link'}</span>
         </Button>
     );
     const directActions = direct && info.rights && (info.rights & (path ? 14 : 30)) !== 0 && (
@@ -572,6 +601,9 @@ function GuestView({
                             <input
                                 value={known}
                                 onChange={(e) => {
+                                    linkCheck.current?.abort();
+                                    linkCheck.current = null;
+                                    setChecking(false);
                                     enter(e.target.value);
                                     downloadFailed('');
                                 }}
@@ -601,9 +633,7 @@ function GuestView({
                                 <Link2 />
                                 <h2 id="link-title">Direct download link</h2>
                             </div>
-                            <p className="my-3 wrap-anywhere">
-                                <bdi>{link.name}</bdi>
-                            </p>
+                            <LinkFilename name={link.name} />
                             <p className="muted mb-4">
                                 {info.folder
                                     ? 'This address gives the same access to all shared files as the original link.'

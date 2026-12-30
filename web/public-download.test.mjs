@@ -10,7 +10,7 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     const button = (page, name) => page.getByRole('button', { name, exact: true });
     const dialog = p.getByRole('dialog');
     const address = dialog.getByLabel('Link address');
-    const toggle = dialog.getByRole('checkbox', { name: /Direct download link/ });
+    const toggle = button(dialog, 'Direct download');
     await mkdir(join(storage, 'Team', 'Set #1'), { recursive: true });
     await writeFile(join(storage, name), content);
     await writeFile(join(storage, 'Team', 'Set #1', name), 'Nested');
@@ -30,8 +30,10 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     await button(p, 'Create public link').click();
     const pageURL = await address.inputValue();
     assert(pageURL.startsWith(url + '/s/'));
-    assert(!(await toggle.isChecked()));
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
     await toggle.press('Space');
+    assert(await toggle.evaluate((el) => el === document.activeElement));
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
     const direct = await address.inputValue();
     const prefix = pageURL.replace('/s/', '/api/v1/public/') + '/download/';
     assert(direct.startsWith(prefix));
@@ -42,10 +44,16 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     await p.emulateMedia({ colorScheme: 'dark' });
     await shot(p, 'creator-mobile');
     assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
-    await button(p, 'Copy download link').click();
+    const copy = button(p, 'Copy download link');
+    const position = () => copy.evaluate((el) => [el.offsetTop, el.offsetWidth, el.offsetHeight]);
+    const beforeCopy = await position();
+    await copy.click();
+    await copy.getByText('Copied', { exact: true }).waitFor();
+    assert.deepEqual(await position(), beforeCopy);
     assert.equal(await p.evaluate(() => window.copied), direct);
-    await toggle.uncheck();
+    await button(dialog, 'Share page').click();
     assert.equal(await address.inputValue(), pageURL);
+    assert.equal(await dialog.getByText('Copied', { exact: true }).count(), 0);
     await button(p, 'Done').click();
     await dialog.waitFor({ state: 'hidden' });
 
@@ -70,7 +78,9 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     assert.equal(guestURL, direct);
     await shot(visitor, 'dialog-mobile');
     assert(await guestDialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
-    await button(visitor, 'Done').click();
+    await visitor.keyboard.press('Escape');
+    await guestDialog.waitFor({ state: 'hidden' });
+    assert(await open.evaluate((el) => el === document.activeElement));
 
     const [link] = await api('shares');
     await api('shares/' + link.id, { permissions: 1 }, 'PUT');
@@ -115,6 +125,18 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     await known.fill('../' + name);
     await open.click();
     await visitor.getByText(/Enter a file path relative/).waitFor();
+    // A slow permission check for a previous path must not open a stale dialog.
+    let pendingCheck;
+    await visitor.route(url + path, (route) => (pendingCheck = route), { times: 1 });
+    await known.fill('Set #1/' + name);
+    await open.click();
+    await open.getByText('Checking…').waitFor();
+    await known.fill('missing.txt');
+    await pendingCheck.fulfill({ status: 200 });
+    await open.click();
+    await visitor.getByText(/Download unavailable/).waitFor();
+    assert.equal(await guestDialog.count(), 0);
+    await visitor.emulateMedia({ reducedMotion: 'reduce' });
     await known.fill('Set #1/' + name);
     await open.click();
     assert.equal(await guestDialog.getByLabel('Link address').inputValue(), url + path);

@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Folder as FolderIcon, FolderOpen, Plus, Trash2
 import { api, parentPath, join, message, params, type BrowseDefaults, type Page } from './api';
 import { BrowseFields } from './Browsing';
 import { Button, Icon, LoadError, Select } from './controls';
+import { finishMotion } from './motion';
 
 type Principal = { id: string; name: string; admin?: number };
 export type FolderRule = { Principal: string; Path: string; Rights: number };
@@ -342,8 +343,12 @@ export function DriveRules({
     const deduplicationHint = useId();
     const deduplication = useRef<HTMLSelectElement>(null);
     useLayoutEffect(() => {
-        if (draft?.Deduplication === 'hardlink' && document.activeElement === deduplication.current)
-            document.getElementById(deduplicationHint)?.scrollIntoView({ block: 'nearest' });
+        const field = deduplication.current;
+        if (draft?.Deduplication !== 'hardlink' || !field || document.activeElement !== field) return;
+        // Keyboard input can reach the select before the expanding panel has room to scroll.
+        const panel = field.closest('details');
+        if (panel) finishMotion(panel);
+        document.getElementById(deduplicationHint)?.scrollIntoView({ block: 'nearest' });
     }, [draft?.Deduplication, deduplicationHint]);
     const folders = draft?.Folders ?? [];
     function update(index: number, changes: Partial<FolderRule>) {

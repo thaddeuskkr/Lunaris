@@ -5,6 +5,8 @@ import { exercise } from './testserver.mjs';
 
 await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) => {
     const button = (name) => p.getByRole('button', { name, exact: true });
+    // The folder description can have the same button name as its source file.
+    const readme = p.locator('.listing').getByRole('button', { name: 'README.txt', exact: true });
     const field = (name) => p.getByLabel(name, { exact: true });
     const select = (name) => p.getByRole('combobox', { name, exact: true });
     const bar = p.locator('.save-bar:not([inert])');
@@ -43,7 +45,7 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
         await listed(names);
     };
     await mkdir(join(storage, 'Album'));
-    for (const name of ['A.jpg', 'A.NEF', 'B.jpg', 'readme.txt', 'Album/Inside.jpg'])
+    for (const name of ['A.jpg', 'A.NEF', 'B.jpg', 'README.txt', 'Album/Inside.jpg'])
         await writeFile(join(storage, name), 'file');
     await writeFile(join(other, 'Second.jpg'), 'image');
     await writeFile(join(other, 'Second.NEF'), 'raw');
@@ -76,21 +78,21 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
     await field('Projects').click();
     await listed(['Album', 'B.jpg', 'A.jpg']);
     await field('Search files').fill('readme');
-    await button('readme.txt').waitFor();
-    await button('Actions for readme.txt').click();
+    await readme.waitFor();
+    await button('Actions for README.txt').click();
     await p.getByRole('menuitem', { name: 'Show in folder' }).click();
     await p.locator('.entry.chosen .filename:focus').waitFor();
-    await listed(['Album', 'readme.txt', 'B.jpg', 'A.jpg']);
+    await listed(['Album', 'README.txt', 'B.jpg', 'A.jpg']);
     await p.goBack();
     await field('Search files').waitFor();
     assert.equal(await field('Search files').inputValue(), 'readme');
     await field('Search files').press('Escape');
     await listed(['Album', 'B.jpg', 'A.jpg']);
     await button('Clear folder filters').click();
-    await button('readme.txt').waitFor();
+    await readme.waitFor();
     await sort('Show paired RAWs');
     await button('A.NEF').waitFor();
-    await sortAndReload('Name', ['Album', 'A.jpg', 'A.NEF', 'B.jpg', 'readme.txt']);
+    await sortAndReload('Name', ['Album', 'A.jpg', 'A.NEF', 'B.jpg', 'README.txt']);
     await order('name, ascending');
     await field('Second').click();
     await listed(['Second.jpg']);
@@ -127,7 +129,7 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
     await save('Save details');
     assert.equal((await api('rules?volume=' + vid)).Browsing.Extensions, 'txt');
     await p.goto(drive);
-    await listed(['Album', 'readme.txt']);
+    await listed(['Album', 'README.txt']);
     await order('size, descending');
     await p.locator('.listing').getByRole('button', { name: 'Album', exact: true }).click();
     await p.getByText('No matches', { exact: true }).waitFor();
@@ -154,6 +156,6 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
     await api('admin/grant', { id: vid, principal, rights: 3 });
     await api('login', reader);
     await p.goto(drive);
-    await listed(['Album', 'readme.txt']);
+    await listed(['Album', 'README.txt']);
     await order('size, descending');
 });

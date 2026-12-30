@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: ['**']
+  workflow_dispatch:
 
 # Keep successive pushes to a branch from racing to update its image tags.
 concurrency:
@@ -19,23 +20,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: make test cli
-      - name: Run browser tests
-        working-directory: web
-        run: |
-          npx playwright install --with-deps chromium
-          npm test
+
+  browser:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - *checkout
+      - *node
       - name: Check the packaged server as a non-root user
         run: |
           docker build -t lunaris:verify .
@@ -45,11 +51,25 @@ jobs:
             --tmpfs /tmp:mode=1777,size=64m \
             -e LUNARIS_STORAGE_BASE=/app/storage lunaris:verify
           trap 'docker stop verify' EXIT
+          docker cp verify:/lunaris ./lunaris
           for _ in {1..20}; do
             if docker exec verify /lunaris healthcheck; then exit 0; fi
             sleep 1
           done
           exit 1
+      - name: Install browser test dependencies
+        working-directory: web
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+      - name: Run essential browser tests
+        if: github.event_name != 'workflow_dispatch'
+        working-directory: web
+        run: npm run test:ci
+      - name: Run full browser suite
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: web
+        run: npm test
 
   metadata:
     if: github.event_name == 'push' && !github.event.deleted
@@ -81,7 +101,7 @@ jobs:
             type=sha,format=short,prefix=
 
   build:
-    needs: [verify, metadata]
+    needs: [verify, browser, metadata]
     strategy:
       matrix:
         include:
@@ -98,9 +118,7 @@ jobs:
       amd64: ${{ steps.digest.outputs.amd64 }}
       arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
       - &buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - &login

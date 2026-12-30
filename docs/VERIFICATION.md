@@ -2,6 +2,10 @@
 
 Run `make test` for the production build, vet, server and CLI tests. Run `make browser` for the main Chromium workflow and the feature checks below. Each browser run uses temporary drives and a loopback server. Once built, run an individual check from `web` with, for example, `node history.test.mjs`. Set `CHROME` to an installed Chromium executable if needed.
 
+On pushes and pull requests, the **Container** workflow runs the full Go checks alongside a non-root container health check and a focused Chromium suite against the packaged binary. Run `npm run test:ci` from `web` after `make build` to check startup, browsing, file operations, permissions, password policies, drive settings, transfers and sharing locally. Both jobs must pass before a push can publish images.
+
+For the full browser suite, run `npm test` from `web` or choose **Actions → Container → Run workflow** on GitHub. Manual runs skip image publication.
+
 For concurrency checks use `go test -race -timeout 30m ./...`. The password hashing tests can exceed Go’s default ten-minute timeout under the race detector.
 
 ## Feature coverage

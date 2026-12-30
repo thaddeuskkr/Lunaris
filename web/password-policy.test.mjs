@@ -5,6 +5,11 @@ import { exercise } from './testserver.mjs';
 
 await exercise('password-policy', async ({ p, url, api, vid, storage, shot }) => {
     const button = (name) => p.getByRole('button', { name, exact: true });
+    const save = async () => {
+        await button('Save').click();
+        // The button changes to “Saving…” before the server commits the draft.
+        await p.locator('.save-bar').waitFor({ state: 'detached' });
+    };
     const accounts = p.getByRole('group', { name: 'Local accounts' });
     const links = p.getByRole('group', { name: 'Shared links' });
     const length = accounts.getByLabel('Minimum length (bytes)');
@@ -48,8 +53,7 @@ await exercise('password-policy', async ({ p, url, api, vid, storage, shot }) =>
         .check();
     await button('Apply to draft').click();
     assert.equal(await accounts.locator(':checked').count(), 4);
-    await button('Save').click();
-    await button('Save').waitFor({ state: 'hidden' });
+    await save();
     const policies = {
         Accounts: { MinBytes: 14, Uppercase: true, Lowercase: true, Digit: true, Symbol: true },
         SharedLinks: { MinBytes: 18, Uppercase: false, Lowercase: false, Digit: true, Symbol: false },
@@ -63,8 +67,7 @@ await exercise('password-policy', async ({ p, url, api, vid, storage, shot }) =>
     assert.equal(await linkLength.inputValue(), '18');
     await shot(p, 'mobile');
     await linkLength.fill('19');
-    await button('Save').click();
-    await button('Save').waitFor({ state: 'hidden' });
+    await save();
     assert.deepEqual((await settings()).PasswordPolicies.Accounts, policies.Accounts);
 
     await p.goto(url + '/settings/account');

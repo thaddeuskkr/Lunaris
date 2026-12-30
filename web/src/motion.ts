@@ -18,11 +18,11 @@ type Options = {
     nextFrame?: boolean;
 };
 
-export function finishMotion() {
+export function finishMotion(target?: Element) {
     for (const animation of document.getAnimations()) {
         const effect = animation.effect;
-        if (effect instanceof KeyframeEffect && effect.target && running.has(effect.target))
-            animation.finish();
+        if (!(effect instanceof KeyframeEffect) || !effect.target) continue;
+        if ((!target || effect.target === target) && running.has(effect.target)) animation.finish();
     }
 }
 

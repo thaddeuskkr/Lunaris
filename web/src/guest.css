@@ -323,12 +323,118 @@ dialog.link-dialog .confirmation-title svg {
         padding-block: 0.5rem;
     }
 }
+dialog.link-dialog:has(.link-copy-actions) {
+    scroll-padding-block: 1rem calc(var(--control-height) + 2.5rem);
+}
+.link-dialog > div:has(> .link-copy-actions):not(:has(.link-review)) {
+    padding-bottom: 0;
+}
+.link-dialog .link-destination {
+    margin-block: 0.375rem 0.875rem;
+    border-bottom: 1px solid var(--edge);
+}
+.link-destination button {
+    flex: 1;
+    margin-bottom: -1px;
+}
+.link-dialog .link-hint {
+    margin-top: 0.5rem;
+}
+#link-warning {
+    font-size: var(--label-size);
+    margin-bottom: 0.625rem;
+    text-wrap: pretty;
+}
+#link-warning:has(+ .link-destination) {
+    margin-bottom: 0;
+}
+.link-filename {
+    font-weight: var(--font-weight-semibold);
+}
+.link-filename .file-label {
+    flex-wrap: nowrap;
+}
+.link-filename .file-label > span:nth-child(2) {
+    flex: none;
+    max-width: 55%;
+}
+.link-code {
+    width: min(clamp(10rem, 27dvh, 12.25rem), 100%);
+    margin: 1rem auto 0;
+}
 .link-dialog .link-qr {
     display: block;
-    width: min(12.25rem, 100%);
+    width: 100%;
     height: auto;
-    margin: 1.25rem auto 0;
     border-radius: 0.4rem;
+}
+.link-dialog .link-copy-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--mix);
+    margin-top: 1rem;
+    border-top: 1px solid var(--edge);
+    padding-block: 0.875rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 13.5rem);
+}
+.link-dialog .link-copy-actions .primary {
+    padding-inline: 0.5rem;
+    min-height: var(--control-height);
+    height: auto;
+    white-space: normal;
+}
+.link-dialog:has(.link-review) .link-copy-actions {
+    position: static;
+}
+@media (max-width: 400px) {
+    .link-dialog .link-copy-actions {
+        grid-template-columns: minmax(4.25rem, 1fr) minmax(0, 2.6fr);
+    }
+}
+@media (max-height: 38rem) {
+    .link-dialog > div:has(> .link-code) {
+        padding-top: 0.875rem;
+    }
+    .link-dialog .link-filename {
+        margin-block: 0.375rem;
+    }
+    .link-dialog .link-destination {
+        margin-block: 0.25rem 0.5rem;
+    }
+    .link-dialog .link-hint,
+    .link-dialog .link-code,
+    .link-dialog .link-copy-actions {
+        margin-top: 0.375rem;
+    }
+    .link-dialog .link-copy-actions {
+        padding-block: 0.5rem;
+    }
+    .link-dialog .link-code {
+        width: min(100%, clamp(8.5rem, 24dvh, 10rem));
+    }
+}
+@media (min-width: 36rem) and (max-height: 31rem) {
+    dialog.link-dialog:has(.link-code) {
+        width: min(47rem, calc(100vw - 2rem));
+    }
+    .link-dialog > div:has(> .link-code) {
+        position: relative;
+        padding-right: 13rem;
+        min-height: 13rem;
+    }
+    .link-dialog .link-code,
+    .link-dialog .link-hint:has(+ .link-code) {
+        position: absolute;
+        top: 1.5rem;
+        right: 1.5rem;
+        margin: 0;
+        width: 10rem;
+    }
+    .link-dialog .link-hint:has(+ .link-code) {
+        top: 12rem;
+        text-align: center;
+    }
 }
 .share-contents {
     margin-block: 0.75rem;

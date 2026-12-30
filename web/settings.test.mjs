@@ -97,7 +97,23 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     await focused(sound);
     assert.equal((await stored()).sound, false);
     await p.goto(url + '/settings/account');
-    await p.locator('summary').filter({ hasText: 'Private files' }).click();
+    const privateRules = p.locator('summary').filter({ hasText: 'Private files' });
+    // Keep the disclosure near the start of its animation until the keyboard edit.
+    await privateRules.evaluate((summary) => {
+        const panel = summary.parentElement;
+        panel.addEventListener(
+            'toggle',
+            () => {
+                for (const animation of document.getAnimations()) {
+                    if (animation.effect?.target !== panel) continue;
+                    animation.pause();
+                    animation.currentTime = 15;
+                }
+            },
+            { once: true },
+        );
+    });
+    await privateRules.click();
     assert.equal(await dedup.inputValue(), 'automatic');
     await chooseHardLinks();
     await shot(p, 'private-hard-links');

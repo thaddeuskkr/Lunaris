@@ -11,7 +11,7 @@ import {
     type ComponentProps,
     type ReactNode,
 } from 'react';
-import { CopyField, LinkDialog } from './LinkDialog';
+import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { ArrowLeft, Download, Link2, LockKeyhole, Share2, QrCode } from 'lucide-react';
 import {
     api,
@@ -473,7 +473,6 @@ export function ShareDialog({
     const [created, set] = useState<
         Reference & { url: string; downloadUrl?: string; expires: number; aliases?: string[] }
     >();
-    const [directDownload, setDirectDownload] = useState(false);
     const [error, fail] = useState('');
     const [busy, save] = useState(false);
     const [protect, toggle] = useState(false);
@@ -522,6 +521,8 @@ export function ShareDialog({
             </div>
             {selection ? (
                 <SelectedFiles paths={items.map((item) => item.Path)} aliases={created?.aliases} />
+            ) : created?.downloadUrl ? (
+                <LinkFilename name={item.Path} />
             ) : (
                 <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
             )}
@@ -540,34 +541,20 @@ export function ShareDialog({
             )}
             {created ? (
                 <>
-                    <p className="wrap-anywhere">{reference(created)}</p>
-                    <p className="muted mb-4">
-                        {labels(permissions, folder)} · {expiry(created.expires)}
-                        {protect ? ' · Password protected' : ''}
+                    <small className="wrap-anywhere mb-2">
+                        {reference(created)} · {labels(permissions, folder)}
+                        <span className="block">
+                            {expiry(created.expires)}
+                            {protect && ' · Password protected'}
+                        </span>
+                    </small>
+                    <p id="link-warning" role="status">
+                        Shown only once. Manage access in Settings → Sharing.
                     </p>
-                    <p className="mb-3" id="link-warning" role="status">
-                        This address is shown only once. Manage access under Settings → Sharing.
-                    </p>
-                    {created.downloadUrl && (
-                        <label className="mb-3">
-                            <input
-                                type="checkbox"
-                                checked={directDownload}
-                                onChange={(e) => setDirectDownload(e.target.checked)}
-                            />
-                            <span>
-                                Direct download link
-                                <small>
-                                    Apps can download the file by name with the same permissions.
-                                    {protect && ' The app must unlock the link first.'}
-                                </small>
-                            </span>
-                        </label>
-                    )}
                     <CopyField
-                        key={directDownload ? 'download' : 'page'}
-                        href={directDownload && created.downloadUrl ? created.downloadUrl : created.url}
-                        download={directDownload}
+                        href={created.url}
+                        downloadUrl={created.downloadUrl}
+                        protectedLink={protect}
                         close={dismiss}
                         saved={() => {
                             markSaved(true);
