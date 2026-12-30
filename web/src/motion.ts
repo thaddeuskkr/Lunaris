@@ -146,6 +146,25 @@ export function surfaceMotion(el: HTMLElement, show: boolean, offset: string, du
 
 export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
     const pair = (closed: string, open: string): [string, string] => (show ? [closed, open] : [open, closed]);
+    if (el.classList.contains('permission-editor')) {
+        const trigger = el.previousElementSibling?.querySelector('button[aria-expanded]');
+        if (trigger) {
+            const button = trigger.getBoundingClientRect();
+            el.style.transformOrigin =
+                button.left + button.width / 2 - el.parentElement!.getBoundingClientRect().left + 'px top';
+        }
+        const content = el.firstElementChild as HTMLElement;
+        return play(
+            el,
+            {
+                height: pair('0px', content.offsetHeight + 'px'),
+                transform: pair('translateY(-0.875rem) scale(0.84)', 'none'),
+                opacity: pair('0', '1'),
+            },
+            show ? 0.265 : 0.195,
+            { ease: panelEase, nextFrame: true },
+        );
+    }
     if (el.classList.contains('folding-bar')) {
         const inner = el.firstElementChild as HTMLElement;
         return play(

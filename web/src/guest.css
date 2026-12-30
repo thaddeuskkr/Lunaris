@@ -696,6 +696,9 @@ dialog.link-dialog:has(.link-copy-actions) {
 .share-people .person-option {
     padding-block: 0.5rem;
 }
+.share-people .person-access .person-option {
+    padding-block: 1rem;
+}
 .person-option strong,
 .public-link-option strong {
     font-size: var(--label-size);
@@ -722,6 +725,10 @@ dialog.link-dialog:has(.link-copy-actions) {
     border-top: 1px solid var(--edge);
     padding-block: 0.925rem;
     margin-top: 1rem;
+}
+.person-access + .public-link-option,
+.share-grants + .public-link-option {
+    margin-top: 0;
 }
 .public-link-option svg:first-child,
 .received-item:hover strong {
@@ -850,16 +857,24 @@ small.link-metadata {
 .ownership-actions {
     border-top: 1px solid var(--edge);
 }
-.person-access .btn[aria-expanded] svg {
-    transition: transform 160ms ease-out;
+@media (prefers-reduced-motion: no-preference) {
+    .person-access .btn[aria-expanded] svg {
+        transition: transform 180ms ease-out;
+    }
 }
 .person-access .btn[aria-expanded='true'] svg {
     transform: rotate(180deg);
 }
+.permission-editor {
+    overflow: clip;
+}
+.permission-editor[inert] {
+    height: 0;
+}
 .permission-editor fieldset {
     display: grid;
     gap: 0.375rem;
-    padding-block: 0.5rem 0.875rem;
+    padding-bottom: 0.625rem;
     min-width: 0;
 }
 .permission-editor label {

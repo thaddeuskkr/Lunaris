@@ -47,6 +47,42 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await match.waitFor();
     await field.press('Enter');
     await button('Remove reader').waitFor();
+    const [above, below] = await dialog.evaluate((el) => {
+        const box = (selector) => el.querySelector(selector).getBoundingClientRect();
+        const name = box('.person-access .person-option > span.min-w-0');
+        return [name.top - box('.input-wrap').bottom, box('.public-link-option').top - name.bottom];
+    });
+    assert(above > 0 && Math.abs(above - below) < 1, 'unbalanced recipient spacing');
+
+    const permissions = dialog.getByRole('button', { name: /Permissions for reader/ });
+    const editor = dialog.locator('.permission-editor');
+    for (const opening of [true, false]) {
+        const heights = await permissions.evaluate(async (button) => {
+            button.click();
+            await Promise.resolve();
+            const panel = document.querySelector('.permission-editor');
+            const animations = panel.getAnimations();
+            const samples = [0, 0.5, 1].map((progress) => {
+                for (const animation of animations) {
+                    animation.pause();
+                    animation.currentTime = progress * animation.effect.getTiming().duration;
+                }
+                return panel.offsetHeight;
+            });
+            for (const animation of animations) animation.finish();
+            return samples;
+        });
+        const [closed, middle, open] = opening ? heights : heights.reverse();
+        assert.equal(closed, 0);
+        assert(middle > 0 && middle < open, 'permission editor jumped to its final height');
+    }
+    await editor.waitFor({ state: 'detached' });
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await permissions.press('Enter');
+    assert(await editor.evaluate((el) => el.offsetHeight > 0 && !el.getAnimations().length));
+    await permissions.press('Space');
+    await editor.waitFor({ state: 'detached' });
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
     await button('Public link').click();
     await button('Create public link').waitFor();
     const protect = dialog.getByLabel('Require a password');
@@ -56,6 +92,7 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await button('Remove reader').waitFor();
     await dialog.getByRole('button', { name: 'Share', exact: true }).click();
     await dialog.getByText('Shared with reader.').waitFor();
+    assert.equal(await dialog.locator('.share-success').innerText(), 'Shared with reader.');
     await button('Remove access for reader').waitFor();
     await shot(p, 'shared');
     assert.equal((await api('shares')).length, 0);

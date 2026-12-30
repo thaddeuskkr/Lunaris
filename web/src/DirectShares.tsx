@@ -242,7 +242,7 @@ function PersonAccess({
                 )}
                 {remove}
             </div>
-            <Reveal open={open} className="disclosure permission-editor">
+            <Reveal open={open} className="permission-editor">
                 <div>
                     <fieldset disabled={busy || saving}>
                         <legend className="sr-only">Permissions for {person.name}</legend>
@@ -624,7 +624,6 @@ export function SharePeople({
     const [query, search] = useState('');
     const [results, setResults] = useState<Match[]>();
     const [error, fail] = useState('');
-    const [delivery, note] = useState('');
     const [status, notice] = useState('');
     const [index, highlight] = useState(0);
     const field = useRef<HTMLInputElement>(null);
@@ -667,22 +666,15 @@ export function SharePeople({
         save(true);
         fail('');
         try {
-            const result = await api<{ added: number; queued: number }>('/direct-shares', {
+            const { added } = await api<{ added: number }>('/direct-shares', {
                 via,
                 rights: Object.fromEntries(chosen.map((p) => [p.id, p.rights])),
                 ids: items.map((it) => it.ID),
                 recipients: chosen.map((person) => person.id),
             });
-            note(
-                result.queued
-                    ? result.queued === 1
-                        ? '1 email queued.'
-                        : result.queued + ' emails queued.'
-                    : result.added
-                      ? 'No email queued. Delivery is off or no address is available.'
-                      : 'They already have access.',
-            );
-            notice('Shared with ' + (chosen.length === 1 ? chosen[0].name : chosen.length + ' people') + '.');
+            const audience =
+                chosen.length === 1 ? chosen[0].name : added === 1 ? '1 person' : added + ' people';
+            notice(added ? 'Shared with ' + audience + '.' : 'They already have access.');
             search('');
             setResults(undefined);
             choose([]);
@@ -815,10 +807,7 @@ export function SharePeople({
             {status && (
                 <p role="status" ref={fadeIn} className="share-success">
                     <Check />
-                    <span>
-                        <span>{status}</span>
-                        <small className="block">{delivery}</small>
-                    </span>
+                    <span>{status}</span>
                 </p>
             )}
             {error && <p role="alert">{error}</p>}

@@ -93,7 +93,8 @@ await exercise('email', async ({ p, api, shot, url, vid, storage, makePage }) =>
         await dialog.getByRole('checkbox', { name: 'Share' }).check();
         await shot(p, 'permissions');
         await button(dialog, 'Share').click();
-        await p.getByText('1 email queued.').waitFor();
+        await dialog.getByText('Shared with Alex.').waitFor();
+        assert.equal(await dialog.locator('.share-success').innerText(), 'Shared with Alex.');
         await permissions.click();
         await dialog.getByRole('checkbox', { name: 'Move' }).check();
         await button(p, 'Save permissions').click();
