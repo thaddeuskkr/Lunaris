@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -287,7 +286,7 @@ func (c *homeChange) close() {
 			continue
 		}
 		if !m.retire(c.dest) {
-			log.Printf("Private storage moved. Check the original directory before removing it: %s", m.source)
+			c.s.Logger().Warn("Private storage moved. Check the original directory before removing it.", "volume", logID(m.vid))
 		}
 	}
 	if c.committed && len(c.moves) > 0 {
@@ -321,7 +320,7 @@ func (s *Server) recoverHomeCopies() {
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
-					log.Printf("Private storage copy cleanup: %v", e)
+					s.Logger().Error("Private storage copy cleanup failed", "reason", logReason(e))
 				}
 			}()
 			vid, base, tmp := row["vid"].(string), row["base"].(string), row["stage"].(string)

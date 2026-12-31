@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
 	"maps"
 	"net/http"
 	"os"
@@ -147,7 +146,7 @@ const indexVolumes = `SELECT v.id,v.root,v.location,coalesce(h.uid,'') owner
 func (s *Server) indexPass(ctx context.Context, work map[string]bool) {
 	defer func() {
 		if e := recover(); e != nil && ctx.Err() == nil {
-			log.Printf("index iteration: %v", e)
+			s.Logger().Error("Index scan failed", "reason", logReason(e))
 		}
 	}()
 	if s.settings.Load().Revision == 0 {
@@ -194,7 +193,7 @@ func (s *Server) indexDrive(ctx context.Context, row object, enrich bool) {
 			// A concurrent detach legitimately removes all dependent rows.
 			if result, err := s.db.Exec("UPDATE index_status SET failed=1 WHERE vid=?", id); err == nil {
 				if n, _ := result.RowsAffected(); n > 0 {
-					log.Printf("index %s: %v", id, e)
+					s.Logger().Error("Drive indexing failed", "volume", logID(id), "reason", logReason(e))
 				}
 			}
 		}

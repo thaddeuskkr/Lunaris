@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -265,6 +265,7 @@ func (s *Server) changeTask(w http.ResponseWriter, r *http.Request, u user) {
 		} else {
 			require(state == "queued", 409, "Job is finishing")
 			run(s.db, "UPDATE background_jobs SET state='cancelled',updated=? WHERE id=?", now(), id)
+			s.Logger().Info("Server job", "job", logID(id), "kind", kind, "state", "cancelled", "actor", logID(u.ID))
 			signalIndex(q.wake)
 		}
 	case "retry":
@@ -320,7 +321,7 @@ func (s *Server) startTasks() {
 			func() {
 				defer func() {
 					if e := recover(); e != nil {
-						log.Println("server job:", e)
+						s.Logger().Error("Job scheduler failed", "reason", logReason(e))
 					}
 				}()
 				if maintenance {
@@ -341,10 +342,29 @@ func (s *Server) expireTasks() {
 	}
 	run(s.db, `DELETE FROM background_jobs WHERE (state IN ('cancelled','failed','done') AND updated<=?) OR (kind='archive' AND state='done' AND updated<=?)`, now()-7*86400, now()-86400)
 }
+func (j *work) logState(state string, failure any) {
+	kind := j.plan.Operation.Op
+	if j.home != nil {
+		kind = homeJobKind
+	}
+	level := slog.LevelInfo
+	args := []any{"job", logID(j.id), "kind", kind, "state", state, "actor", logID(j.uid), "done", j.done, "total", j.total}
+	if state != "running" {
+		args = append(args, "bytes", j.bytes, "duration", time.Since(j.started).Round(time.Millisecond))
+	}
+	if failure != nil && state != "cancelled" {
+		level = slog.LevelError
+		args = append(args, "reason", logReason(failure))
+	}
+	j.s.Logger().Log(context.Background(), level, "Server job", args...)
+}
+
 func (s *Server) runTask(ctx context.Context, j *work) {
 	q := &s.tasks
 	defer signalIndex(q.wake)
+	j.logState("running", nil)
 	state, msg := "done", ""
+	var failure any
 	func() {
 		defer func() {
 			if e := recover(); e != nil {
@@ -353,6 +373,7 @@ func (s *Server) runTask(ctx context.Context, j *work) {
 					state = "cancelled"
 					msg = ""
 				} else {
+					failure = e
 					msg = asFault(e).Message
 				}
 			}
@@ -386,6 +407,7 @@ func (s *Server) runTask(ctx context.Context, j *work) {
 	if state == "cancelled" && q.ctx.Err() != nil {
 		// Leave the last durable checkpoint for startup. An explicit
 		// cancellation is recorded separately, even during shutdown.
+		j.logState("interrupted", nil)
 		return
 	}
 	if state == "done" {
@@ -395,8 +417,10 @@ func (s *Server) runTask(ctx context.Context, j *work) {
 	j.plan.Result.Reused = j.stats.Reused
 	result := jsonText(j.plan.Result)
 	if _, e := s.db.Exec(`UPDATE background_jobs SET state=?,error=?,done=max(done,?),bytes=?,updated=?,spec=json_set(spec,'$.Result',json(?)) WHERE id=? AND state='running'`, state, msg, j.done, j.bytes, now(), result, j.id); e != nil {
-		log.Printf("Job status: %v", e)
+		s.Logger().Error("Could not save job status", "job", logID(j.id), "reason", logReason(e))
+		return
 	}
+	j.logState(state, failure)
 }
 func (j *work) owner() user {
 	var u user

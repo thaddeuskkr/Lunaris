@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"log"
 	"net/http"
 	"os"
 	"path"
@@ -172,6 +171,7 @@ func (s *Server) transferRoutes() {
 			run(s.db, "UPDATE uploads SET state='abandoned' WHERE id=?", j.ID)
 			removePart(v, j)
 			run(s.db, "DELETE FROM uploads WHERE id=?", j.ID)
+			s.Logger().Info("Upload cancelled", "upload", logID(j.ID), "actor", logID(j.UID))
 		case "done":
 			require(!r.URL.Query().Has("cancel"), 409, "Upload already complete")
 			require(v.permits(j.Target, Delete), 403, "Delete access required")
@@ -204,12 +204,12 @@ func (s *Server) cleanupTransient(root *os.Root, j job, created bool) {
 	query := "DELETE FROM uploads WHERE id=? AND state='guest'"
 	if created && s.ownedStage(root, j) {
 		if err := removeStage(root, j); err != nil {
-			log.Println("staging cleanup:", err)
+			s.Logger().Error("Staging cleanup failed", "upload", logID(j.ID), "reason", logReason(err))
 			query = "UPDATE uploads SET state='abandoned' WHERE id=? AND state='guest'"
 		}
 	}
 	if _, err := s.db.Exec(query, j.ID); err != nil {
-		log.Println("staging reservation cleanup:", err)
+		s.Logger().Error("Staging reservation cleanup failed", "upload", logID(j.ID), "reason", logReason(err))
 	}
 }
 
@@ -318,6 +318,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 				rememberStart(t, u.ID, start, id)
 				advanceUpload(t, id, start)
 			})
+			s.Logger().Info("Upload resumed", "upload", logID(id), "actor", logID(u.ID), "bytes", j.Size)
 		}
 		respond(w, s.status(j))
 		return
@@ -331,6 +332,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 	if existing != nil {
 		require(in.Policy != "fail" && (!replaces(in.Policy) || !existing.IsDir()), 409, "Destination exists")
 		if !existing.IsDir() && v.permits(candidate.Path, List|Read) && (same == stamp(existing) || (in.Policy == "newer" && existing.ModTime().UnixMilli() >= in.Mtime)) {
+			s.Logger().Info("Upload skipped", "actor", logID(u.ID), "bytes", in.Size, "identical", same == stamp(existing))
 			respond(w, object{"id": "", "missing": []int{}, "state": "done", "target": candidate.Path, "skipped": true, "identical": same == stamp(existing)})
 			return
 		}
@@ -355,6 +357,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 		}
 	})
 	j := s.load(id)
+	s.Logger().Info("Upload started", "upload", logID(id), "actor", logID(u.ID), "bytes", j.Size, "chunks", j.count())
 	if v.Rights&Read != 0 {
 		s.reuse(r.Context(), v, j, key, hashes)
 	}
@@ -446,6 +449,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
 	defer lock.RUnlock()
 	j, v := s.owned(u, id, Write)
 	require(j.State == "active" && n >= 0 && n < j.count(), 409, "Unexpected chunk")
+	logUploadChunk(w, j, n)
 	s.checkReservation(r.Context(), u, v, j)
 	var version int64
 	defer func() {
@@ -729,6 +733,7 @@ func (s *Server) repairParts(v volume, j job, info fs.FileInfo, bad []int) bool 
 	if len(bad) == 0 && info.Size() == j.Size {
 		return false
 	}
+	s.Logger().Warn("Upload verification requires retry", "upload", logID(j.ID), "bad_chunks", len(bad), "expected_bytes", j.Size, "actual_bytes", info.Size())
 	if linkCount(info) > 1 || info.Size() > j.Size {
 		removePart(v, j)
 		s.ensurePart(v, j)
@@ -831,9 +836,9 @@ func (s *Server) complete(v volume, j job) {
 	defer s.refreshIndex(v.ID)
 	id := j.ID
 	var target, uid string
+	var size, reused int64
 	s.tx(func(t *sql.Tx) {
 		run(t, "UPDATE retained SET state='stored',job='' WHERE job=? AND state='copying'", id)
-		var size int64
 		check(t.QueryRow("SELECT target,uid,size FROM uploads WHERE id=?", id).Scan(&target, &uid, &size))
 		if j.directBefore != "" {
 			st := checked(v.Root.Lstat(target))
@@ -865,7 +870,8 @@ func (s *Server) complete(v volume, j job) {
 		run(t, "DELETE FROM upload_activity WHERE id=?", id)
 		var sent int64
 		if scanOptional(t.QueryRow("SELECT sent FROM transfer_jobs WHERE id=?", id), &sent) {
-			transferUsage(t, uid, 0, 0, 0, 0, size, max(0, size-sent))
+			reused = max(0, size-sent)
+			transferUsage(t, uid, 0, 0, 0, 0, size, reused)
 			run(t, "DELETE FROM transfer_jobs WHERE id=?", id)
 			run(t, "UPDATE upload_starts SET expires=? WHERE id=?", now()+86400, id)
 			run(t, "DELETE FROM upload_reviews WHERE id=?", id)
@@ -881,6 +887,8 @@ func (s *Server) complete(v volume, j job) {
 	op := "upload"
 	if j.edit {
 		op = "Edit text"
+	} else {
+		s.Logger().Info("Upload completed", "upload", logID(id), "actor", logID(uid), "bytes", size, "reused_bytes", reused)
 	}
 	s.emitEvent(v, uid, op, target, "")
 }
@@ -931,7 +939,7 @@ func (s *Server) erase(v volume, j job, expired bool) {
 func (s *Server) maintain(kind string, work func()) {
 	defer func() {
 		if e := recover(); e != nil {
-			log.Println(kind+" maintenance:", e)
+			s.Logger().Error("Maintenance failed", "kind", kind, "reason", logReason(e))
 		}
 	}()
 	s.rootsMu.RLock()
@@ -947,7 +955,7 @@ func (s *Server) sweep() {
 	}
 	defer func() {
 		if e := recover(); e != nil {
-			log.Println("maintenance:", e)
+			s.Logger().Error("Maintenance failed", "reason", logReason(e))
 		}
 	}()
 	s.attempts.Clear()

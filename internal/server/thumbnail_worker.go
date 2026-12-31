@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"log"
 	"os"
 	"path"
 	"strings"
@@ -82,7 +81,7 @@ func (s *Server) startThumbnails(ctx context.Context) {
 func (s *Server) thumbnailPass(ctx context.Context, page thumbnailPage, drives map[string]bool, manual *thumbnailScope) {
 	defer func() {
 		if e := recover(); e != nil && ctx.Err() == nil {
-			log.Printf("Thumbnail generation: %v", e)
+			s.Logger().Error("Thumbnail generation failed", "reason", logReason(e))
 		}
 	}()
 	c := s.media.disk
@@ -214,7 +213,7 @@ func (s *Server) warmPage(ctx context.Context, page thumbnailPage, priority bool
 			defer func() {
 				<-pending
 				if e := recover(); e != nil && ctx.Err() == nil {
-					log.Printf("RAW thumbnail generation: %v", e)
+					s.Logger().Error("RAW thumbnail generation failed", "reason", logReason(e))
 				}
 			}()
 			warm(name)

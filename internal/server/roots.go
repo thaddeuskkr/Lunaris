@@ -2,7 +2,6 @@ package server
 
 import (
 	"database/sql"
-	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,7 +59,7 @@ func (s *Server) loadRoots() {
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
-					log.Printf("Private storage unavailable: %v", e)
+					s.Logger().Error("Private storage unavailable", "reason", logReason(e))
 				}
 			}()
 			root := s.openRoot(base, []string{s.Config.Data})
@@ -76,7 +75,7 @@ func (s *Server) loadRoots() {
 			id, key, p := row["id"].(string), row["root"].(string), row["location"].(string)
 			defer func() {
 				if e := recover(); e != nil {
-					log.Printf("Volume %s unavailable: %v", id, e)
+					s.Logger().Error("Volume unavailable", "volume", logID(id), "reason", logReason(e))
 				}
 			}()
 			s.checkSharedPath(p)

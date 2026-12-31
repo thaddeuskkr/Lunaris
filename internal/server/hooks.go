@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,10 +60,10 @@ func (s *Server) startEventHook() {
 					return
 				}
 				if n := h.dropped.Swap(0); n > 0 {
-					log.Printf("event hook queue full, dropped %d events", n)
+					s.Logger().Warn("Event hook queue full", "dropped", n)
 				}
 				if e := h.invoke(ctx, event); e != nil && ctx.Err() == nil {
-					log.Printf("event hook failed: %v", e)
+					s.Logger().Error("Event hook failed", "reason", logReason(e))
 				}
 			}
 		}
@@ -111,11 +110,13 @@ func (s *Server) emitEvent(v volume, actor, op, p, dest string) {
 	}
 }
 
+var errHookChanged = errors.New("event hook changed, restart after verifying the executable")
+
 func (h *eventHook) invoke(parent context.Context, event fileEvent) error {
 	// Do not pick up a changed executable until the owner restarts the server.
 	info, e := os.Lstat(h.executable)
 	if e != nil || !os.SameFile(info, h.info) || stamp(info) != stamp(h.info) || info.Mode() != h.info.Mode() {
-		return errors.New("event hook changed, restart after verifying the executable")
+		return errHookChanged
 	}
 	body, e := json.Marshal(event)
 	if e != nil {

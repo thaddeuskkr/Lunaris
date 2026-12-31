@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"io/fs"
-	"log"
 	"path"
 )
 
@@ -14,7 +13,7 @@ func copyStage(id string) string { return stage + "-copy-" + id }
 // ownership from a filename prefix, even under the reserved namespace.
 func (s *Server) dropCopyStage(v volume, id string) {
 	if err := v.Root.RemoveAll(copyStage(id)); err != nil {
-		log.Printf("copy cleanup: %v", err)
+		s.Logger().Error("Copy cleanup failed", "copy", logID(id), "reason", logReason(err))
 		return
 	}
 	run(s.db, "DELETE FROM copy_stages WHERE id=?", id)
@@ -137,7 +136,7 @@ func (s *Server) recoverFileChanges() {
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
-					log.Printf("file recovery: %v", e)
+					s.Logger().Error("File recovery failed", "reason", logReason(e))
 				}
 			}()
 			admin := user{Admin: true}

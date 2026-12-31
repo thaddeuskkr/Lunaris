@@ -2,7 +2,6 @@ package server
 
 import (
 	"database/sql"
-	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -64,6 +63,7 @@ func (s *Server) cancelUploads(w http.ResponseWriter, r *http.Request, u user) {
 	// partway through it. Commit before touching any staging files.
 	pending, failed := s.abandonUploads(r, u, in)
 	s.cleanupAbandoned(pending)
+	s.Logger().Info("Upload cancellation processed", "actor", logID(u.ID), "cancelled", len(pending), "failed", len(failed))
 	respond(w, object{"failed": failed})
 }
 
@@ -79,7 +79,7 @@ func (s *Server) cleanupAbandoned(pending map[string]*os.Root) {
 		if err == nil {
 			removed = append(removed, id)
 		} else {
-			log.Println("upload cleanup:", err)
+			s.Logger().Error("Upload cleanup failed", "upload", logID(id), "reason", logReason(err))
 		}
 	}
 	if len(removed) > 0 {
@@ -121,7 +121,11 @@ func (s *Server) abandonUploads(r *http.Request, u user, in uploadCancellation) 
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
-					failed[id] = asFault(e).Message
+					f := asFault(e)
+					if f.Code >= 500 {
+						s.Logger().Error("Upload cancellation failed", "upload", logID(id), "reason", logReason(e))
+					}
+					failed[id] = f.Message
 				}
 			}()
 			j := s.load(id)

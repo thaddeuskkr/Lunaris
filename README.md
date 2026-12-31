@@ -47,6 +47,7 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | Variable               | Default                               | Purpose                                                                                                                                                                                        |
 | ---------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `LUNARIS_LISTEN`       | `127.0.0.1:8080`                      | HTTP listener. Use `host:port` or `unix:/absolute/path.sock`. See [Caddy](#reverse-proxy-with-caddy). |
+| `LUNARIS_LOG_LEVEL`    | `info`                                | Minimum [server log](#server-logs) level. Choose `debug`, `info`, `warn` or `error`. |
 | `LUNARIS_PUBLIC_URL`   | Request origin | Optional fixed origin or comma-separated list of [public origins](#public-origins). Leave unset for automatic domain selection. |
 | `LUNARIS_TRUSTED_PROXIES` | Unset | Comma-separated IPv4 or IPv6 addresses, CIDRs and inclusive ranges for TCP, or `unix` for the configured socket. See [Trusted proxies](#trusted-proxies). |
 | `LUNARIS_DATA_DIR`     | `./data`                              | Private directory containing lunaris.db and its SQLite sidecars.                                                                                                                               |
@@ -60,6 +61,21 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_EVENT_HOOK` | Unset | Absolute path to a trusted [shared-drive event handler](docs/HOOKS.md). |
 
 **Treat administrators as trusted operators.** Without a storage boundary, they can connect accessible directories outside the data directory. Limit the service account’s filesystem permissions. Use a dedicated storage boundary or container mounts when other people administer the service. The database contains the OIDC client secret and password hashes. Restrict access to it and its backups.
+
+### Server logs
+
+Lunaris writes timestamped, single-line records to standard error. With Docker Compose, run `docker compose logs -f lunaris` to follow them.
+
+| Level | What you see at this level and above |
+| --- | --- |
+| `info` (default) | Startup and shutdown, sign-ins, file listings, file and settings changes, transfers, background jobs, warnings and errors. |
+| `debug` | Everything at `info` plus individual HTTP requests, including successful health checks, polling, upload chunks and client cancellations. |
+| `warn` | Rejected requests, failed sign-ins, upload verification retries and server errors. |
+| `error` | Server failures, including HTTP 5xx responses, failed jobs and maintenance errors. |
+
+For request tracing, start the server with `LUNARIS_LOG_LEVEL=debug ./lunaris`. With Compose, set `LUNARIS_LOG_LEVEL=debug` in `.env` and run `docker compose up -d`. Return to `info` after troubleshooting to reduce log volume.
+
+Request records show the route template, status, response bytes and duration. Use the short `actor`, `upload` and `job` identifiers to follow related events. Activity and request records omit account names, filenames, paths, query strings, headers and request bodies. Use [Administration → Audit log](#access-and-audit) for account names and shared drive details. **Keep the output private.** An unconfigured server prints its one-time setup token at every level.
 
 ### Public origins
 

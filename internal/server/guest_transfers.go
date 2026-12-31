@@ -97,7 +97,8 @@ func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarge
 		var id, stored string
 		var done int
 		err := s.db.QueryRow("SELECT id,manifest,done FROM guest_jobs WHERE share=? AND secret=?", g.link.id, secret).Scan(&id, &stored, &done)
-		if err == sql.ErrNoRows {
+		newUpload := err == sql.ErrNoRows
+		if newUpload {
 			// Limit anonymous outstanding work, including zero-byte jobs.
 			var pending int
 			check(s.db.QueryRow("SELECT count(*) FROM guest_jobs WHERE share=? AND done=0", g.link.id).Scan(&pending))
@@ -127,6 +128,11 @@ func (s *Server) guestStart(w http.ResponseWriter, r *http.Request, g guestTarge
 		}
 		s.ensurePart(g.drive, j)
 		run(s.db, "UPDATE guest_jobs SET touched=? WHERE id=?", now(), j.ID)
+		if newUpload {
+			s.Logger().Info("Upload started", "upload", logID(id), "actor", "guest", "bytes", j.Size, "chunks", j.count())
+		} else {
+			s.Logger().Info("Upload resumed", "upload", logID(id), "actor", "guest", "bytes", j.Size)
+		}
 		respond(w, s.status(j))
 	})
 }
@@ -199,6 +205,7 @@ func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget
 	}
 	n, err := strconv.Atoi(r.PathValue("index"))
 	require(err == nil && n >= 0 && n < j.count(), 400, "Invalid chunk")
+	logUploadChunk(w, j, n)
 	s.checkReservation(r.Context(), g.link.owner, g.drive, j)
 	s.writeChunk(b, g.drive, j, n, func() {
 		s.withSharedUpload(w, r, func(fresh guestTarget) {
@@ -286,6 +293,7 @@ func (s *Server) guestCancel(w http.ResponseWriter, r *http.Request, _ guestTarg
 					run(t, "UPDATE guest_jobs SET done=?,touched=? WHERE id=?", guestCancelled, now(), id)
 				})
 				s.cleanupAbandoned(map[string]*os.Root{id: g.drive.Root})
+				s.Logger().Info("Upload cancelled", "upload", logID(id), "actor", "guest")
 			}
 		}
 		if expected != "" {

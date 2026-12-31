@@ -419,6 +419,9 @@ func (s *Server) historyRoutes() {
 					defer func() {
 						if e := recover(); e != nil {
 							f := asFault(e)
+							if f.Code >= 500 {
+								s.Logger().Error("History item failed", "action", op, "actor", logID(u.ID), "reason", logReason(e))
+							}
 							entry["error"] = f.Message
 							entry["status"] = f.Code
 						}

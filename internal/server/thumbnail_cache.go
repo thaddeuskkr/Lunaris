@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -32,6 +32,7 @@ const (
 // opaque keys are used as filenames. The data directory lock gives this
 // process exclusive ownership of the cache, including its staging file.
 type thumbnailCache struct {
+	log          *slog.Logger
 	root         *os.Root
 	mu           sync.Mutex
 	files        map[string]*list.Element
@@ -58,10 +59,14 @@ type thumbnailFile struct {
 func (s *Server) openThumbnails() *thumbnailCache {
 	cache, err := newThumbnailCache(s.Config.Data, s.settings.Load().ThumbnailCacheMB<<20)
 	if err != nil {
-		log.Printf("Thumbnail cache unavailable, using memory only: %v", err)
+		s.Logger().Warn("Thumbnail cache unavailable, using memory only", "reason", logReason(err))
+	} else {
+		cache.log = s.Logger()
 	}
 	return cache
 }
+
+var errThumbnailPermissions = errors.New("thumbnails must be a private directory")
 
 func newThumbnailCache(data string, limit int64) (*thumbnailCache, error) {
 	dir := filepath.Join(data, "thumbnails")
@@ -70,14 +75,14 @@ func newThumbnailCache(data string, limit int64) (*thumbnailCache, error) {
 	}
 	st, err := os.Lstat(dir)
 	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("thumbnails must be a private directory")
+		return nil, errThumbnailPermissions
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
 	c := &thumbnailCache{
-		root: root, limit: limit, files: make(map[string]*list.Element),
+		log: slog.Default(), root: root, limit: limit, files: make(map[string]*list.Element),
 		manual: make(chan thumbnailScope, 1), scan: make(chan map[string]bool, 1), rescan: make(chan struct{}, 1), priority: make(chan thumbnailPage, 1),
 	}
 	if err = c.restore(); err != nil {
@@ -248,7 +253,7 @@ func (c *thumbnailCache) store(key string, data []byte, background bool, generat
 	}
 	if err := c.write(key, data, extra); err != nil {
 		c.retry = time.Now().Add(time.Minute)
-		log.Printf("Thumbnail cache write paused: %v", err)
+		c.log.Warn("Thumbnail cache write paused", "reason", logReason(err))
 		return
 	}
 	c.add(thumbnailFile{key, size, time.Now()})
@@ -288,7 +293,7 @@ func (c *thumbnailCache) resize(limit int64) {
 		return
 	}
 	if err := c.makeRoom(0); err != nil {
-		log.Printf("Could not trim thumbnail cache: %v", err)
+		c.log.Warn("Could not trim thumbnail cache", "reason", logReason(err))
 		c.retry = time.Now().Add(time.Minute)
 		return
 	}
@@ -322,7 +327,7 @@ func (s *Server) clearThumbnailCache(w http.ResponseWriter, r *http.Request, u u
 	require(s.media.disk != nil, 503, "Thumbnail cache unavailable")
 	status, err := s.media.clearThumbnails()
 	if err != nil {
-		log.Printf("Could not clear thumbnail cache: %v", err)
+		s.Logger().Error("Could not clear thumbnail cache", "reason", logReason(err))
 		fail(500, "Could not clear every thumbnail. Check the server's cache directory permissions and try again.")
 	}
 	s.audit(u.ID, "Clear thumbnail cache", "")

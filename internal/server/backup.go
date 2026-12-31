@@ -9,7 +9,6 @@ import (
 	"hash"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"path"
 	"slices"
@@ -20,7 +19,7 @@ import (
 // validation and database migrations as the server, without starting any
 // listeners or workers. A normal boot consumes the manifest once.
 func PrepareBackup() error {
-	s, err := openServer(nil, true)
+	s, err := openServer(nil, true, os.Stderr)
 	if err == nil {
 		s.Close()
 	}
@@ -185,7 +184,7 @@ func (s *Server) backupManifest(restore bool) {
 			}
 		}
 	})
-	log.Printf("Backup manifest: restore=%t, recorded or rebound=%d, unavailable=%d", restore, len(changes), skipped)
+	s.Logger().Info("Backup manifest processed", "restore", restore, "recorded_or_rebound", len(changes), "unavailable", skipped)
 }
 
 type identityChange struct{ vid, p, id, old, value string }

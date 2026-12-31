@@ -93,7 +93,11 @@ func (c sftpConn) Write(buf []byte) (int, error) {
 
 func (s *Server) serveSFTP(conn net.Conn, signer ssh.Signer) {
 	defer conn.Close()
-	defer func() { _ = recover() }()
+	defer func() {
+		if e := recover(); e != nil {
+			s.Logger().Error("SFTP session failed", "reason", logReason(e))
+		}
+	}()
 	ready := make(chan struct{})
 	done := make(chan struct{})
 	defer close(done)
@@ -115,6 +119,7 @@ func (s *Server) serveSFTP(conn net.Conn, signer ssh.Signer) {
 	var secret string
 	cfg := &ssh.ServerConfig{MaxAuthTries: 3, PasswordCallback: func(meta ssh.ConnMetadata, password []byte) (*ssh.Permissions, error) {
 		if meta.User() != "lunaris" || s.deviceUser(string(password)).ID == "" {
+			s.Logger().Warn("Failed SFTP sign-in")
 			return nil, errors.New("invalid app password")
 		}
 		secret = string(password)
@@ -147,6 +152,8 @@ func (s *Server) serveSFTP(conn net.Conn, signer ssh.Signer) {
 				continue
 			}
 			close(ready)
+			s.Logger().Info("SFTP session opened")
+			defer s.Logger().Info("SFTP session closed")
 			go ssh.DiscardRequests(reqs)
 			go func() {
 				for next := range channels {

@@ -10,6 +10,7 @@ services:
       - "127.0.0.1:8080:8080"
     environment:
       LUNARIS_LISTEN: 0.0.0.0:8080
+      LUNARIS_LOG_LEVEL: "${LUNARIS_LOG_LEVEL:-info}"
       LUNARIS_PUBLIC_URL: "${LUNARIS_PUBLIC_URL:-}"
       LUNARIS_TRUSTED_PROXIES: "${LUNARIS_TRUSTED_PROXIES:-}"
       LUNARIS_DATA_DIR: /app/data

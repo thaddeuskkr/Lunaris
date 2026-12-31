@@ -1,7 +1,6 @@
 package server
 
 import (
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +11,16 @@ import (
 func (s *Server) audit(actor, action, target string) {
 	_, e := s.db.Exec(`INSERT INTO audit_log(at,account,action,target) VALUES(?,coalesce((SELECT name FROM users WHERE id=?),?),?,?)`, now(), actor, map[bool]string{true: "Guest", false: "Removed account"}[actor == ""], action, target)
 	if e != nil {
-		log.Print("Could not record audit event")
+		s.Logger().Error("Could not record audit event", "reason", logReason(e))
+	}
+	// Keep targets and account names in the protected audit log. HTTP
+	// outcomes and upload publication already include transfer details.
+	switch action {
+	case "Failed sign-in", "download", "Download archive", "Download prepared archive", "upload":
+	case "Email queue error", "Share email delivery failed":
+		s.Logger().Error(action)
+	default:
+		s.Logger().Info("Activity", "action", action, "actor", logID(actor))
 	}
 }
 func (s *Server) auditFile(v volume, actor, action, p, dest string) {

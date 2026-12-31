@@ -63,7 +63,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Println("Lunaris listening on", listener.Addr())
+	s.Logger().Info("Lunaris listening", "address", listener.Addr())
 	if key := s.SetupToken(); key != "" {
 		log.Println("One-time setup token:", key)
 	}
@@ -74,6 +74,7 @@ func main() {
 	}
 	stop()
 	s.Close()
+	s.Logger().Info("Lunaris stopped")
 }
 
 // Drain in-flight writes before closing the database and storage roots.

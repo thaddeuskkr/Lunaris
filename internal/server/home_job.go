@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
-	"log"
 	"net/http"
 	"syscall"
+	"time"
 )
 
 const homeJobKind = "private-storage"
@@ -86,6 +86,8 @@ func (c *homeChange) apply(r *http.Request, actor string, edit func(*sql.Tx), af
 func (c *homeChange) run(ctx context.Context, j *work, save func(*sql.Tx), after func()) {
 	s := c.s
 	q := &s.tasks
+	j.started = time.Now()
+	j.logState("running", nil)
 	defer func() {
 		e := recover()
 		state, msg := "done", ""
@@ -112,15 +114,14 @@ func (c *homeChange) run(ctx context.Context, j *work, save func(*sql.Tx), after
 				state, msg = "cancelled", ""
 			}
 		}
-		if e != nil && state != "cancelled" {
-			log.Printf("Private storage job %s: %v", j.id, e)
-		}
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		delete(q.active, j.id)
 		if _, err := s.db.Exec("UPDATE background_jobs SET state=?,error=?,done=?,bytes=?,updated=? WHERE id=?", state, msg, j.done, j.bytes, now(), j.id); err != nil {
-			log.Printf("Private storage job status: %v", err)
+			s.Logger().Error("Could not save private storage job status", "job", logID(j.id), "reason", logReason(err))
+			return
 		}
+		j.logState(state, e)
 	}()
 	defer c.close()
 	for i := range c.moves {

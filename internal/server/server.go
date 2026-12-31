@@ -13,7 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"iter"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -34,6 +34,7 @@ type Config struct {
 	trustedProxies    proxyTrust
 }
 type Server struct {
+	logger                     *slog.Logger
 	mailWake                   chan struct{}
 	tasks                      taskQueue
 	started                    time.Time
@@ -236,9 +237,9 @@ func (s *Server) rows(q string, args ...any) []object {
 	return out
 }
 
-func New(ui fs.FS) (*Server, error) { return openServer(ui, false) }
+func New(ui fs.FS) (*Server, error) { return openServer(ui, false, os.Stderr) }
 
-func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
+func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error) {
 	s = &Server{started: time.Now(), approved: map[string]int64{}, mux: http.NewServeMux(), roots: map[string]*os.Root{}, stop: make(chan struct{}), gates: make(chan struct{}, 4)}
 	defer func() {
 		if e := recover(); e != nil {
@@ -248,6 +249,7 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 			s.Close()
 		}
 	}()
+	s.logger = serverLogger(output, os.Getenv("LUNARIS_LOG_LEVEL"))
 	s.liveSlots = make(chan struct{}, 4)
 	s.Config = environment()
 	s.lockData()
@@ -396,6 +398,10 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 		}
 	})
 	s.portable = os.Getenv("LUNARIS_PORTABLE_IDENTITIES") == "1"
+	s.Logger().Info("Server initialized", "setup_required", s.setupToken != "", "shared_roots", len(s.roots),
+		"oidc", s.settings.Load().OIDC.Issuer != "", "webdav", s.protocols.dav, "sftp", s.protocols.listener != nil,
+		"ffmpeg", s.media.ffmpeg != "", "ffprobe", s.media.ffprobe != "", "exiftool", s.media.exiftool != "",
+		"duration", time.Since(s.started).Round(time.Millisecond))
 	return s, nil
 }
 func (s *Server) Close() {
@@ -420,7 +426,7 @@ func (s *Server) Close() {
 		func() {
 			defer func() {
 				if e := recover(); e != nil {
-					log.Printf("Preparing portable identities failed: %v", e)
+					s.Logger().Error("Preparing portable identities failed", "reason", logReason(e))
 				}
 			}()
 			s.backupManifest(false)
@@ -439,6 +445,15 @@ func (s *Server) Close() {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.requests.Add(1)
 	defer s.requests.Add(-1)
+	start := time.Now()
+	response := &loggedResponse{ResponseWriter: w}
+	w = response
+	defer func() {
+		if response.status == 0 && response.failure == nil {
+			response.status = http.StatusOK
+		}
+		s.logRequest(r, response, start)
+	}()
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -450,10 +465,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() {
 		if e := recover(); e != nil {
+			response.failure = e
 			if e == http.ErrAbortHandler {
 				panic(e)
 			}
 			f := asFault(e)
+			if _, expected := e.(fault); !expected && f.Code == 500 && r.Context().Err() == nil {
+				response.source = failureSite()
+			}
 			if r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") &&
 				(strings.HasPrefix(r.URL.Path, "/api/v1/downloads/") ||
 					publicAction(r) == "/download") {
@@ -540,6 +559,9 @@ func (s *Server) route(pattern string, fn endpoint) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		u := s.current(r)
 		require(u.ID != "", 401, "Sign in required")
+		if response, ok := w.(*loggedResponse); ok {
+			response.actor = u.ID
+		}
 		if admin {
 			require(u.Admin && u.device == nil, 403, "Administrator required")
 		}
@@ -581,11 +603,7 @@ func asFault(e any) fault {
 			f = fault{409, "Name already in use"}
 		case strings.Contains(v.Error(), "FOREIGN KEY constraint"):
 			f = fault{409, "Record is still in use"}
-		default:
-			log.Println("request:", v)
 		}
-	default:
-		log.Println("unexpected error:", v)
 	}
 	return f
 }
