@@ -1,4 +1,4 @@
-import { play } from './motion';
+import { play, useChangeMotion } from './motion';
 import type { PasswordPolicy } from './api';
 import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
@@ -43,7 +43,7 @@ export function Progress({
     const ref = useRef<HTMLProgressElement>(null);
     useLayoutEffect(() => {
         if (ref.current && fill && last.current && fill !== last.current)
-            void play(ref.current, { 'background-size': [last.current, fill] }, 0.14, {
+            void play(ref.current, { backgroundSize: [last.current, fill] }, 0.14, {
                 ease: 'linear',
                 retain: true,
             });
@@ -59,7 +59,7 @@ export function ProgressRing({ percent }: { percent: number }) {
         if (circle.current && previous.current !== percent)
             void play(
                 circle.current,
-                { 'stroke-dasharray': [previous.current + ' 100', percent + ' 100'] },
+                { strokeDasharray: [previous.current + ' 100', percent + ' 100'] },
                 0.14,
                 { ease: 'linear' },
             );
@@ -260,6 +260,7 @@ type IconProps = Omit<ComponentProps<'button'>, 'children'> & {
 };
 
 export function Icon({ label, icon: Glyph, active, ...props }: IconProps) {
+    const glyph = useChangeMotion<SVGSVGElement>(Glyph);
     return (
         <Button
             tone="quiet"
@@ -268,7 +269,7 @@ export function Icon({ label, icon: Glyph, active, ...props }: IconProps) {
             className={active ? 'icon-btn active' : 'icon-btn'}
             {...props}
         >
-            <Glyph />
+            <Glyph ref={glyph} />
         </Button>
     );
 }

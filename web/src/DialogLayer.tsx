@@ -2,13 +2,19 @@ import { AnimatePresence, usePresence } from 'motion/react';
 import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 import { play, reducedMotion, surfaceMotion } from './motion';
 
-export function DialogLayer({ children }: { children: ReactNode }) {
-    const open = !!children;
+export function useLayerSession(open: boolean, resume = false) {
     const [session, setSession] = useState({ open, id: open ? 1 : 0 });
     // Reopening during an exit needs fresh form state and a single set of accessible IDs.
-    if (open !== session.open) setSession({ open, id: session.id + (open ? 1 : 0) });
-    if (!session.id) return null;
-    return <AnimatePresence key={session.id}>{children}</AnimatePresence>;
+    if (open !== session.open) {
+        const fresh = open && (!resume || !session.id);
+        setSession({ open, id: fresh ? session.id + 1 : session.id });
+    }
+    return session.id;
+}
+
+export function DialogLayer({ children }: { children: ReactNode }) {
+    const session = useLayerSession(!!children);
+    return session ? <AnimatePresence key={session}>{children}</AnimatePresence> : null;
 }
 
 let finishExit: (() => void) | undefined;

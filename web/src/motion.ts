@@ -22,7 +22,8 @@ export function finishMotion(target?: Element) {
     for (const animation of document.getAnimations()) {
         const effect = animation.effect;
         if (!(effect instanceof KeyframeEffect) || !effect.target) continue;
-        if ((!target || effect.target === target) && running.has(effect.target)) animation.finish();
+        if (target && effect.target !== target) continue;
+        if (running.has(effect.target) || animation instanceof CSSTransition) animation.finish();
     }
 }
 
@@ -33,6 +34,9 @@ export function stop(el: Surface, property: string) {
     if (!tracks?.size) running.delete(el);
 }
 
+// Keyframes use DOM names. Reading or clearing an inline property uses its CSS name.
+const cssName = (key: string) => key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+
 export function play(el: Surface, frames: Frames, duration: number, options: Options = {}) {
     if (reducedMotion() && !running.has(el)) return;
     const properties = Object.keys(frames);
@@ -42,7 +46,13 @@ export function play(el: Surface, frames: Frames, duration: number, options: Opt
     const previous = tracks.get(channel);
     if (previous) {
         const style = getComputedStyle(el, options.pseudoElement);
-        for (const key of properties) frames[key][0] = style.getPropertyValue(key);
+        for (const key of properties) {
+            // Computed grid tracks are in pixels. The paired fade retains the current fraction on reversal.
+            frames[key][0] =
+                key === 'gridTemplateRows' && frames.opacity
+                    ? style.opacity + 'fr'
+                    : style.getPropertyValue(cssName(key));
+        }
         previous.cancel();
         tracks.delete(channel);
     }
@@ -60,12 +70,12 @@ export function play(el: Surface, frames: Frames, duration: number, options: Opt
         tracks.delete(channel);
         if (!tracks.size) running.delete(el);
         if (options.pseudoElement) controls.cancel();
-        else if (!retain) for (const key of properties) el.style.removeProperty(key);
+        else if (!retain) for (const key of properties) el.style.removeProperty(cssName(key));
     });
 }
 
 export function fadeIn(el: Surface | null) {
-    if (el) void play(el, { opacity: ['0.42', '1'] }, 0.18, { nextFrame: true });
+    if (el) void play(el, { opacity: ['0.08', '1'] }, 0.195, { nextFrame: true });
 }
 
 export function arrive(el: Surface | null) {
@@ -75,21 +85,61 @@ export function arrive(el: Surface | null) {
         });
 }
 
+export function useSizeMotion(page: string | number | boolean) {
+    const snapshot = useRef<{ el: HTMLElement; before: DOMRect }>(null);
+    useLayoutEffect(() => {
+        if (!snapshot.current) return;
+        const { el, before } = snapshot.current;
+        snapshot.current = null;
+        if (!el.isConnected || el.inert || reducedMotion()) return;
+        const after = el.getBoundingClientRect();
+        if (!after.height || !before.height) return;
+        const frames: Frames = { height: [before.height + 'px', after.height + 'px'] };
+        if (el.matches('.setup-card form, .smtp-fields')) frames.overflow = ['clip', 'clip'];
+        if (el.classList.contains('file-menu') && el.dataset.side !== 'sheet') {
+            const dx = before.left - after.left;
+            const dy = before.top - after.top;
+            frames.translate = [dx + 'px ' + dy + 'px', 'none'];
+            frames.width = [before.width + 'px', after.width + 'px'];
+        }
+        void play(el, frames, 0.215, { ease: panelEase, nextFrame: true });
+    }, [page]);
+    return (el?: HTMLElement | null) => {
+        if (!el || reducedMotion()) return;
+        snapshot.current = { el, before: el.getBoundingClientRect() };
+        stop(el, 'height');
+    };
+}
+
+export function useChangeMotion<T extends Surface>(key: unknown, effect: (el: T | null) => void = fadeIn) {
+    const ref = useRef<T>(null);
+    const previous = useRef(key);
+    useLayoutEffect(() => {
+        if (previous.current !== key) effect(ref.current);
+        previous.current = key;
+    }, [key, effect]);
+    return ref;
+}
+
 export function useListingMotion(
     ref: RefObject<HTMLElement | null>,
     grid: boolean,
     location: string,
     rows: readonly unknown[] | undefined,
+    loading = !rows,
 ) {
     const order = useRef<Map<HTMLElement, DOMRect>>(null);
+    const waiting = loading && !rows?.length;
     useLayoutEffect(() => {
         const el = ref.current;
-        if (el) void play(el, { opacity: [grid ? '0.42' : '0.56', '1'] }, 0.19, { nextFrame: true });
+        if (el && !waiting && !reducedMotion() && el.clientHeight) {
+            void play(el, { opacity: ['0.12', '1'] }, 0.215, { nextFrame: true });
+        }
         return () => {
             order.current = null;
             if (el) movingGrids.get(el)?.();
         };
-    }, [grid, location, ref]);
+    }, [grid, location, ref, waiting]);
     useLayoutEffect(() => {
         const el = ref.current;
         const starts = order.current;
@@ -137,8 +187,17 @@ export function useTurn(degrees: number) {
 
 export function surfaceMotion(el: HTMLElement, show: boolean, offset: string, duration = 0.19, delay = 0) {
     const pair = (from: string, to: string): [string, string] => (show ? [from, to] : [to, from]);
-    return play(el, { opacity: pair('0', '1'), transform: pair(offset, 'none') }, show ? duration : 0.155, {
-        nextFrame: show,
+    const frames: Frames = { opacity: pair('0', '1'), transform: pair(offset, 'none') };
+    // Navigation can mount a whole settings page in the click handler. Keep
+    // the popover in the top layer and start its exit at the next paint.
+    const closingPopover = !show && el.hasAttribute('popover');
+    if (closingPopover) {
+        const display = getComputedStyle(el).display;
+        frames.display = [display, display];
+        frames.overlay = ['auto', 'auto'];
+    }
+    return play(el, frames, show ? duration : 0.155, {
+        nextFrame: show || closingPopover,
         ease: show ? settle : depart,
         delay: show ? delay : 0,
     });
@@ -146,6 +205,8 @@ export function surfaceMotion(el: HTMLElement, show: boolean, offset: string, du
 
 export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
     const pair = (closed: string, open: string): [string, string] => (show ? [closed, open] : [open, closed]);
+    if (el.classList.contains('sidebar-tooltip')) return surfaceMotion(el, show, 'translateX(-4px)', 0.16);
+    if (el.classList.contains('path-entry')) return surfaceMotion(el, show, 'translateY(-4px)', 0.18);
     if (el.classList.contains('permission-editor')) {
         const trigger = el.previousElementSibling?.querySelector('button[aria-expanded]');
         if (trigger) {
@@ -192,21 +253,28 @@ export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
         return;
     }
     if (el.classList.contains('subtree') || el.classList.contains('disclosure')) {
+        if (initial && el.classList.contains('field-reveal')) return;
         return play(
             el,
-            { 'grid-template-rows': pair('0fr', '1fr'), opacity: pair('0', '1') },
+            { gridTemplateRows: pair('0fr', '1fr'), opacity: pair('0', '1') },
             show ? 0.225 : 0.175,
             { nextFrame: true, ease: panelEase },
         );
     }
     if (el.classList.contains('file-menu')) {
         const sheet = el.dataset.side === 'sheet';
-        if (sheet && el.nextElementSibling instanceof HTMLElement)
-            void play(el.nextElementSibling, { opacity: pair('0', '1') }, show ? 0.205 : 0.155, {
-                nextFrame: show,
-            });
-        const offset = sheet ? 'translateY(32px)' : 'translateY(var(--menu-offset)) scale(0.987)';
-        return surfaceMotion(el, show, offset, sheet ? 0.26 : 0.19);
+        if (!sheet) return surfaceMotion(el, show, 'translateY(var(--menu-offset)) scale(0.987)');
+        // Keep the dimmer and sheet on the same curve, including on a quick reversal.
+        const duration = show ? 0.26 : 0.185;
+        const timing = { nextFrame: true, ease: panelEase };
+        if (el.nextElementSibling instanceof HTMLElement)
+            void play(el.nextElementSibling, { opacity: pair('0', '1') }, duration, timing);
+        return play(
+            el,
+            { opacity: pair('0', '1'), transform: pair('translateY(26px)', 'none') },
+            duration,
+            timing,
+        );
     }
     const wait = el.classList.contains('save-success') && el.parentElement?.querySelector('.save-bar[inert]');
     return surfaceMotion(el, show, 'translateY(9px) scale(0.986)', 0.215, wait ? 0.085 : 0);
@@ -401,7 +469,8 @@ function animatePanel(el: HTMLElement, open: boolean, mobile = false) {
         );
     }
     const info = el.querySelector<HTMLElement>('.storage-info');
-    if (info) void play(info, { 'grid-template-rows': pair('0fr', '1fr') }, time, timing);
+    if (info)
+        void play(info, { gridTemplateRows: pair('0fr', '1fr'), opacity: pair('0', '1') }, time, timing);
     const done = play(el, { '--panel-open': pair('0', '1') }, time, timing);
     if (done && !el.matches('.directory[data-split] .inspector')) moveGridTiles(el, open, time, done);
     return done;

@@ -1,4 +1,3 @@
-import { arrive } from './motion';
 import { useBand, focusRow, useFolderWatch } from './Listing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
 import {
@@ -29,7 +28,7 @@ import {
 } from './api';
 import { Icon, Button, Select, LoadError, MoreFiles } from './controls';
 import { FileMenu, type useFileMenu, type FileAction } from './FileMenu';
-import { usePresence } from './Reveal';
+import { FoldingBar, usePresence } from './Reveal';
 import { apple } from './Shortcuts';
 import { createPlaylist } from './Media';
 import {
@@ -242,6 +241,7 @@ export function SecondPane({
         setChosen(items);
     }
     const [hover, over] = useState<{ path: string; action: string }>();
+    const dropTarget = usePresence(hover);
     const field = useRef<HTMLInputElement>(null);
     const focused = useRef<string | undefined>(undefined);
     const feedback = useRef<HTMLDivElement>(null);
@@ -681,40 +681,44 @@ export function SecondPane({
                 />
                 <ViewSwitch grid={grid} view={(grid) => browsing.save({ grid })} />
             </div>
-            {searching && (
-                <div className="other-query">
-                    <input
-                        ref={field}
-                        type="search"
-                        aria-label="Search files in second pane"
-                        placeholder="Search in this folder"
-                        autoFocus
-                        value={term}
-                        onChange={(e) => search(e.target.value)}
-                        onKeyDown={(e) => {
-                            if (e.key === 'Escape') {
-                                e.preventDefault();
-                                if (chosen.length) return select([]);
-                                search('');
-                                go(path);
-                                toggleSearch(false);
+            <FoldingBar>
+                {searching && (
+                    <div className="other-query">
+                        <input
+                            ref={field}
+                            type="search"
+                            aria-label="Search files in second pane"
+                            placeholder="Search in this folder"
+                            autoFocus
+                            value={term}
+                            onChange={(e) => search(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    if (chosen.length) return select([]);
+                                    search('');
+                                    go(path);
+                                    toggleSearch(false);
+                                }
+                            }}
+                        />
+                    </div>
+                )}
+            </FoldingBar>
+            <FoldingBar>
+                {summary && (
+                    <div className="other-filters">
+                        <span title={summary}>{summary}</span>
+                        <Icon
+                            icon={X}
+                            label={filters ? 'Clear second pane filters' : 'Clear second folder filters'}
+                            onClick={() =>
+                                filters ? change({ id, path, q }) : browsing.save({ skipFilters: true })
                             }
-                        }}
-                    />
-                </div>
-            )}
-            {summary && (
-                <div className="other-filters">
-                    <span title={summary}>{summary}</span>
-                    <Icon
-                        icon={X}
-                        label={filters ? 'Clear second pane filters' : 'Clear second folder filters'}
-                        onClick={() =>
-                            filters ? change({ id, path, q }) : browsing.save({ skipFilters: true })
-                        }
-                    />
-                </div>
-            )}
+                        />
+                    </div>
+                )}
+            </FoldingBar>
             <div className="other-sort">
                 <Select
                     aria-label="Sort second pane"
@@ -899,9 +903,9 @@ export function SecondPane({
                     )
                 )}
             </div>
-            {hover && (
-                <div ref={arrive} className="dropping" role="status">
-                    {hover.action} to {join(volume.Name, hover.path)}
+            {dropTarget.value && (
+                <div {...dropTarget.props} className="dropping" role="status">
+                    {dropTarget.value.action} to {join(volume.Name, dropTarget.value.path)}
                 </div>
             )}
             {popup.value && (

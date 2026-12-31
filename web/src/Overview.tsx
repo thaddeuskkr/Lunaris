@@ -1,4 +1,4 @@
-import { fadeIn } from './motion';
+import { fadeIn, useTabIndicator, useChangeMotion } from './motion';
 import { useJobs, ServerJobs } from './Jobs';
 import { useEffect, useMemo, useState } from 'react';
 import { Activity, CheckCircle2, ChevronRight, CircleAlert, RefreshCw, ArrowUpLeft } from 'lucide-react';
@@ -310,6 +310,8 @@ export function Overview({ workspace }: { workspace: Workspace }) {
             ? bytes(Math.max(0, Math.round((now[key] - before[key]) / delta))) + '/s'
             : '…';
     }
+    const indicator = useTabIndicator(tab);
+    const content = useChangeMotion<HTMLDivElement>(tab);
     const thumbs = current?.thumbnails;
     const job = thumbs?.job;
     const thumbnailIssue =
@@ -343,7 +345,7 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                         }}
                     />
                 </div>
-                <div className="monitor-nav" role="group" aria-label="Server overview">
+                <div ref={indicator} className="monitor-nav" role="group" aria-label="Server overview">
                     {['Live', 'Storage', 'Jobs'].map((t) => (
                         <button key={t} aria-pressed={tab === t} onClick={() => choose(t)}>
                             {t}
@@ -356,212 +358,214 @@ export function Overview({ workspace }: { workspace: Workspace }) {
                         Could not refresh the server overview. {error} {current && 'Showing the last sample.'}
                     </p>
                 )}
-                {tab === 'Storage' ? (
-                    <Storage />
-                ) : !current ? (
-                    !error && <p role="status">Checking server…</p>
-                ) : tab === 'Live' ? (
-                    <>
-                        <div className="monitor-row health">
-                            {current.healthy ? (
-                                <strong>
-                                    <CheckCircle2 />
-                                    Server ready
-                                </strong>
-                            ) : (
-                                <strong role="alert">
-                                    <CircleAlert />
-                                    Storage disconnected
-                                </strong>
-                            )}
-                            <small>Up {uptime(current.sample)}</small>
-                        </div>
-                        {!!warnings && (
-                            <button className="monitor-row folder-total" onClick={() => choose('Jobs')}>
-                                <span>
-                                    {warnings} {warnings === 1 ? 'job needs' : 'jobs need'} attention
-                                </span>
-                                <ChevronRight />
-                            </button>
-                        )}
-                        <div className="traffic">
-                            <dl>
-                                <dt>Upload</dt>
-                                <dd>{speed('received', current, prev)}</dd>
-                                <dt>Download</dt>
-                                <dd>{speed('sent', current, prev)}</dd>
-                            </dl>
-                            <TrafficLine samples={samples} />
-                        </div>
-                        <dl className="server-readings">
-                            <div>
-                                <dt>Process CPU</dt>
-                                <dd>
-                                    {prev && delta
-                                        ? Math.round((current.cpu - prev.cpu) / (10 * delta)) + '%'
-                                        : '…'}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt>Go heap</dt>
-                                <dd>{bytes(current.memory)}</dd>
-                            </div>
-                            <div>
-                                <dt>Connections</dt>
-                                <dd>{current.connections}</dd>
-                            </div>
-                            <div>
-                                <dt>Requests</dt>
-                                <dd>{current.requests}</dd>
-                            </div>
-                        </dl>
-                        <h2>Active transfers</h2>
-                        {!current.streams.length && <p className="muted">No transfers in progress.</p>}
-                        {current.streams.map((stream) => (
-                            <div className="monitor-row" key={stream.id}>
-                                <strong dir="auto">{stream.name}</strong>
-                                {(['uploads', 'downloads'] as const).map(
-                                    (dir) =>
-                                        stream[dir] > 0 && (
-                                            <span key={dir}>
-                                                {stream[dir]} {dir === 'uploads' ? 'up' : 'down'} ·{' '}
-                                                {speed(
-                                                    dir === 'uploads' ? 'received' : 'sent',
-                                                    stream,
-                                                    previousStreams.get(stream.id),
-                                                )}
-                                            </span>
-                                        ),
-                                )}
-                            </div>
-                        ))}
-                        <div className="monitor-row">
-                            <h2>Disk capacity</h2>
-                            <Button compact tone="quiet" onClick={() => choose('Storage')}>
-                                Analyze storage
-                            </Button>
-                        </div>
-                        {current.disks.map((disk, i) => (
-                            <div key={i} className="disk-total">
-                                <strong>{disk.name}</strong>
-                                {disk.unavailable ? (
-                                    <span role="alert">Unavailable</span>
+                <div ref={content}>
+                    {tab === 'Storage' ? (
+                        <Storage />
+                    ) : !current ? (
+                        !error && <p role="status">Checking server…</p>
+                    ) : tab === 'Live' ? (
+                        <>
+                            <div className="monitor-row health">
+                                {current.healthy ? (
+                                    <strong>
+                                        <CheckCircle2 />
+                                        Server ready
+                                    </strong>
                                 ) : (
-                                    <>
-                                        <Progress
-                                            aria-label={disk.name + ' disk used'}
-                                            max={disk.total || 1}
-                                            value={disk.total - disk.free}
-                                        />
-                                        <span>
-                                            {bytes(disk.free)} free of {bytes(disk.total)}
-                                        </span>
-                                    </>
+                                    <strong role="alert">
+                                        <CircleAlert />
+                                        Storage disconnected
+                                    </strong>
                                 )}
+                                <small>Up {uptime(current.sample)}</small>
                             </div>
-                        ))}
-                        <small>Locations on the same disk share its free space.</small>
-                    </>
-                ) : (
-                    <>
-                        <h2>Background jobs</h2>
-                        <ServerJobs source={jobs} />
-                        <div className="monitor-row">
-                            <div>
-                                <strong>Thumbnails</strong>
-                                <small>
-                                    {!thumbs?.available
-                                        ? 'Cache unavailable'
-                                        : !thumbs.limit
-                                          ? 'Caching off'
-                                          : thumbs.paused
-                                            ? 'Writes paused'
-                                            : (job?.state || 'Idle') +
-                                              ' · ' +
-                                              (job?.checked ?? 0) +
-                                              ' of ' +
-                                              (job?.total ?? 0) +
-                                              ' checked · ' +
-                                              thumbs.queued +
-                                              ' queued'}
-                                    {!!job?.failed && ' · ' + job.failed + ' failed'}
-                                </small>
-                                {thumbnailIssue && <small role="alert">{thumbnailIssue}</small>}
+                            {!!warnings && (
+                                <button className="monitor-row folder-total" onClick={() => choose('Jobs')}>
+                                    <span>
+                                        {warnings} {warnings === 1 ? 'job needs' : 'jobs need'} attention
+                                    </span>
+                                    <ChevronRight />
+                                </button>
+                            )}
+                            <div className="traffic">
+                                <dl>
+                                    <dt>Upload</dt>
+                                    <dd>{speed('received', current, prev)}</dd>
+                                    <dt>Download</dt>
+                                    <dd>{speed('sent', current, prev)}</dd>
+                                </dl>
+                                <TrafficLine samples={samples} />
                             </div>
-                            <Button
-                                tone="secondary"
-                                onClick={() => workspace.go('server', 'thumbnail-cache')}
-                            >
-                                Manage cache
-                            </Button>
-                        </div>
-                        <h3>Indexing and integrity</h3>
-                        {current.indexes.map((i) => (
-                            <div className="monitor-row" key={i.id}>
+                            <dl className="server-readings">
                                 <div>
-                                    <strong>{i.name}</strong>
-                                    <small>
-                                        {i.failed
-                                            ? 'Scan failed'
-                                            : i.requested
-                                              ? 'Verification requested'
-                                              : i.scanning
-                                                ? 'Scanning'
-                                                : i.processing
-                                                  ? 'Checking files'
-                                                  : date(i.scanned)}
-                                        {i.verify ? ' · Weekly verification' : ''}
-                                        {i.suspect
-                                            ? ' · ' +
-                                              i.suspect +
-                                              ' integrity ' +
-                                              (i.suspect === 1 ? 'issue' : 'issues')
-                                            : ''}
-                                    </small>
-                                    {!!i.failed && (
-                                        <small role="alert">
-                                            The index may be out of date. Check that the server can read this
-                                            drive, then choose Rescan.
-                                        </small>
-                                    )}
-                                    {!!i.suspect && (
-                                        <small role="alert">
-                                            File contents differ from the previous check. Compare with a
-                                            backup before replacing files.
-                                        </small>
+                                    <dt>Process CPU</dt>
+                                    <dd>
+                                        {prev && delta
+                                            ? Math.round((current.cpu - prev.cpu) / (10 * delta)) + '%'
+                                            : '…'}
+                                    </dd>
+                                </div>
+                                <div>
+                                    <dt>Go heap</dt>
+                                    <dd>{bytes(current.memory)}</dd>
+                                </div>
+                                <div>
+                                    <dt>Connections</dt>
+                                    <dd>{current.connections}</dd>
+                                </div>
+                                <div>
+                                    <dt>Requests</dt>
+                                    <dd>{current.requests}</dd>
+                                </div>
+                            </dl>
+                            <h2>Active transfers</h2>
+                            {!current.streams.length && <p className="muted">No transfers in progress.</p>}
+                            {current.streams.map((stream) => (
+                                <div className="monitor-row" key={stream.id}>
+                                    <strong dir="auto">{stream.name}</strong>
+                                    {(['uploads', 'downloads'] as const).map(
+                                        (dir) =>
+                                            stream[dir] > 0 && (
+                                                <span key={dir}>
+                                                    {stream[dir]} {dir === 'uploads' ? 'up' : 'down'} ·{' '}
+                                                    {speed(
+                                                        dir === 'uploads' ? 'received' : 'sent',
+                                                        stream,
+                                                        previousStreams.get(stream.id),
+                                                    )}
+                                                </span>
+                                            ),
                                     )}
                                 </div>
-                                <div className="flex gap-2 flex-wrap">
-                                    <Button
-                                        disabled={busy || i.scanning}
-                                        compact
-                                        tone="secondary"
-                                        onClick={() => rescan(i.id, false)}
-                                    >
-                                        Rescan
-                                    </Button>
-                                    <Button
-                                        disabled={busy || (!!i.requested && !i.failed)}
-                                        compact
-                                        tone="secondary"
-                                        onClick={() => rescan(i.id, true)}
-                                    >
-                                        Verify files
-                                    </Button>
-                                </div>
+                            ))}
+                            <div className="monitor-row">
+                                <h2>Disk capacity</h2>
+                                <Button compact tone="quiet" onClick={() => choose('Storage')}>
+                                    Analyze storage
+                                </Button>
                             </div>
-                        ))}
-                        {!!current.private.total && (
-                            <small>
-                                Private drives · {current.private.total} indexed or pending ·{' '}
-                                {current.private.failed} failed
-                                {!!current.private.failed &&
-                                    '. Check the server logs and access to private storage.'}
-                            </small>
-                        )}
-                        {action && <p role={action.failed ? 'alert' : 'status'}>{action.text}</p>}
-                    </>
-                )}
+                            {current.disks.map((disk, i) => (
+                                <div key={i} className="disk-total">
+                                    <strong>{disk.name}</strong>
+                                    {disk.unavailable ? (
+                                        <span role="alert">Unavailable</span>
+                                    ) : (
+                                        <>
+                                            <Progress
+                                                aria-label={disk.name + ' disk used'}
+                                                max={disk.total || 1}
+                                                value={disk.total - disk.free}
+                                            />
+                                            <span>
+                                                {bytes(disk.free)} free of {bytes(disk.total)}
+                                            </span>
+                                        </>
+                                    )}
+                                </div>
+                            ))}
+                            <small>Locations on the same disk share its free space.</small>
+                        </>
+                    ) : (
+                        <>
+                            <h2>Background jobs</h2>
+                            <ServerJobs source={jobs} />
+                            <div className="monitor-row">
+                                <div>
+                                    <strong>Thumbnails</strong>
+                                    <small>
+                                        {!thumbs?.available
+                                            ? 'Cache unavailable'
+                                            : !thumbs.limit
+                                              ? 'Caching off'
+                                              : thumbs.paused
+                                                ? 'Writes paused'
+                                                : (job?.state || 'Idle') +
+                                                  ' · ' +
+                                                  (job?.checked ?? 0) +
+                                                  ' of ' +
+                                                  (job?.total ?? 0) +
+                                                  ' checked · ' +
+                                                  thumbs.queued +
+                                                  ' queued'}
+                                        {!!job?.failed && ' · ' + job.failed + ' failed'}
+                                    </small>
+                                    {thumbnailIssue && <small role="alert">{thumbnailIssue}</small>}
+                                </div>
+                                <Button
+                                    tone="secondary"
+                                    onClick={() => workspace.go('server', 'thumbnail-cache')}
+                                >
+                                    Manage cache
+                                </Button>
+                            </div>
+                            <h3>Indexing and integrity</h3>
+                            {current.indexes.map((i) => (
+                                <div className="monitor-row" key={i.id}>
+                                    <div>
+                                        <strong>{i.name}</strong>
+                                        <small>
+                                            {i.failed
+                                                ? 'Scan failed'
+                                                : i.requested
+                                                  ? 'Verification requested'
+                                                  : i.scanning
+                                                    ? 'Scanning'
+                                                    : i.processing
+                                                      ? 'Checking files'
+                                                      : date(i.scanned)}
+                                            {i.verify ? ' · Weekly verification' : ''}
+                                            {i.suspect
+                                                ? ' · ' +
+                                                  i.suspect +
+                                                  ' integrity ' +
+                                                  (i.suspect === 1 ? 'issue' : 'issues')
+                                                : ''}
+                                        </small>
+                                        {!!i.failed && (
+                                            <small role="alert">
+                                                The index may be out of date. Check that the server can read
+                                                this drive, then choose Rescan.
+                                            </small>
+                                        )}
+                                        {!!i.suspect && (
+                                            <small role="alert">
+                                                File contents differ from the previous check. Compare with a
+                                                backup before replacing files.
+                                            </small>
+                                        )}
+                                    </div>
+                                    <div className="flex gap-2 flex-wrap">
+                                        <Button
+                                            disabled={busy || i.scanning}
+                                            compact
+                                            tone="secondary"
+                                            onClick={() => rescan(i.id, false)}
+                                        >
+                                            Rescan
+                                        </Button>
+                                        <Button
+                                            disabled={busy || (!!i.requested && !i.failed)}
+                                            compact
+                                            tone="secondary"
+                                            onClick={() => rescan(i.id, true)}
+                                        >
+                                            Verify files
+                                        </Button>
+                                    </div>
+                                </div>
+                            ))}
+                            {!!current.private.total && (
+                                <small>
+                                    Private drives · {current.private.total} indexed or pending ·{' '}
+                                    {current.private.failed} failed
+                                    {!!current.private.failed &&
+                                        '. Check the server logs and access to private storage.'}
+                                </small>
+                            )}
+                            {action && <p role={action.failed ? 'alert' : 'status'}>{action.text}</p>}
+                        </>
+                    )}
+                </div>
             </div>
         </div>
     );

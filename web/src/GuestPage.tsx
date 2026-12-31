@@ -1,3 +1,4 @@
+import { FoldingBar } from './Reveal';
 import { DialogLayer } from './DialogLayer';
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { arrive, fadeIn } from './motion';
@@ -614,18 +615,24 @@ function GuestView({
                         </LinkDialog>
                     )}
                 </DialogLayer>
-                {status && (
-                    <p role="status" className="muted my-3">
-                        {status}
-                    </p>
-                )}
+                <FoldingBar>
+                    {status && (
+                        <p role="status" className="muted my-3">
+                            {status}
+                        </p>
+                    )}
+                </FoldingBar>
                 {downloadError && (
                     <p className="guest-download-error" role="alert" tabIndex={-1} ref={focusError}>
                         {downloadError}
                     </p>
                 )}
-                {loading && !listing && !file && <p role="status">Opening…</p>}
-                {review.error && <p role="alert">{review.error}</p>}
+                {loading && !listing && !file && (
+                    <p role="status" className="guest-opening">
+                        Opening…
+                    </p>
+                )}
+                <FoldingBar>{review.error && <p role="alert">{review.error}</p>}</FoldingBar>
                 {file && read && (
                     <GuestPreview
                         apiPath={apiPath}

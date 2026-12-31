@@ -1,3 +1,6 @@
+import { Reveal } from './Reveal';
+import { fadeIn } from './motion';
+import { useIsPresent } from 'motion/react';
 import { memo, useEffect, useRef, useState } from 'react';
 import { Check, ChevronRight, Code, Eye, FileText, Pencil, RefreshCw, WrapText } from 'lucide-react';
 import { fileURL, api, bytes, message, params, type Item } from './api';
@@ -39,7 +42,8 @@ export const TextPreview = memo(function TextPreview({
     const [wrap, softWrap] = useState(true);
     const initial = lines(doc?.text || '');
     const dirty = draft !== undefined && draft !== initial;
-    const guard = useUnsavedChanges(dirty);
+    const present = useIsPresent();
+    const guard = useUnsavedChanges(dirty && present);
     useEffect(() => {
         if (doc) measure?.({ id: file.ID, size: doc.size });
     }, [file.ID, doc?.size, measure]);
@@ -189,6 +193,7 @@ export const TextPreview = memo(function TextPreview({
             )}
             {editing && !preview ? (
                 <textarea
+                    ref={fadeIn}
                     aria-label="File contents"
                     value={draft}
                     readOnly={busy}
@@ -200,7 +205,7 @@ export const TextPreview = memo(function TextPreview({
                     onChange={(e) => edit(e.currentTarget.value)}
                 />
             ) : (
-                <div className={'text-screen' + (wrap ? ' wrap-lines' : '')}>
+                <div ref={fadeIn} className={'text-screen' + (wrap ? ' wrap-lines' : '')}>
                     {text ? (
                         <TextContent name={file.Name} text={text} render={preview} />
                     ) : (
@@ -268,30 +273,32 @@ export function FolderDescription({
     if (!doc?.name || !doc.text) return null;
     const item = doc.item;
     return (
-        <section className="folder-readme" aria-label="Folder description">
+        <section ref={fadeIn} className="folder-readme" aria-label="Folder description">
             <Button compact tone="quiet" aria-expanded={expanded} onClick={() => expand(!expanded)}>
                 <ChevronRight />
                 <FileText />
                 {doc.name}
             </Button>
-            {expanded && (
-                <div tabIndex={0} ref={excerpt}>
-                    <TextContent text={lines(doc.text)} name={doc.name} render={markdown(doc.name)} />
+            <Reveal open={expanded} className="disclosure">
+                <div>
+                    <div className="readme-excerpt" tabIndex={0} ref={excerpt}>
+                        <TextContent text={lines(doc.text)} name={doc.name} render={markdown(doc.name)} />
+                    </div>
+                    {(overflow || doc.truncated) && item && (
+                        <Button
+                            compact
+                            tone="quiet"
+                            className="read-description"
+                            onClick={(e) => open(item, e.currentTarget)}
+                        >
+                            {doc.name.toLowerCase().startsWith('readme')
+                                ? 'Read full README'
+                                : 'Read full description'}
+                            <ChevronRight />
+                        </Button>
+                    )}
                 </div>
-            )}
-            {expanded && (overflow || doc.truncated) && item && (
-                <Button
-                    compact
-                    tone="quiet"
-                    className="read-description"
-                    onClick={(e) => open(item, e.currentTarget)}
-                >
-                    {doc.name.toLowerCase().startsWith('readme')
-                        ? 'Read full README'
-                        : 'Read full description'}
-                    <ChevronRight />
-                </Button>
-            )}
+            </Reveal>
         </section>
     );
 }

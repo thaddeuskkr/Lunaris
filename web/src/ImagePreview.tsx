@@ -1,4 +1,4 @@
-import { play, stop } from './motion';
+import { play, reducedMotion, stop } from './motion';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Maximize, Minus, Plus } from 'lucide-react';
 import { Button, Icon } from './controls';
@@ -101,25 +101,68 @@ export function ImagePreview({
     zoom: ImageZoom;
     onError: () => void;
 }) {
-    const [aspect, setAspect] = useState(0);
+    const [frame, setFrame] = useState({ src, aspect: 0, previous: '', restored: false });
+    // Reuse the decoded image underneath its successor. Keep at most one
+    // outgoing photo, even when stepping through files faster than they load.
+    if (frame.src !== src) {
+        const previous = frame.aspect ? frame.src : frame.previous;
+        const restored = previous === src;
+        setFrame({ src, aspect: 0, previous: reducedMotion() || restored ? '' : previous, restored });
+    }
+    const { aspect, previous, restored } = frame;
     const photo = useRef<HTMLImageElement>(null);
     const drag = useRef<{ id: number; x: number; y: number } | null>(null);
     const { area, percent, point, change } = zoom;
     const zoomed = percent > 100;
 
     useLayoutEffect(() => {
-        const image = photo.current!;
         stop(area.current!, 'transform');
         drag.current = null;
-        if (aspect) {
-            setAspect(0);
-            void play(image, { opacity: ['1', '0'] }, 0.18, {
-                ease: 'linear',
-                nextFrame: true,
-                retain: true,
-            });
+        const image = photo.current!;
+        // WebKit can fire load before the image is ready to paint. A retained
+        // image, on the other hand, won't fire another load when we go back.
+        if (restored) {
+            stop(image, 'opacity');
+            image.style.removeProperty('opacity');
         }
-    }, [area, src]);
+        function ready() {
+            if (image !== photo.current || !image.naturalWidth) return;
+            setFrame((f) => (f.src === src ? { ...f, aspect: image.naturalWidth / image.naturalHeight } : f));
+        }
+        if (restored) ready();
+        else void image.decode().then(ready, ready);
+    }, [area, src, restored]);
+
+    useLayoutEffect(() => {
+        if (restored || (!aspect && !previous)) return;
+        const image = photo.current!;
+        const old = image.previousElementSibling;
+        let current = true;
+        function clear() {
+            if (current) setFrame((f) => (f.src === src ? { ...f, previous: '' } : f));
+        }
+        // Keep the backing image opaque during a crossfade. Only start an
+        // independent fade-out if the next file actually stalls.
+        let timer: number | undefined;
+        if (aspect) {
+            const done = play(image, { opacity: ['0', '1'] }, 0.175, { nextFrame: true });
+            if (previous) {
+                if (done) void done.then(clear);
+                else clear();
+            }
+        } else if (old instanceof HTMLImageElement) {
+            timer = window.setTimeout(() => {
+                const done = play(old, { opacity: ['1', '0'] }, 0.155, { retain: true });
+                if (done) void done.then(clear);
+                else clear();
+            }, 180);
+        }
+        return () => {
+            current = false;
+            window.clearTimeout(timer);
+            stop(image, 'opacity');
+        };
+    }, [src, aspect]);
 
     useLayoutEffect(() => {
         const frame = area.current!.parentElement!;
@@ -186,18 +229,24 @@ export function ImagePreview({
                 if (drag.current?.id === e.pointerId) drag.current = null;
             }}
         >
+            {previous && (
+                <img
+                    key={previous}
+                    className="outgoing-photo"
+                    aria-hidden="true"
+                    alt=""
+                    draggable={false}
+                    src={previous}
+                />
+            )}
             <img
+                key={src}
                 ref={photo}
+                decoding="async"
                 src={src}
                 alt={name}
                 draggable={zoomed ? false : undefined}
-                style={{ opacity: aspect ? undefined : 0 }}
-                onLoad={({ currentTarget }) => {
-                    const start = Math.min(0.65, Number(getComputedStyle(currentTarget).opacity));
-                    stop(currentTarget, 'opacity');
-                    setAspect(currentTarget.naturalWidth / currentTarget.naturalHeight);
-                    void play(currentTarget, { opacity: [String(start), '1'] }, 0.18, { nextFrame: true });
-                }}
+                style={{ opacity: aspect || restored ? undefined : 0 }}
                 onError={onError}
             />
         </div>

@@ -457,7 +457,11 @@
 .mail-settings > .mail-section {
     margin-top: 1.5rem;
 }
+.smtp-server[inert] {
+    overflow: clip;
+}
 .smtp-server {
+    min-width: 0;
     margin-top: 0.875rem;
 }
 .smtp-server + .smtp-server {
@@ -476,13 +480,13 @@
 }
 .smtp-title svg {
     color: var(--muted);
-    transition: transform 180ms ease-out;
     transform: rotate(-90deg);
 }
 .smtp-title[aria-expanded='true'] svg {
     transform: none;
 }
 .smtp-fields {
+    align-content: start;
     padding: 0.75rem 0.25rem 0.25rem;
 }
 @container (width < 37rem) {

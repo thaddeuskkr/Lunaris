@@ -150,6 +150,14 @@ await exercise('selection', async ({ p, url, storage, other, vid, volumes, shot,
     await tools.click();
     await btn('New', phone).waitFor();
     await tools.click();
+    // Wait for the final display change on both toolbars before comparing row positions.
+    await phone.waitForFunction(() =>
+        [
+            ...document.querySelectorAll(
+                '.body > .titlebar, .second-pane .other-path, .second-pane .other-sort:not(:has(.btn:not(.icon-btn)))',
+            ),
+        ].every((el) => getComputedStyle(el).display === 'none'),
+    );
     const second = phone.locator('.second-pane');
     const file = btn('Delivery.txt', second);
     const before = await file.boundingBox();

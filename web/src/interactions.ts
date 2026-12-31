@@ -1,6 +1,5 @@
 import { preference, play, reducedMotion, surfaceMotion, finishMotion, stop } from './motion';
 
-const interactive = 'button:enabled, a.btn, .nav > a, .entry, .branch, .panel-resize, select:enabled';
 const pair = (on: boolean, off: string, active: string): [string, string] =>
     on ? [off, active] : [active, off];
 
@@ -21,57 +20,33 @@ function grip(el: HTMLElement, visible: boolean, held: boolean, releasing = fals
     );
 }
 
-function highlight(el: HTMLElement, on: boolean) {
-    if (el.matches('.panel-resize')) {
-        if (!el.hasAttribute('data-dragging'))
-            grip(
-                el,
-                on ||
-                    (el.matches(':focus-visible') && !document.documentElement.hasAttribute('data-pointer')),
-                false,
-            );
-        return;
-    }
-    const folder = el.matches('.filename') && el.querySelector<HTMLElement>('.folder');
-    if (folder)
-        void play(folder, { transform: pair(on, 'scaleY(1)', 'scaleY(0.935)') }, 0.18, {
-            pseudoElement: '::after',
-        });
-    const dot = el.closest('.photo-colours') && el.querySelector<HTMLElement>('.colour-dot');
-    if (dot) void play(dot, { transform: pair(on, 'scale(1)', 'scale(1.1)') }, 0.165);
-    if (
-        el.matches('.grid-view .entry') &&
-        matchMedia('(hover: hover) and (pointer: fine)').matches &&
-        !el.matches('.chosen, :focus-within')
-    ) {
-        for (const button of el.querySelectorAll<HTMLElement>('input[type=checkbox], .more'))
-            void play(button, { opacity: pair(on, '0', '1') }, 0.135);
-    }
-    if (
-        el.matches(
-            '.chosen,.selected,.active,[aria-current],[aria-expanded=true],[aria-pressed=true],.panel-resize,.segments > *',
-        )
-    )
-        return;
-    let normal = 'transparent';
-    let hover = 'var(--hover)';
-    if (el.matches('.primary,.danger')) {
-        normal = 'var(--hue)';
-        hover = 'var(--accent-hover)';
-    } else if (el.matches('.secondary')) {
-        normal = 'var(--inset)';
-        hover = 'var(--tint)';
-    } else if (el.matches('select')) {
-        normal = 'var(--surface)';
-    } else if (el.matches('.entry')) {
-        hover = 'var(--surface)';
-    } else if (
-        !el.matches(
-            '.quiet,.sort,.more,.file-menu button,.branch,.nav > :is(a,button),.person,button.line,.photo-colours button',
-        )
-    )
-        return;
-    void play(el, { 'background-color': pair(on, normal, hover) }, on ? 0.105 : 0.15);
+// Safari has ::details-content but cannot yet interpolate from zero to auto.
+// Measure on both sides of the native toggle so repeated taps can reverse
+// from the rendered height without replacing summary's keyboard behaviour.
+function sizeDisclosure(e: MouseEvent) {
+    if (reducedMotion() || !(e.target instanceof Element)) return;
+    const el = e.target.closest('summary')?.parentElement;
+    if (!(el instanceof HTMLDetailsElement)) return;
+    const open = el.open;
+    const before = el.getBoundingClientRect().height;
+    const toggle = new MutationObserver(() => {
+        toggle.disconnect();
+        if (!el.isConnected || el.open === open || reducedMotion()) return;
+        stop(el, 'height');
+        delete el.dataset.closing;
+        const after = el.getBoundingClientRect().height;
+        if (before === after) return;
+        if (!el.open) el.dataset.closing = '';
+        void play(
+            el,
+            { height: [before + 'px', after + 'px'], overflow: ['clip', 'clip'] },
+            el.open ? 0.22 : 0.18,
+        )?.then(() => delete el.dataset.closing);
+    });
+    // The toggle event can arrive after the first paint. Watch just this
+    // activation, and disconnect even when a click handler cancels it.
+    toggle.observe(el, { attributes: true, attributeFilter: ['open'] });
+    requestAnimationFrame(() => toggle.disconnect());
 }
 
 export function installInteractions() {
@@ -144,15 +119,20 @@ export function installInteractions() {
             type,
             (e) => {
                 if (reducedMotion() || e.pointerType === 'touch' || !(e.target instanceof Element)) return;
-                const control = e.target.closest<HTMLElement>(interactive);
-                if (!control) return;
-                const row = control.closest<HTMLElement>('.entry, .branch');
-                const change = (el: HTMLElement) => {
-                    if (!(e.relatedTarget instanceof Node) || !el.contains(e.relatedTarget))
-                        highlight(el, type === 'pointerover');
-                };
-                if (row && row !== control) change(row);
-                change(control);
+                const handle = e.target.closest<HTMLElement>('.panel-resize');
+                if (
+                    !handle ||
+                    handle.hasAttribute('data-dragging') ||
+                    (e.relatedTarget instanceof Node && handle.contains(e.relatedTarget))
+                )
+                    return;
+                grip(
+                    handle,
+                    type === 'pointerover' ||
+                        (handle.matches(':focus-visible') &&
+                            !document.documentElement.hasAttribute('data-pointer')),
+                    false,
+                );
             },
             options,
         );
@@ -166,19 +146,6 @@ export function installInteractions() {
                 const active = type === 'focusin';
                 if (target.matches('.panel-resize') && !target.matches(':hover'))
                     grip(target, active && target.matches(':focus-visible'), false);
-                if (
-                    active &&
-                    target.matches(
-                        'input:not([type="checkbox"],[type="range"],[type="file"]),select,textarea',
-                    )
-                ) {
-                    const field = target.closest<HTMLElement>('.input-wrap, .finder') ?? target;
-                    void play(
-                        field,
-                        { 'border-color': ['var(--edge)', getComputedStyle(field).borderColor] },
-                        0.145,
-                    );
-                }
             },
             options,
         );
@@ -204,16 +171,14 @@ export function installInteractions() {
             }
             const open = (e as ToggleEvent).newState === 'open';
             const above = el.id === 'account-menu' || el.hasAttribute('data-above');
-            void surfaceMotion(el, open, above ? 'translateY(5px)' : 'translateY(-5px)', 0.17);
+            const done = surfaceMotion(el, open, above ? 'translateY(5px)' : 'translateY(-5px)', 0.17);
             if (open) {
-                stop(el, 'display');
                 el.inert = false;
                 el.removeAttribute('aria-hidden');
             } else {
                 el.inert = true;
                 el.setAttribute('aria-hidden', 'true');
-                const display = getComputedStyle(el).display;
-                void play(el, { display: [display, display], overlay: ['auto', 'auto'] }, 0.155)?.then(() => {
+                void done?.then(() => {
                     el.inert = false;
                     el.removeAttribute('aria-hidden');
                 });
@@ -221,6 +186,9 @@ export function installInteractions() {
         },
         options,
     );
+    const detailsContent = CSS.supports('selector(details::details-content)');
+    if (detailsContent && !CSS.supports('interpolate-size: allow-keywords'))
+        document.addEventListener('click', sizeDisclosure, options);
     document.addEventListener(
         'toggle',
         (e) => {
@@ -233,22 +201,7 @@ export function installInteractions() {
                 return;
             const chevron = el.querySelector<SVGSVGElement>(':scope.transfer-path > summary > svg');
             if (chevron) void play(chevron, { rotate: pair(el.open, '0deg', '90deg') }, 0.17);
-            if (CSS.supports('selector(details::details-content)')) {
-                if (el.open && el.matches(':focus-within') && !el.querySelector(':scope > summary:focus'))
-                    return;
-                const resize =
-                    CSS.supports('interpolate-size: allow-keywords') && !el.matches('.search-photos');
-                void play(
-                    el,
-                    {
-                        opacity: pair(el.open, '0', '1'),
-                        'content-visibility': ['visible', 'visible'],
-                        ...(resize ? { height: pair(el.open, '0px', 'auto') } : {}),
-                    },
-                    el.open ? 0.175 : 0.115,
-                    { pseudoElement: '::details-content' },
-                );
-            } else if (el.open) {
+            if (!detailsContent && el.open) {
                 for (const child of el.children)
                     if (child instanceof HTMLElement && child.tagName !== 'SUMMARY')
                         void play(child, { opacity: ['0', '1'] }, 0.165);

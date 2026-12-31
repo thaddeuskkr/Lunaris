@@ -1,4 +1,5 @@
-import { fadeIn, surfaceMotion } from './motion';
+import { fadeIn, surfaceMotion, useSizeMotion } from './motion';
+import { FoldingBar } from './Reveal';
 import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
@@ -72,6 +73,7 @@ export function AccountMenu({
         };
     }
     const [appearance, showAppearance] = useState(false);
+    const measure = useSizeMotion(appearance);
     useLayoutEffect(() => {
         const panel = menu.current;
         if (!panel?.matches(':popover-open')) return;
@@ -80,6 +82,7 @@ export function AccountMenu({
     }, [appearance]);
     const appearanceButton = useRef<HTMLButtonElement>(null);
     function back() {
+        measure(menu.current);
         showAppearance(false);
         requestAnimationFrame(() => appearanceButton.current?.focus());
     }
@@ -157,7 +160,13 @@ export function AccountMenu({
                             <a {...menuLink('account')}>
                                 <Settings2 /> Settings
                             </a>
-                            <button ref={appearanceButton} onClick={() => showAppearance(true)}>
+                            <button
+                                ref={appearanceButton}
+                                onClick={() => {
+                                    measure(menu.current);
+                                    showAppearance(true);
+                                }}
+                            >
                                 <Palette />
                                 <span>
                                     Appearance<small className="capitalize">{preferences.theme}</small>
@@ -340,7 +349,7 @@ function Account({ profile, signOut, driveSettings }: Props & { driveSettings: R
                 <LoadError retry={load}>{sessionError}</LoadError>
             ) : (
                 !sessions && (
-                    <p className="muted my-4" role="status">
+                    <p className="muted my-4 page-loading" role="status">
                         Loading sessions…
                     </p>
                 )
@@ -439,11 +448,15 @@ function uploadWarning({ policy, ttl }: TransferPreferences) {
 
 export function UploadPolicy({ value }: { value: TransferPreferences }) {
     const warning = uploadWarning(value);
-    return warning ? (
-        <p className="policy-warning" role="note">
-            {warning}
-        </p>
-    ) : null;
+    return (
+        <FoldingBar>
+            {warning && (
+                <p className="policy-warning" role="note">
+                    {warning}
+                </p>
+            )}
+        </FoldingBar>
+    );
 }
 
 function TransferEditor({

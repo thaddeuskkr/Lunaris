@@ -8,7 +8,7 @@ import {
     type ReactNode,
 } from 'react';
 import { api, ApiError, bytes, type Item } from './api';
-import { gridWindows } from './motion';
+import { gridWindows, play } from './motion';
 type Root = RefObject<HTMLDivElement | null>;
 
 function layout(el: HTMLElement) {
@@ -263,6 +263,7 @@ export function useBand(root: Root, props: BandProps) {
                 if (!drag) {
                     drag = true;
                     document.body.append(overlay);
+                    void play(overlay, { opacity: ['0', '1'] }, 0.105);
                     frame = requestAnimationFrame(tick);
                 }
                 draw();
@@ -291,7 +292,11 @@ export function useBand(root: Root, props: BandProps) {
             }
             function clean() {
                 cancelAnimationFrame(frame);
-                overlay.remove();
+                if (overlay.isConnected) {
+                    const done = play(overlay, { opacity: ['1', '0'] }, 0.125);
+                    if (done) void done.then(() => overlay.remove());
+                    else overlay.remove();
+                }
                 el?.querySelectorAll('[data-in-band]').forEach((n) => n.removeAttribute('data-in-band'));
                 window.removeEventListener('pointermove', move);
                 window.removeEventListener('pointerup', finish);

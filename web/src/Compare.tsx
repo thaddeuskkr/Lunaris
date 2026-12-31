@@ -1,3 +1,4 @@
+import { Reveal } from './Reveal';
 import { useDialog } from './DialogLayer';
 import { fadeIn } from './motion';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
@@ -18,7 +19,17 @@ type Distribution = {
     Preview: boolean;
 };
 const channels = ['Red', 'Green', 'Blue', 'Luma'] as const;
-export function Histogram({ file }: { file: Item }) {
+export function Histogram({ file, open }: { file: Item; open: boolean }) {
+    return (
+        <Reveal open={open} className="histogram disclosure">
+            <div>
+                <HistogramData key={file.ID} file={file} />
+            </div>
+        </Reveal>
+    );
+}
+
+function HistogramData({ file }: { file: Item }) {
     const [data, set] = useState<Distribution>(),
         [error, fail] = useState('');
     useEffect(() => {
@@ -34,7 +45,7 @@ export function Histogram({ file }: { file: Item }) {
     }, [file.ID]);
     if (!data)
         return (
-            <div className="histogram loading" role="status">
+            <div className="loading" role="status">
                 {error ? 'Histogram unavailable · ' + error : 'Reading tones…'}
             </div>
         );
@@ -42,7 +53,7 @@ export function Histogram({ file }: { file: Item }) {
     const percent = (n: number) => Number(((n * 100) / data.Pixels).toFixed(2)) + '%';
     const caption = 'Black ' + percent(data.Luma[0]) + ' · White ' + percent(data.Luma[255]);
     return (
-        <figure ref={fadeIn} className="histogram" aria-label={'Histogram for ' + file.Name}>
+        <figure ref={fadeIn} aria-label={'Histogram for ' + file.Name}>
             <svg
                 viewBox="0 0 256 64"
                 preserveAspectRatio="none"
@@ -156,6 +167,7 @@ function Frame({
                     alt={file.Name}
                     src={base + fileURL(file, large ? '/thumbnail?large=1' : '?preview')}
                     data-id={file.ID}
+                    onLoad={(e) => fadeIn(e.currentTarget)}
                     onError={() => fail(true)}
                     style={{ transform: 'translate(' + x + 'px,' + y + 'px) scale(' + view.zoom + ')' }}
                 />
@@ -338,7 +350,7 @@ export function Compare({ files, edit, close }: { files: Item[]; edit?: EditMark
                                 />
                             )}
                         </div>
-                        {show && <Histogram file={file} />}
+                        <Histogram open={show} file={file} />
                     </section>
                 ))}
             </div>

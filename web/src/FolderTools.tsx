@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Folder, FolderInput, X } from 'lucide-react';
 import { Button, Icon, Slider } from './controls';
 import { api, ApiError, message, params, type Item, type Page } from './api';
 import type { Choices } from './Browsing';
+import { usePresence } from './Reveal';
 import './folder-tools.css';
 
 export function PathEditor({
@@ -27,9 +28,14 @@ export function PathEditor({
     const [checking, check] = useState(false);
     const root = useRef<HTMLDivElement>(null);
     const field = useRef<HTMLInputElement>(null);
-    const panel = useRef<HTMLDivElement>(null);
     const id = useId();
     const editing = value !== undefined;
+    const content = useMemo(
+        () => (value === undefined ? undefined : { value, matches, failure }),
+        [value, matches, failure],
+    );
+    const editor = usePresence(content);
+    const panel = editor.props.ref;
     const target = value?.replace(/^\/+|\/+$/g, '') ?? '';
     const request = useRef<AbortController | null>(null);
     function begin() {
@@ -160,8 +166,8 @@ export function PathEditor({
                 aria-expanded={editing}
                 onClick={() => (editing ? stop() : begin())}
             />
-            {editing && (
-                <div className="path-entry" ref={panel}>
+            {editor.value && (
+                <div className="path-entry" {...editor.props}>
                     <form
                         onMouseDown={(e) => {
                             // WebKit blurs the field before a button click and would close the editor.
@@ -182,7 +188,7 @@ export function PathEditor({
                             aria-activedescendant={active < 0 ? undefined : id + '-' + active}
                             autoCapitalize="none"
                             spellCheck={false}
-                            value={value}
+                            value={editor.value.value}
                             onChange={(e) => setValue(e.target.value)}
                             onKeyDown={(e) => {
                                 e.stopPropagation();
@@ -214,7 +220,7 @@ export function PathEditor({
                         <Icon icon={X} label="Close path editor" onClick={stop} />
                     </form>
                     <div className="path-options" id={id} role="listbox" aria-label="Matching folders">
-                        {matches.map((item, i) => (
+                        {editor.value.matches.map((item, i) => (
                             <button
                                 type="button"
                                 tabIndex={-1}
@@ -230,7 +236,7 @@ export function PathEditor({
                             </button>
                         ))}
                     </div>
-                    {failure && <small role="alert">{failure}</small>}
+                    {editor.value.failure && <small role="alert">{editor.value.failure}</small>}
                 </div>
             )}
         </div>

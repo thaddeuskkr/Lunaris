@@ -25,6 +25,17 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         assert(scroll.y + scroll.height <= trash.y);
         assert(trash.y + trash.height <= (await side.locator('.storage').boundingBox()).y);
         if (name !== 'collapsed') {
+            const row = await rows.first().boundingBox();
+            const footer = await side.locator('.storage').boundingBox();
+            const panel = await side.boundingBox();
+            assert(
+                Math.abs(2 * (row.x - panel.x) + row.width - panel.width) < 1,
+                'Rows should have equal insets on both sides',
+            );
+            assert(
+                Math.abs(row.x - footer.x) < 1 && Math.abs(row.width - footer.width) < 1,
+                'Navigation should span the same width as the sidebar footer when everything fits',
+            );
             const labels = await side
                 .locator('.nav > :is(button, a) > span:last-child, .storage > div > span, .person strong')
                 .evaluateAll((nodes) => nodes.map((el) => el.getBoundingClientRect().left));
@@ -73,6 +84,19 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         assert(text.width >= 45 && text.x + text.width <= rail.x + rail.width);
     };
     await checkTree('deep');
+    // An overlay indicator is only visible while the list is scrolling.
+    const scroller = side.locator('.sidebar-scroll');
+    await scroller.evaluate((el) => {
+        el.scrollTop += el.scrollTop > 0 ? -1 : 1;
+    });
+    await p.waitForFunction(() => {
+        const el = document.querySelector('.sidebar-scroll');
+        return (
+            el.getBoundingClientRect().right -
+                el.querySelector('.branch.selected').getBoundingClientRect().right >=
+            8
+        );
+    });
     const space = await side.evaluate((el) => {
         const scroll = el.querySelector('.sidebar-scroll');
         const edge = scroll.getBoundingClientRect().right;
@@ -107,6 +131,51 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
         await p.getByRole('heading', { name: leaf, exact: true }).waitFor();
         await p.getByLabel('Toggle sidebar').click();
     }
+});
+
+await exercise('sidebar-scrollbar', async ({ p, url, vid, storage, api }) => {
+    await api('collections', { name: 'Shortlist' });
+    for (let i = 0; i < 24; i++) await mkdir(join(storage, 'Client ' + i));
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.goto(url + '/drive/' + vid);
+    await p.locator('#sidebar .branch').first().waitFor();
+    const scroll = p.locator('.sidebar-scroll');
+    const gaps = await scroll.evaluate(async (el) => {
+        const edge = () => el.getBoundingClientRect().right;
+        const row = el.querySelector('.nav .selected');
+        const action = el.querySelector('.library-heading > :last-child');
+        const branch = el.querySelector('.branch');
+        const left = row.getBoundingClientRect().left;
+        const measure = () =>
+            [row, action, branch].map((node) => edge() - node.getBoundingClientRect().right);
+        const before = measure();
+        const native = el.offsetWidth - el.clientWidth;
+        el.scrollTop = 60;
+        await new Promise((resolve) => el.addEventListener('scroll', resolve, { once: true }));
+        const middle = [];
+        const start = performance.now();
+        do {
+            await new Promise(requestAnimationFrame);
+            middle.push(measure()[0]);
+        } while (performance.now() - start < 260);
+        const during = measure();
+        const moved = row.getBoundingClientRect().left - left;
+        await new Promise((resolve) => setTimeout(resolve, 950));
+        return { before, native, middle, during, moved, after: measure() };
+    });
+    assert(Math.abs(gaps.moved) < 1, 'Sidebar labels moved horizontally');
+    assert(
+        gaps.during.every((gap) => gap >= Math.max(8, gaps.native + 3)),
+        JSON.stringify(gaps),
+    );
+    if (!gaps.native) {
+        assert(gaps.before.every((gap) => Math.abs(gap) < 1));
+        assert(
+            gaps.middle.some((gap) => gap > 0 && gap < gaps.during[0]),
+            'Missing scrollbar transition',
+        );
+    }
+    assert.deepEqual(gaps.after, gaps.before);
 });
 
 await exercise('sidebar-collections', async ({ p, api, url, vid, storage, shot }) => {

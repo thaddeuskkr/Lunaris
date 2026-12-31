@@ -1,4 +1,5 @@
-import { arrive, fadeIn, useTabIndicator } from './motion';
+import { arrive, fadeIn, useTabIndicator, useChangeMotion, useSizeMotion } from './motion';
+import { FieldReveal } from './Reveal';
 import { useConfirmation } from './Confirmation';
 import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
 import { BrowseFields, browseLabels } from './Browsing';
@@ -442,7 +443,10 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
         input?.closest('details')?.setAttribute('open', '');
         input?.focus();
     }, [invalid, error, step]);
+    const form = useChangeMotion<HTMLFormElement>(step, arrive);
+    const measure = useSizeMotion(step);
     function problem(page: number, field: string, reason: string) {
+        if (page !== step) measure(form.current);
         go(page);
         focus(field);
         fail(reason);
@@ -453,6 +457,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
     }, [step]);
     const labels = ['Access', 'Storage', mode === 'local' ? 'Review' : 'Sign-in'];
     function navigate(page: number) {
+        measure(form.current);
         go(page);
         focus('');
         fail('');
@@ -541,7 +546,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                         ][step]
                     }
                 </h1>
-                <form className="stack" onSubmit={submit}>
+                <form className="stack" ref={form} onSubmit={submit}>
                     {step === 0 && (
                         <>
                             <p className="muted">
@@ -1465,7 +1470,13 @@ export function ServerSettings({
     }
     const unsaved = useUnsavedChanges(count > 0, isServerSection);
     if (!view)
-        return error ? <LoadError retry={load}>{error}</LoadError> : <p role="status">Loading settings…</p>;
+        return error ? (
+            <LoadError retry={load}>{error}</LoadError>
+        ) : (
+            <p className="page-loading" role="status">
+                Loading settings…
+            </p>
+        );
     const initial = view.settings;
     const c = draft ?? initial;
     function edit(patch: Partial<Settings>) {
@@ -1688,7 +1699,7 @@ export function ServerSettings({
         }
     }
     return (
-        <form id="settings-form" {...unsaved} onSubmit={save}>
+        <form ref={fadeIn} id="settings-form" {...unsaved} onSubmit={save}>
             {review && (
                 <ConflictReview
                     conflicts={review.conflicts}
@@ -1779,33 +1790,35 @@ export function ServerSettings({
                             />
                             Enable OpenID Connect
                         </label>
-                        {enabled && (
-                            <Provider
-                                callback={view.callback}
-                                revision={c.Revision}
-                                onStale={async (error) => {
-                                    saving(true);
-                                    try {
-                                        await recover(error);
-                                    } finally {
-                                        saving(false);
+                        <FieldReveal>
+                            {enabled && (
+                                <Provider
+                                    callback={view.callback}
+                                    revision={c.Revision}
+                                    onStale={async (error) => {
+                                        saving(true);
+                                        try {
+                                            await recover(error);
+                                        } finally {
+                                            saving(false);
+                                        }
+                                    }}
+                                    problem={(field, reason) =>
+                                        problem('sign-in', '[name=' + field + ']', reason)
                                     }
-                                }}
-                                problem={(field, reason) =>
-                                    problem('sign-in', '[name=' + field + ']', reason)
-                                }
-                                value={c.OIDC}
-                                hasSecret={view.hasSecret}
-                                providerIcon={{
-                                    appearance: c.Appearance,
-                                    scheme,
-                                    setScheme,
-                                    busy,
-                                    upload,
-                                }}
-                                set={(OIDC) => edit({ OIDC })}
-                            />
-                        )}
+                                    value={c.OIDC}
+                                    hasSecret={view.hasSecret}
+                                    providerIcon={{
+                                        appearance: c.Appearance,
+                                        scheme,
+                                        setScheme,
+                                        busy,
+                                        upload,
+                                    }}
+                                    set={(OIDC) => edit({ OIDC })}
+                                />
+                            )}
+                        </FieldReveal>
                         <small>
                             Changing the provider name or icon keeps sessions active. Other provider changes
                             sign out OIDC users. OIDC-only mode also signs out local accounts.

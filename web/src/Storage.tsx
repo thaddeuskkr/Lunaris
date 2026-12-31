@@ -1,3 +1,4 @@
+import { FieldReveal } from './Reveal';
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useState } from 'react';
 import { HardDrive } from 'lucide-react';
@@ -46,32 +47,34 @@ export function StorageLimit({ value, inherit, label, change }: LimitProps) {
                     <option value="custom">Custom limit</option>
                 </Select>
             </label>
-            {mode === 'custom' && (
-                <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2 mt-2">
-                    <input
-                        aria-label="Storage amount"
-                        required
-                        type="number"
-                        step={unit === 0 ? 1 : 'any'}
-                        min={1 / factor}
-                        max={Number.MAX_SAFE_INTEGER / factor}
-                        placeholder="Amount"
-                        value={amount}
-                        onChange={(e) => change({ ...value, amount: e.target.value })}
-                    />
-                    <Select
-                        aria-label="Storage unit"
-                        value={unit}
-                        onChange={(e) => change({ ...value, unit: +e.target.value })}
-                    >
-                        {units.map((name, i) => (
-                            <option key={name} value={i}>
-                                {name}
-                            </option>
-                        ))}
-                    </Select>
-                </div>
-            )}
+            <FieldReveal>
+                {mode === 'custom' && (
+                    <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2 mt-2">
+                        <input
+                            aria-label="Storage amount"
+                            required
+                            type="number"
+                            step={unit === 0 ? 1 : 'any'}
+                            min={1 / factor}
+                            max={Number.MAX_SAFE_INTEGER / factor}
+                            placeholder="Amount"
+                            value={amount}
+                            onChange={(e) => change({ ...value, amount: e.target.value })}
+                        />
+                        <Select
+                            aria-label="Storage unit"
+                            value={unit}
+                            onChange={(e) => change({ ...value, unit: +e.target.value })}
+                        >
+                            {units.map((name, i) => (
+                                <option key={name} value={i}>
+                                    {name}
+                                </option>
+                            ))}
+                        </Select>
+                    </div>
+                )}
+            </FieldReveal>
         </div>
     );
 }

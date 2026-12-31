@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useIsPresent } from 'motion/react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ListMusic, Music, Play } from 'lucide-react';
 import { scopedFile, fileURL, api, base, join, kind, message, type Item } from './api';
 import { Button } from './controls';
@@ -144,12 +145,26 @@ export function AudioPreview({ file, play }: { file: Item; play: Play }) {
     );
 }
 
+function usePreviewVideo() {
+    const video = useRef<HTMLVideoElement>(null);
+    const present = useIsPresent();
+    useLayoutEffect(() => {
+        if (!present) video.current?.pause();
+    }, [present]);
+    return { video, present };
+}
+
+export function SharedVideo({ src, onError }: { src: string; onError: () => void }) {
+    const { video } = usePreviewVideo();
+    return <video ref={video} controls src={src} onError={onError} />;
+}
+
 export function VideoPreview({ file, play }: { file: Item; play: Play }) {
     const { data: meta, error } = useMetadata(file);
     const native = kind(file.Name) === 'video';
     const [converted, convert] = useState(false);
     const [failed, fail] = useState(false);
-    const video = useRef<HTMLVideoElement>(null);
+    const { video, present } = usePreviewVideo();
     return (
         <div className="video-preview">
             {failed || (!native && !converted) ? (
@@ -170,7 +185,7 @@ export function VideoPreview({ file, play }: { file: Item; play: Play }) {
                     controls
                     ref={video}
                     preload="metadata"
-                    autoPlay={converted}
+                    autoPlay={converted && present}
                     src={base + fileURL(file, converted ? '/stream' : '?preview')}
                     onError={() => fail(true)}
                 />

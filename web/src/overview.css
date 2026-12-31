@@ -8,6 +8,7 @@
     margin-bottom: 0.5rem;
 }
 .monitor-nav {
+    --tab-bottom: 0;
     display: flex;
     gap: 1.5rem;
     border-bottom: 1px solid var(--edge);
@@ -20,7 +21,11 @@
 }
 .monitor-nav button[aria-pressed='true'] {
     color: var(--link);
-    box-shadow: inset 0 -2px var(--control);
+}
+@media (forced-colors: active) {
+    .monitor-nav button[aria-pressed='true'] {
+        border-bottom: 2px solid;
+    }
 }
 .monitor-row,
 .health strong,

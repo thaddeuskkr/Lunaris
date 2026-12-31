@@ -1,0 +1,255 @@
+@media (prefers-reduced-motion: no-preference) {
+    :root {
+        --settle: cubic-bezier(0.22, 0.58, 0.26, 1);
+        --feedback: 155ms var(--settle);
+    }
+
+    :where(
+        button,
+        a,
+        summary,
+        .pick,
+        .branch,
+        .guest-files .line,
+        .match-row,
+        .permission-editor label,
+        .steps li,
+        .steps li > span
+    ) {
+        transition:
+            background-color var(--feedback),
+            border-color var(--feedback),
+            color var(--feedback);
+    }
+
+    :where(.btn, .more, .icon-btn, .photo-colours button, .transfer-indicator) {
+        transition-property: background-color, border-color, color, opacity;
+    }
+
+    .filename {
+        transition: none;
+    }
+    .entry {
+        transition:
+            background-color var(--feedback),
+            color var(--feedback);
+    }
+
+    .entry[data-in-band],
+    .panel-resize {
+        transition: none;
+    }
+
+    :where(input, textarea, select, .input-wrap, .finder, .picker, .match-picker) {
+        transition:
+            border-color var(--feedback),
+            background-color var(--feedback),
+            box-shadow var(--feedback),
+            opacity var(--feedback);
+    }
+    .entry :is(input[type='checkbox'], .more) {
+        transition-property: background-color, color, --action-opacity;
+    }
+    input[type='checkbox']::before {
+        transition:
+            background-color 125ms ease-out,
+            border-color 125ms ease-out;
+    }
+    input[type='checkbox']::after {
+        transition:
+            opacity 115ms ease-out,
+            transform 155ms var(--settle);
+    }
+    .folder-tools-toggle svg {
+        transition: rotate 180ms var(--settle);
+    }
+    /* Keep the folder beneath the entering viewer until its first frames
+       have painted. The outgoing controls are already inert. */
+    .preview-layout:has(+ .body[inert]) {
+        z-index: 1;
+    }
+    .preview-layout:not([inert]) + .body[inert] {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        transition:
+            opacity 180ms ease-in-out,
+            display 180ms allow-discrete;
+    }
+    .workspace > .preview-layout:not([inert]) + .body[inert] {
+        inset: calc(var(--header-height) + env(safe-area-inset-top)) env(safe-area-inset-right)
+            env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    :where(.sidebar-scroll, .sidebar-files, .admin-links) {
+        transition: --scroll-clearance 165ms var(--settle);
+    }
+    .smtp-title svg,
+    .folder-readme .btn[aria-expanded] svg:first-child,
+    .folder::after,
+    .photo-colours .colour-dot {
+        transition: transform 180ms var(--settle);
+    }
+
+    :where(
+        .transfer-path .file-label,
+        .access-link strong,
+        .folder-total span,
+        .received-item strong,
+        .wallpaper-options span,
+        .pair-download bdi,
+        .photo-actions svg,
+        .saved-star svg,
+        .shared-star svg
+    ) {
+        transition:
+            color var(--feedback),
+            fill var(--feedback),
+            border-color var(--feedback);
+    }
+
+    :where(
+        .sample-canvas,
+        .sample-rail,
+        .sample-rail > div,
+        .sample-list,
+        .sample-list .btn,
+        .sample-selected,
+        .sample-check,
+        .brand-preview,
+        .settings-conflicts label,
+        .directory-admin .permission
+    ) {
+        transition:
+            background-color 190ms var(--settle),
+            border-color 190ms var(--settle),
+            color 190ms var(--settle);
+    }
+    :where(.workspace, .glass, .admin-save, .media-dock, .segments, .segments > span, .login, .guest-page) {
+        transition:
+            background-color 210ms ease-out,
+            border-color 210ms ease-out,
+            color 210ms ease-out;
+    }
+
+    .page-loading,
+    .guest-opening,
+    .listing[aria-busy='true'] > .empty {
+        transition: opacity 135ms ease-out 120ms;
+        @starting-style {
+            opacity: 0;
+        }
+    }
+    :where(.toast, .admin-save > *) {
+        transition: bottom 210ms var(--settle);
+    }
+
+    :where(
+        .load-error,
+        .admin-filter,
+        .admin-content .cache-usage,
+        .admin-content .sharing-row,
+        .admin-content .grant-state,
+        .admin-content .auto-colour,
+        .admin-content .colour-field > [id],
+        .admin-content .rule-outcome,
+        .admin-content .review-warning,
+        .admin-content .private-location > .btn,
+        .archive-actions > .btn,
+        .custom-tags > *,
+        .wallpaper-editor > .between,
+        .admin-content .impact-row,
+        .share-help,
+        .share-people > .input-wrap .icon-btn,
+        .share-people > .confirmation-actions .btn,
+        .text-save .btn,
+        .read-description,
+        .guest-parent,
+        .guest-heading,
+        .guest-actions,
+        .guest-results,
+        .guest-total,
+        .transfer-issue,
+        .transfer-retry,
+        .link-hint,
+        .path-options > button,
+        .photo-marks,
+        .transfer-indicator > b,
+        .finder > kbd,
+        .finder > .icon-btn,
+        .view-pair,
+        .transfer-summary,
+        .empty-symbol,
+        .media-details,
+        .media-seek svg,
+        .share-results .person-option,
+        .viewer-heading h1,
+        .crumbs,
+        .root-count,
+        .folder-count,
+        .row.labels,
+        .match-row,
+        .text-panel,
+        .archive-rows,
+        p[role='alert'],
+        small[role='alert']
+    ) {
+        transition:
+            opacity 165ms var(--settle),
+            translate 195ms var(--settle),
+            background-color var(--feedback),
+            color var(--feedback);
+        @starting-style {
+            opacity: 0;
+            translate: 0 3px;
+        }
+    }
+}
+
+.rule-folder > .field-reveal {
+    --field-gap: var(--label-gap);
+}
+:is(.stack, .rule-folder) > :is(.field-reveal, .folding-bar):not(:first-child) {
+    margin-top: calc(-1 * var(--field-gap));
+}
+.stack > .folding-bar:not(:first-child) > div,
+:is(.stack, .rule-folder) > .field-reveal:not(:first-child) > div > fieldset {
+    padding-top: var(--field-gap);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    @supports not (interpolate-size: allow-keywords) {
+        details::details-content {
+            display: flow-root;
+            opacity: 0;
+            transition: opacity 140ms ease-out;
+        }
+        details[open]::details-content {
+            opacity: 1;
+        }
+        details[data-closing]::details-content {
+            content-visibility: visible;
+            pointer-events: none;
+        }
+    }
+    @supports (interpolate-size: allow-keywords) {
+        details::details-content {
+            display: flow-root;
+            interpolate-size: allow-keywords;
+            height: 0;
+            overflow: clip;
+            opacity: 0;
+            transition:
+                height 180ms var(--settle),
+                opacity 140ms ease-out,
+                content-visibility 180ms allow-discrete;
+        }
+        details[open]::details-content {
+            height: auto;
+            opacity: 1;
+            transition-duration: 220ms, 175ms, 220ms;
+        }
+        details:is([data-restore-focus], :has(> :not(summary):focus-within))::details-content {
+            transition: none;
+        }
+    }
+}

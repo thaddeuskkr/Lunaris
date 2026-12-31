@@ -1,4 +1,4 @@
-import { fadeIn } from './motion';
+import { usePresence } from './Reveal';
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -7,7 +7,8 @@ type Hint = { target: HTMLElement; label: string; detail?: string };
 export function useSidebarTooltip(compact: boolean) {
     const [active, show] = useState<Hint>();
     const timer = useRef<number>(undefined);
-    const tip = useRef<HTMLDivElement>(null);
+    const { value, props } = usePresence(compact && active);
+    const tip = props.ref;
 
     function hide() {
         clearTimeout(timer.current);
@@ -40,7 +41,6 @@ export function useSidebarTooltip(compact: boolean) {
         if (!sidebar || !target.isConnected) return hide();
         const rect = target.getBoundingClientRect();
         const height = tip.current.offsetHeight;
-        fadeIn(tip.current);
         tip.current.style.left = sidebar.getBoundingClientRect().right + 8 + 'px';
         tip.current.style.top =
             Math.max(8, Math.min(rect.top + (rect.height - height) / 2, innerHeight - height - 8)) + 'px';
@@ -80,18 +80,17 @@ export function useSidebarTooltip(compact: boolean) {
     }
 
     const tooltip =
-        compact &&
-        active &&
+        value &&
         createPortal(
             <div
-                ref={tip}
+                {...props}
                 className="sidebar-tooltip"
                 role="tooltip"
                 onPointerEnter={() => clearTimeout(timer.current)}
                 onPointerLeave={leave}
             >
-                <div dir="auto">{active.label}</div>
-                {active.detail && <div className="muted">{active.detail}</div>}
+                <div dir="auto">{value.label}</div>
+                {value.detail && <div className="muted">{value.detail}</div>}
             </div>,
             document.body,
         );

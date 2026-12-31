@@ -3,7 +3,8 @@ import { ArrowLeft, ChevronRight, Folder as FolderIcon, FolderOpen, Plus, Trash2
 import { api, parentPath, join, message, params, type BrowseDefaults, type Page } from './api';
 import { BrowseFields } from './Browsing';
 import { Button, Icon, LoadError, Select } from './controls';
-import { finishMotion } from './motion';
+import { FieldReveal, FoldingBar } from './Reveal';
+import { finishMotion, useChangeMotion } from './motion';
 
 type Principal = { id: string; name: string; admin?: number };
 export type FolderRule = { Principal: string; Path: string; Rights: number };
@@ -142,6 +143,7 @@ function FolderPicker({ drive, choose }: { drive: Drive; choose: (path: string) 
     const [attempt, retry] = useState(0);
     const [loading, load] = useState(false);
     const heading = useRef<HTMLDivElement>(null);
+    const picker = useChangeMotion<HTMLDivElement>(page && !cursor ? path : undefined);
     useEffect(() => {
         const c = new AbortController();
         load(true);
@@ -173,7 +175,7 @@ function FolderPicker({ drive, choose }: { drive: Drive; choose: (path: string) 
         heading.current?.focus();
     }
     return (
-        <div className="rule-picker">
+        <div ref={picker} className="rule-picker">
             <div className="flex items-center gap-2" tabIndex={-1} ref={heading}>
                 {path && (
                     <Icon label="Up one level" icon={ArrowLeft} onClick={() => browse(parentPath(path))} />
@@ -200,7 +202,9 @@ function FolderPicker({ drive, choose }: { drive: Drive; choose: (path: string) 
                 </div>
             ))}
             {loading ? (
-                <small role="status">Loading folders…</small>
+                <small className="page-loading" role="status">
+                    Loading folders…
+                </small>
             ) : error ? (
                 <LoadError retry={() => retry((n) => n + 1)}>{error}</LoadError>
             ) : page?.cursor ? (
@@ -319,7 +323,7 @@ function FolderPath({ drive, path, change }: { drive: Drive; path: string; chang
                     </>
                 )}
             </small>
-            {browsing && <FolderPicker drive={drive} choose={choose} />}
+            <FieldReveal>{browsing && <FolderPicker drive={drive} choose={choose} />}</FieldReveal>
         </div>
     );
 }
@@ -341,6 +345,7 @@ export function DriveRules({
 }) {
     const { draft, patch, reset, error } = rules;
     const deduplicationHint = useId();
+    const hint = useChangeMotion<HTMLElement>(draft?.Deduplication);
     const deduplication = useRef<HTMLSelectElement>(null);
     useLayoutEffect(() => {
         const field = deduplication.current;
@@ -424,9 +429,11 @@ export function DriveRules({
                         />
                         Override server defaults for this drive
                     </label>
-                    {draft.Browsing && (
-                        <BrowseFields value={draft.Browsing} change={(Browsing) => patch({ Browsing })} />
-                    )}
+                    <FieldReveal>
+                        {draft.Browsing && (
+                            <BrowseFields value={draft.Browsing} change={(Browsing) => patch({ Browsing })} />
+                        )}
+                    </FieldReveal>
                     <h2>Uploads</h2>
                     <label>
                         Deduplication
@@ -443,7 +450,7 @@ export function DriveRules({
                             <option value="disabled">Disabled</option>
                         </Select>
                     </label>
-                    <small id={deduplicationHint} className="scroll-mb-24" aria-live="polite">
+                    <small ref={hint} id={deduplicationHint} className="scroll-mb-24" aria-live="polite">
                         {draft.Deduplication === 'hardlink' ? (
                             <>
                                 <b>
@@ -469,7 +476,9 @@ export function DriveRules({
                             <option value="day">Add year / month / day</option>
                         </Select>
                     </label>
-                    {draft.Organize && <small>Dates use UTC when an upload starts.</small>}
+                    <FoldingBar>
+                        {draft.Organize && <small>Dates use UTC when an upload starts.</small>}
+                    </FoldingBar>
                     {users && (
                         <label className="check">
                             <input

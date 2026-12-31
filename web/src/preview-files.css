@@ -5,6 +5,10 @@
     min-width: 0;
     min-height: 0;
 }
+.preview-layout[inert] {
+    pointer-events: none;
+    z-index: 1;
+}
 .preview-list-toggle[aria-expanded='true'],
 .preview-file-rows [aria-current] {
     color: var(--link);

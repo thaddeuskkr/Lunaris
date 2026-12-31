@@ -27,7 +27,25 @@ await exercise('compare', async ({ p, url, vid, storage, shot, api, makePage }) 
         );
     await p.goto(url + '/drive/' + vid);
     await btn('Frame 0.jpg').click();
-    await btn('Histogram').click();
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    const heights = await btn('Histogram').evaluate(async (button) => {
+        const preview = button.closest('.viewer').querySelector('.preview');
+        const start = preview.clientHeight;
+        button.click();
+        await Promise.resolve();
+        const effects = document.querySelector('.viewer .histogram').getAnimations();
+        const frames = [0, 80, 225].map((time) => {
+            for (const animation of effects) {
+                animation.pause();
+                animation.currentTime = time;
+            }
+            return preview.clientHeight;
+        });
+        for (const animation of effects) animation.play();
+        return [start, ...frames];
+    });
+    assert.equal(heights[0], heights[1], 'Opening the histogram moved the image before the first frame');
+    assert(heights[1] > heights[2] && heights[2] > heights[3], 'The image should resize with the chart');
     await p.locator('.viewer .histogram svg').waitFor();
     await shot(p, 'viewer');
     await p.keyboard.press('Escape');
@@ -190,7 +208,8 @@ await exercise('compare', async ({ p, url, vid, storage, shot, api, makePage }) 
             }
             await p.evaluate(() => (document.documentElement.style.fontSize = ''));
             await btn('Histograms', dialog).click();
-            assert.equal(await dialog.locator('.histogram').count(), 0);
+            assert.equal(await dialog.locator('.histogram:not([inert])').count(), 0);
+            await dialog.locator('.histogram').first().waitFor({ state: 'detached' });
             await shot(p, 'four-without-charts');
             await btn('Histograms', dialog).click();
             await dialog.locator('figure svg').nth(3).waitFor();
@@ -259,7 +278,7 @@ await exercise('compare', async ({ p, url, vid, storage, shot, api, makePage }) 
     const right = phone.locator('.second-pane');
     await right.waitFor();
     assert.equal(await readme.getAttribute('aria-expanded'), 'false');
-    assert(!(await notes.isVisible()));
+    await notes.waitFor({ state: 'hidden' });
     await readme.tap();
     await notes.waitFor();
     await shot(phone, 'expanded-readme');

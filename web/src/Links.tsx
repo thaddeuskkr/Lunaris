@@ -1,6 +1,6 @@
 import { ShareLocation, SharePeople, shareRights } from './DirectShares';
 import { DialogLayer } from './DialogLayer';
-import { arrive, fadeIn } from './motion';
+import { arrive, fadeIn, useSizeMotion } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
 import {
     useEffect,
@@ -281,6 +281,7 @@ function PrivateLabel({ value, change }: { value: string; change: (value: string
     );
 }
 type Reference = { id: string; label: string };
+type CreatedLink = Reference & { url: string; downloadUrl?: string; expires: number; aliases?: string[] };
 function reference(link: Reference) {
     return (link.label || 'Link') + ' · #' + link.id.slice(0, 10);
 }
@@ -471,9 +472,7 @@ export function ShareDialog({
     const [label, rename] = useState('');
     const [permissions, change] = useState(preview ? guest.read | guest.get : 0);
     const watermark = (folder || image) && !!(permissions & guest.read) && !(permissions & guest.get);
-    const [created, set] = useState<
-        Reference & { url: string; downloadUrl?: string; expires: number; aliases?: string[] }
-    >();
+    const [created, set] = useState<CreatedLink>();
     const [error, fail] = useState('');
     const [busy, save] = useState(false);
     const [protect, toggle] = useState(false);
@@ -487,6 +486,11 @@ export function ShareDialog({
     }, [protect]);
     const [saved, markSaved] = useState(false);
     const [review, checkClose] = useState(false);
+    const measure = useSizeMotion(created ? 'created' : publicMode ? 'public' : 'people');
+    function switchMode(next: boolean) {
+        measure(title.current?.closest('dialog'));
+        showPublic(next);
+    }
     const dismiss = () => (created && !saved ? checkClose(true) : close());
     useEffect(() => {
         if (!created || saved) return;
@@ -503,7 +507,7 @@ export function ShareDialog({
                         icon={ArrowLeft}
                         disabled={busy}
                         onClick={() => {
-                            showPublic(false);
+                            switchMode(false);
                             fail('');
                         }}
                     />
@@ -528,12 +532,12 @@ export function ShareDialog({
                 <strong className="block my-3 wrap-anywhere">{item.Path}</strong>
             )}
             {!created && (
-                <div hidden={publicMode}>
+                <div hidden={publicMode} ref={publicMode ? undefined : fadeIn}>
                     <SharePeople
                         available={shareRights(rights)}
                         items={items}
                         close={close}
-                        publicLink={() => showPublic(true)}
+                        publicLink={() => switchMode(true)}
                         privateLinks={privateLinks}
                         busy={busy}
                         save={save}
@@ -595,6 +599,7 @@ export function ShareDialog({
             ) : (
                 publicMode && (
                     <form
+                        ref={fadeIn}
                         onSubmit={async (e) => {
                             e.preventDefault();
                             if (busy || !permissions) return;
@@ -602,18 +607,16 @@ export function ShareDialog({
                             save(true);
                             fail('');
                             try {
-                                set(
-                                    await api('/shares', {
-                                        ...(selection
-                                            ? { ids: items.map((item) => item.ID) }
-                                            : { id: item.ID }),
-                                        label,
-                                        permissions,
-                                        ...(watermark ? mark : {}),
-                                        password: data.get('password') || '',
-                                        ttl: Number(data.get('ttl')),
-                                    }),
-                                );
+                                const link = await api<CreatedLink>('/shares', {
+                                    ...(selection ? { ids: items.map((item) => item.ID) } : { id: item.ID }),
+                                    label,
+                                    permissions,
+                                    ...(watermark ? mark : {}),
+                                    password: data.get('password') || '',
+                                    ttl: Number(data.get('ttl')),
+                                });
+                                measure(title.current?.closest('dialog'));
+                                set(link);
                             } catch (e) {
                                 fail(message(e));
                             } finally {

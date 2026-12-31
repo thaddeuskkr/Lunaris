@@ -184,7 +184,7 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
         await p.getByRole('heading', { name: frame(i) }).waitFor();
         const preview = p.locator('.viewer .preview');
         assert.equal(await preview.count(), 1);
-        const image = preview.locator('img');
+        const image = preview.locator('img:not([aria-hidden])');
         await image.evaluate((el) => el.decode());
         assert.equal(await image.getAttribute('alt'), frame(i));
         assert(
@@ -269,7 +269,7 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
         held.resolve();
     }
     const path = async () => {
-        const src = await p.locator('.viewer .preview img').getAttribute('src');
+        const src = await p.locator('.viewer .preview img:not([aria-hidden])').getAttribute('src');
         return '/item/' + src.split('/').pop().split('?')[0];
     };
     await p.waitForURL(url + (await path()));

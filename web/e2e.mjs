@@ -1962,7 +1962,17 @@ async function checkPalettes(p) {
     const button = (name) => p.getByRole('button', { name, exact: true });
     const hex = (name) => p.getByLabel(name + ' hex', { exact: true });
     const sample = p.locator('.sample-list');
-    const colour = (locator) => locator.evaluate((el) => getComputedStyle(el).backgroundColor);
+    // Compare the palette values after the preview has finished blending.
+    const colour = (locator) =>
+        locator.evaluate(async (el) => {
+            await Promise.allSettled(
+                el
+                    .getAnimations()
+                    .filter((a) => a.transitionProperty === 'background-color')
+                    .map((a) => a.finished),
+            );
+            return getComputedStyle(el).backgroundColor;
+        });
     const save = async () => {
         await button('Save').click();
         await p.locator('.save-bar').waitFor({ state: 'detached' });

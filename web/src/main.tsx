@@ -1,3 +1,4 @@
+import { FoldingBar } from './Reveal';
 import { MotionConfig } from 'motion/react';
 import { arrive, play, reducedMotion } from './motion';
 import { installInteractions } from './interactions';
@@ -105,7 +106,7 @@ function Login({
                                 />
                             </div>
                         </div>
-                        {error && <p role="alert">{error}</p>}
+                        <FoldingBar>{error && <p role="alert">{error}</p>}</FoldingBar>
                         <Button type="submit" className="login-action" disabled={busy}>
                             {busy ? 'Signing in…' : 'Sign in'}
                             <ArrowRight />

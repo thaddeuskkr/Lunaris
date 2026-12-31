@@ -1,3 +1,4 @@
+import { fadeIn } from './motion';
 import { fileURL } from './api';
 import { Segments } from './controls';
 import {
@@ -39,6 +40,7 @@ export function Avatar({
             src={picture}
             loading={lazy ? 'lazy' : 'eager'}
             referrerPolicy="no-referrer"
+            onLoad={(e) => fadeIn(e.currentTarget)}
             alt=""
             onError={() => fail(picture)}
         />
@@ -88,6 +90,7 @@ export function FileIcon({
                 className={grid ? 'thumb large' : 'thumb'}
                 data-src={show ? src : base + fileURL(item, '?preview')}
                 alt=""
+                onLoad={(e) => fadeIn(e.currentTarget)}
                 onError={(e) => {
                     if (e.currentTarget.hasAttribute('src')) set(show ? src : original);
                 }}

@@ -1,3 +1,4 @@
+import { useChangeMotion } from './motion';
 import type { SidebarHint } from './SidebarTooltip';
 import {
     createContext,
@@ -298,6 +299,7 @@ export function BrandingEditor({
         ['LoginTitle', 'Sign-in heading', 'Welcome to ' + brand.name, 80],
         ['LoginSubtitle', 'Sign-in subtitle', 'Sign in to access your files.', 160],
     ] as const;
+    const preview = useChangeMotion<HTMLDivElement>(scheme);
     const renderField = ([field, label, placeholder, maxLength]: (typeof fields)[number]) => (
         <label key={field}>
             {label}
@@ -318,6 +320,7 @@ export function BrandingEditor({
             </div>
             <div
                 className="brand-preview"
+                ref={preview}
                 aria-label="Branding preview"
                 data-preview={scheme}
                 style={paletteStyle(a)}

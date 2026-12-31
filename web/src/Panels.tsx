@@ -1,5 +1,6 @@
 import { EmailSettings } from './EmailSettings';
-import { fadeIn, useTabIndicator } from './motion';
+import { FieldReveal } from './Reveal';
+import { fadeIn, play, useChangeMotion, useTabIndicator } from './motion';
 import { Overview } from './Overview';
 import { AuditLog } from './AuditLog';
 import { RecentUploads } from './Activity';
@@ -79,6 +80,10 @@ const displayName = (x: Entity) =>
 const groupOrigin = (g: Group) => (g.source ? 'OIDC group · ' + g.source : 'Local group');
 const limitLabel = (n: number) => (Number.isNaN(n) ? 'Invalid amount' : n ? bytes(n, 2) : 'Unlimited');
 
+function refreshResults(list: HTMLDivElement | null) {
+    if (list) void play(list, { opacity: ['0.58', '1'] }, 0.16);
+}
+
 function useFilter(label: string, filters: string[], initial?: Entity) {
     const [query, search] = useState(initial ? displayName(initial) : '');
     const [principal, setPrincipal] = useState(initial?.id);
@@ -118,6 +123,7 @@ function useFilter(label: string, filters: string[], initial?: Entity) {
         controls,
         filter,
         term,
+        results: useChangeMotion<HTMLDivElement>(JSON.stringify([filter, term, principal]), refreshResults),
         showChanges: () => {
             setPrincipal(undefined);
             search('');
@@ -128,7 +134,7 @@ function useFilter(label: string, filters: string[], initial?: Entity) {
 
 function Directory({ entries, tab, edit }: { entries: Entity[]; tab: Section; edit: (id: string) => void }) {
     const { label, icon: SectionIcon } = sections[tab];
-    const { filter, matches, controls } = useFilter(
+    const { filter, matches, controls, results } = useFilter(
         label.toLowerCase(),
         tab === 'volume'
             ? ['Available', 'Unavailable', 'Disabled']
@@ -148,7 +154,7 @@ function Directory({ entries, tab, edit }: { entries: Entity[]; tab: Section; ed
     return (
         <>
             {entries.length > 0 && controls}
-            <div className="admin-list">
+            <div ref={results} className="admin-list">
                 {!filtered.length && (
                     <p className="muted py-6" role="status">
                         {entries.length
@@ -527,7 +533,7 @@ function Memberships({
     readonly: boolean;
     open?: (id: string) => void;
 }) {
-    const { controls, matches, filter } = useFilter(open ? 'users' : 'groups', [
+    const { controls, matches, filter, results } = useFilter(open ? 'users' : 'groups', [
         'Selected',
         'Unselected',
         'Local',
@@ -582,7 +588,7 @@ function Memberships({
                 </div>
             )}
             {!filtered.length && <p className="muted">{items.length ? 'No matches.' : 'No members yet.'}</p>}
-            <div className="membership-list">
+            <div ref={results} className="membership-list">
                 {filtered.map((x) => (
                     <div key={x.id} className="member">
                         <label>
@@ -635,7 +641,7 @@ function Permissions({
     const initialPerson =
         principal &&
         (data.users.find((x) => x.id === principal) ?? data.groups.find((x) => x.id === principal));
-    const { controls, matches, filter, term, showChanges } = useFilter(
+    const { controls, matches, filter, term, showChanges, results } = useFilter(
         'permissions',
         ['Changed', 'Groups', 'Users', 'With access', 'Without access', ...rightsLabels],
         initialPerson,
@@ -867,12 +873,14 @@ function Permissions({
                     Review all changes
                 </Button>
             )}
-            {!rows.some(Boolean) && (
-                <p className="muted py-4" role="status">
-                    No matching users or groups.
-                </p>
-            )}
-            {rows}
+            <div ref={results}>
+                {!rows.some(Boolean) && (
+                    <p className="muted py-4" role="status">
+                        No matching users or groups.
+                    </p>
+                )}
+                {rows}
+            </div>
         </>
     );
 }
@@ -1055,6 +1063,11 @@ function AdminSettings({
     const { ask, dismiss, dialog } = useConfirmation();
     const [accessOpen, showAccess] = useState(() => tab === 'volume' && !!history.state?.principal);
     const indicator = useTabIndicator(accessOpen);
+    const content = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        fadeIn(content.current);
+    }, [tab, id, !!data]);
+    const editor = useChangeMotion<HTMLDivElement>(accessOpen);
     const [edits, setEdits] = useState<Edits>(new Map());
     const [savingAccess, setSavingAccess] = useState(false);
     const [draftMembers, setDraftMembers] = useState<Set<string>>();
@@ -1528,7 +1541,7 @@ function AdminSettings({
     return (
         <>
             <div className="admin-page" key={id} tabIndex={-1} ref={page}>
-                <div ref={fadeIn} className={'admin-content' + (server ? '' : ' directory-admin')}>
+                <div ref={content} className={'admin-content' + (server ? '' : ' directory-admin')}>
                     <div className={id !== undefined ? 'editor-head' : undefined}>
                         <div className="admin-heading">
                             {id !== undefined ? (
@@ -1607,7 +1620,11 @@ function AdminSettings({
                             footer={footer}
                         />
                     ) : !data || !entries ? (
-                        !loadError && <p role="status">Loading {label.toLowerCase()}…</p>
+                        !loadError && (
+                            <p className="page-loading" role="status">
+                                Loading {label.toLowerCase()}…
+                            </p>
+                        )
                     ) : id === undefined ? (
                         <>
                             {tab === 'volume' && (
@@ -1635,7 +1652,7 @@ function AdminSettings({
                             {tab === 'volume' && <SharedDriveLinks />}
                         </>
                     ) : (
-                        <div className="editor-body">
+                        <div className="editor-body" ref={editor}>
                             {v && accessOpen && (
                                 <form id="settings-form" onSubmit={applyPermissions}>
                                     <Permissions
@@ -1784,70 +1801,76 @@ function AdminSettings({
                                                 Disabled
                                             </label>
                                         )}
-                                        {replacing && (
-                                            <section className="review stack">
-                                                <h2>Directory change</h2>
-                                                <dl>
-                                                    <dt>Current</dt>
-                                                    <dd>{v.root}</dd>
-                                                    <dt>New</dt>
-                                                    <dd>{root}</dd>
-                                                </dl>
-                                                <p>
-                                                    Replacing this volume removes its permissions, file IDs
-                                                    and upload history. Existing files stay on disk. Only
-                                                    administrators will have access to the new volume.
-                                                </p>
-                                                <label>
-                                                    <input
-                                                        type="checkbox"
-                                                        checked={acknowledged}
-                                                        onChange={(e) => acknowledge(e.target.checked)}
-                                                    />
-                                                    I understand the consequences of replacing this volume.
-                                                </label>
-                                                {!!accessCount && (
-                                                    <p role="alert">
-                                                        Save or discard the Access draft before replacing this
+                                        <FieldReveal>
+                                            {replacing && (
+                                                <section className="review stack">
+                                                    <h2>Directory change</h2>
+                                                    <dl>
+                                                        <dt>Current</dt>
+                                                        <dd>{v.root}</dd>
+                                                        <dt>New</dt>
+                                                        <dd>{root}</dd>
+                                                    </dl>
+                                                    <p>
+                                                        Replacing this volume removes its permissions, file
+                                                        IDs and upload history. Existing files stay on disk.
+                                                        Only administrators will have access to the new
                                                         volume.
                                                     </p>
-                                                )}
-                                                {!!rules.count && (
-                                                    <p role="alert">
-                                                        Cancel this directory change to save or discard the
-                                                        drive rules first.
-                                                    </p>
-                                                )}
-                                                {saveError && <p role="alert">{saveError}</p>}
-                                                <div className="flex gap-2 justify-end">
-                                                    <Button
-                                                        tone="secondary"
-                                                        onClick={(e) => {
-                                                            const form = e.currentTarget.form!;
-                                                            const input = form.elements.namedItem(
-                                                                'root',
-                                                            ) as HTMLInputElement;
-                                                            input.value = v.root;
-                                                            setRoot(undefined);
-                                                            acknowledge(false);
-                                                            trackChanges(form);
-                                                            input.focus();
-                                                        }}
-                                                    >
-                                                        Cancel
-                                                    </Button>
-                                                    <Button
-                                                        type="submit"
-                                                        tone="danger"
-                                                        disabled={
-                                                            !acknowledged || !!accessCount || !!rules.count
-                                                        }
-                                                    >
-                                                        Replace volume
-                                                    </Button>
-                                                </div>
-                                            </section>
-                                        )}
+                                                    <label>
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={acknowledged}
+                                                            onChange={(e) => acknowledge(e.target.checked)}
+                                                        />
+                                                        I understand the consequences of replacing this
+                                                        volume.
+                                                    </label>
+                                                    {!!accessCount && (
+                                                        <p role="alert">
+                                                            Save or discard the Access draft before replacing
+                                                            this volume.
+                                                        </p>
+                                                    )}
+                                                    {!!rules.count && (
+                                                        <p role="alert">
+                                                            Cancel this directory change to save or discard
+                                                            the drive rules first.
+                                                        </p>
+                                                    )}
+                                                    {saveError && <p role="alert">{saveError}</p>}
+                                                    <div className="flex gap-2 justify-end">
+                                                        <Button
+                                                            tone="secondary"
+                                                            onClick={(e) => {
+                                                                const form = e.currentTarget.form!;
+                                                                const input = form.elements.namedItem(
+                                                                    'root',
+                                                                ) as HTMLInputElement;
+                                                                input.value = v.root;
+                                                                setRoot(undefined);
+                                                                acknowledge(false);
+                                                                trackChanges(form);
+                                                                input.focus();
+                                                            }}
+                                                        >
+                                                            Cancel
+                                                        </Button>
+                                                        <Button
+                                                            type="submit"
+                                                            tone="danger"
+                                                            disabled={
+                                                                !acknowledged ||
+                                                                !!accessCount ||
+                                                                !!rules.count
+                                                            }
+                                                        >
+                                                            Replace volume
+                                                        </Button>
+                                                    </div>
+                                                </section>
+                                            )}
+                                        </FieldReveal>
                                         {tab === 'user' && (
                                             <>
                                                 <h2>Bandwidth</h2>

@@ -58,6 +58,7 @@ import {
     SelectionBar,
     useSortedListing,
     Viewer,
+    ViewerLayer,
 } from './FileViews';
 import { guest, UploadResults, useSubmissions, type GuestInfo } from './GuestPage';
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
@@ -746,57 +747,63 @@ function SharedFiles({
     const blind = !!info.folder && !read;
     return (
         <>
-            {error && (
-                <div className="shared-warning" role="alert" ref={fadeIn}>
-                    {error}
-                    <Icon label="Dismiss" icon={X} onClick={() => report('')} />
-                </div>
-            )}
-            {preview && (
-                <Viewer
-                    file={preview}
-                    files={files}
-                    index={index}
-                    count={files.length + (page?.cursor ? count - items.length : 0)}
-                    volume={locationName}
-                    opened={() => {}}
-                    play={play}
-                    changed={reload}
-                    save={save}
-                    editMarkings={editMarkings}
-                    step={step}
-                    loading={loading}
-                    error={failure}
-                    disabledNext={index === files.length - 1 && !page?.cursor}
-                    retryNext={!!failure}
-                    more={page?.cursor ? () => void load(page.cursor) : undefined}
-                    back={<Icon label="Back to files" icon={ArrowLeft} onClick={up} />}
-                    drawer={
-                        (
-                            account
-                                ? !!(
-                                      preview.shareRights! &
-                                      (direct.edit |
-                                          direct.move |
-                                          direct.delete |
-                                          (preview.Path ? 0 : direct.share))
-                                  )
-                                : (get && !savedLink) || canDelete(preview)
-                        ) ? (
-                            more(preview)
-                        ) : (
-                            <>
-                                {starButton([preview])}
-                                {collectButton([preview])}
-                            </>
-                        )
-                    }
-                />
-            )}
+            <FoldingBar>
+                {error && (
+                    <div className="shared-warning" role="alert">
+                        {error}
+                        <Icon label="Dismiss" icon={X} onClick={() => report('')} />
+                    </div>
+                )}
+            </FoldingBar>
+            <ViewerLayer>
+                {preview && (
+                    <Viewer
+                        file={preview}
+                        files={files}
+                        index={index}
+                        count={files.length + (page?.cursor ? count - items.length : 0)}
+                        volume={locationName}
+                        opened={() => {}}
+                        play={play}
+                        changed={reload}
+                        save={save}
+                        editMarkings={editMarkings}
+                        step={step}
+                        loading={loading}
+                        error={failure}
+                        disabledNext={index === files.length - 1 && !page?.cursor}
+                        retryNext={!!failure}
+                        more={page?.cursor ? () => void load(page.cursor) : undefined}
+                        back={<Icon label="Back to files" icon={ArrowLeft} onClick={up} />}
+                        drawer={
+                            (
+                                account
+                                    ? !!(
+                                          preview.shareRights! &
+                                          (direct.edit |
+                                              direct.move |
+                                              direct.delete |
+                                              (preview.Path ? 0 : direct.share))
+                                      )
+                                    : (get && !savedLink) || canDelete(preview)
+                            ) ? (
+                                more(preview)
+                            ) : (
+                                <>
+                                    {starButton([preview])}
+                                    {collectButton([preview])}
+                                </>
+                            )
+                        }
+                    />
+                )}
+            </ViewerLayer>
             {mobile && inspecting && !preview && details}
             <div
                 className="body"
                 ref={hidden ? undefined : arrive}
+                inert={hidden}
+                aria-hidden={hidden || undefined}
                 style={{ display: hidden ? 'none' : undefined }}
                 onDragOver={(e) => {
                     e.preventDefault();
@@ -870,11 +877,7 @@ function SharedFiles({
                 {submissions.recoveryError && (
                     <p role="alert">Could not confirm cancellation. Reload to try again.</p>
                 )}
-                {notice && (
-                    <p role="status" ref={fadeIn}>
-                        {notice}
-                    </p>
-                )}
+                <FoldingBar>{notice && <p role="status">{notice}</p>}</FoldingBar>
                 <UploadResults submissions={submissions} root={info.name} />
                 {!read ? (
                     <div className="share-notice" ref={fadeIn}>

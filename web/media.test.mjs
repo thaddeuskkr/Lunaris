@@ -185,7 +185,14 @@ await exercise('media', async ({ p: page, url, storage, shot, api, makePage, vid
     await capture('mobile-preview');
     await page.setViewportSize({ width: 320, height: 610 });
     await capture('small');
-    await button('Close player').click();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const folding = await button('Close player').evaluate(async (close) => {
+        const dock = close.closest('.player-slot');
+        close.click();
+        await Promise.resolve();
+        return dock.inert && !dock.querySelector('audio') && dock.getAnimations().length;
+    });
+    assert(folding, 'Closing should remove playback immediately while the controls fold away');
     await page.locator('.media-dock').waitFor({ state: 'detached' });
     await tabTitle('Lunaris');
     await page.keyboard.press('Escape');

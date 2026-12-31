@@ -171,7 +171,7 @@ export function Favourites({
         return rows;
     }, [items, drives, term, sort, descending]);
     const listing = useRef<HTMLDivElement>(null);
-    const captureOrder = useListingMotion(listing, grid, term, rows);
+    const captureOrder = useListingMotion(listing, grid, JSON.stringify([term, hidden]), rows);
     const sortArrow = useTurn(descending ? 180 : 0);
     const restoreFocus = useRef<number | null>(null);
     useLayoutEffect(() => {
@@ -194,6 +194,7 @@ export function Favourites({
                 await api(endpoint, { ids: [id], remove: true }, 'PUT');
                 removed(item, endpoint, title);
             }
+            captureOrder();
             setItems((prev) => prev?.filter((entry) => entry.item.ID !== id));
             refresh();
         } catch (e) {

@@ -93,7 +93,7 @@
 .viewer-heading .btn.view-pair {
     display: block;
 }
-.preview:has(+ .viewer-review) {
+.preview:has(~ .viewer-review) {
     margin-bottom: 0;
 }
 .viewer-review {
@@ -104,6 +104,25 @@
     padding: 0.625rem 4px;
     max-height: 42%;
     overflow: auto;
+}
+.tag-editor {
+    display: grid;
+    grid-template-rows: 1fr;
+}
+.tag-editor[inert] {
+    grid-template-rows: 0fr;
+    opacity: 0;
+}
+.tag-editor > div {
+    min-height: 0;
+    overflow: clip;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .tag-editor {
+        transition:
+            grid-template-rows 215ms var(--settle),
+            opacity 165ms ease;
+    }
 }
 .viewer-review .photo-tags {
     width: min(100%, 30rem);

@@ -1,7 +1,7 @@
 import { motion } from 'motion/react';
 import { SidebarHighlight, SidebarNavigation } from './SidebarNavigation';
 import { DialogLayer } from './DialogLayer';
-import { arrive, useTurn } from './motion';
+import { useTurn } from './motion';
 import { UndoList, useUndoList } from './UndoList';
 import { Compare } from './Compare';
 import { Images } from 'lucide-react';
@@ -159,6 +159,7 @@ import {
     nameHints,
     Inspector,
     Viewer,
+    ViewerLayer,
     NameEditor,
     type Edit,
 } from './FileViews';
@@ -1412,7 +1413,10 @@ export default function Browser({
             if (batch?.volume === id && batch.op === op) report(undefined);
             if (op === 'move' || op === 'copy') finishPaste(chosen);
             if (secondary) refreshHistory();
-            else refresh();
+            else {
+                captureOrder();
+                refresh();
+            }
             const labels: Record<string, string> = {
                 copy: 'Copied',
                 group: 'Moved to new folder',
@@ -2893,29 +2897,36 @@ export default function Browser({
                         />
                     )}
                 </DialogLayer>
-                {preview && viewerDrive && (
-                    <Viewer
-                        opened={(p) => open(p, viewerDrive.ID)}
-                        file={preview}
-                        back={back}
-                        drawer={!showTransfers && drawerToggle}
-                        changed={refreshHistory}
-                        play={play}
-                        volume={viewerDrive.Name}
-                        files={previewFiles}
-                        more={cursor && !standalone ? () => void load(cursor) : undefined}
-                        loading={loading}
-                        error={loadError?.message}
-                        index={previewIndex}
-                        count={standalone ? 1 : total - items.length + previewFiles.length}
-                        disabledNext={!retryNext && previewIndex === previewFiles.length - 1}
-                        retryNext={retryNext}
-                        step={step}
-                        editMarkings={editMarkings}
-                        save={(shown) => save([shown], 'auto', viewerDrive.ID)}
-                    />
-                )}
-                <div className="body" style={{ display: hidden ? 'none' : undefined }}>
+                <ViewerLayer key={JSON.stringify([id, path])}>
+                    {preview && viewerDrive && (
+                        <Viewer
+                            opened={(p) => open(p, viewerDrive.ID)}
+                            file={preview}
+                            back={back}
+                            drawer={!showTransfers && drawerToggle}
+                            changed={refreshHistory}
+                            play={play}
+                            volume={viewerDrive.Name}
+                            files={previewFiles}
+                            more={cursor && !standalone ? () => void load(cursor) : undefined}
+                            loading={loading}
+                            error={loadError?.message}
+                            index={previewIndex}
+                            count={standalone ? 1 : total - items.length + previewFiles.length}
+                            disabledNext={!retryNext && previewIndex === previewFiles.length - 1}
+                            retryNext={retryNext}
+                            step={step}
+                            editMarkings={editMarkings}
+                            save={(shown) => save([shown], 'auto', viewerDrive.ID)}
+                        />
+                    )}
+                </ViewerLayer>
+                <div
+                    className="body"
+                    inert={hidden}
+                    aria-hidden={hidden || undefined}
+                    style={{ display: hidden ? 'none' : undefined }}
+                >
                     <input
                         ref={files}
                         hidden
@@ -3019,52 +3030,58 @@ export default function Browser({
                             />
                         )}
                     </FoldingBar>
-                    {(filters || folderFilters || sort === 'captured') && list && (
-                        <div className="search-summary">
-                            {folderFilters && (
-                                <div className="applied-filters">
-                                    <span className="truncate pl-3" title={folderFilters}>
-                                        Folder filters · {folderFilters}
-                                    </span>
+                    <FoldingBar>
+                        {(filters || folderFilters || sort === 'captured') && list && (
+                            <div className="search-summary">
+                                {folderFilters && (
+                                    <div className="applied-filters">
+                                        <span className="truncate pl-3" title={folderFilters}>
+                                            Folder filters · {folderFilters}
+                                        </span>
+                                        <Icon
+                                            label="Clear folder filters"
+                                            icon={X}
+                                            onClick={() => browsing.save({ skipFilters: true })}
+                                        />
+                                    </div>
+                                )}
+                                {filters && (
+                                    <ActiveFilters filters={filters} clear={() => filter(undefined)} />
+                                )}
+                                {!hidden && (
+                                    <IndexHint
+                                        key={id + version}
+                                        volume={id}
+                                        content={
+                                            read &&
+                                            (sort === 'captured' || !!folderFilters || contentFilter(filters))
+                                        }
+                                        refresh={refreshHistory}
+                                    />
+                                )}
+                            </div>
+                        )}
+                    </FoldingBar>
+                    <FoldingBar>
+                        {revealTarget &&
+                            !loading &&
+                            !loadError &&
+                            loadedScope === scopeKey &&
+                            !items.some((f) => f.Path === revealTarget) && (
+                                <div className="clipboard">
+                                    <div role="status" className="min-w-0 flex-1 truncate">
+                                        {cursor ? 'Looking for ' : 'Item unavailable · '}
+                                        <bdi>{revealTarget.split('/').pop()}</bdi>
+                                    </div>
+
                                     <Icon
-                                        label="Clear folder filters"
                                         icon={X}
-                                        onClick={() => browsing.save({ skipFilters: true })}
+                                        label="Dismiss item search"
+                                        onClick={() => reveal(undefined)}
                                     />
                                 </div>
                             )}
-                            {filters && <ActiveFilters filters={filters} clear={() => filter(undefined)} />}
-                            {!hidden && (
-                                <IndexHint
-                                    key={id + version}
-                                    volume={id}
-                                    content={
-                                        read &&
-                                        (sort === 'captured' || !!folderFilters || contentFilter(filters))
-                                    }
-                                    refresh={refreshHistory}
-                                />
-                            )}
-                        </div>
-                    )}
-                    {revealTarget &&
-                        !loading &&
-                        !loadError &&
-                        loadedScope === scopeKey &&
-                        !items.some((f) => f.Path === revealTarget) && (
-                            <div className="clipboard">
-                                <div role="status" className="min-w-0 flex-1 truncate">
-                                    {cursor ? 'Looking for ' : 'Item unavailable · '}
-                                    <bdi>{revealTarget.split('/').pop()}</bdi>
-                                </div>
-
-                                <Icon
-                                    icon={X}
-                                    label="Dismiss item search"
-                                    onClick={() => reveal(undefined)}
-                                />
-                            </div>
-                        )}
+                    </FoldingBar>
                     <FoldingBar>
                         {clip && (
                             <div className="clipboard" ref={clipboardBar} tabIndex={-1}>
@@ -3151,92 +3168,96 @@ export default function Browser({
                         )}
                     </FoldingBar>
                     {write && <UploadPolicy value={profile.preferences.transfers} />}
-                    {batch?.volume === id && (
-                        <div ref={arrive} className="batch-result">
-                            <div className="between">
-                                <div role="alert">
-                                    {batch.completed} of {batch.chosen.length} completed ·{' '}
-                                    {batch.skipped.size} skipped · 1 failed · {batch.retry.length - 1} not
-                                    attempted
-                                    <p>
-                                        <bdi>{batch.chosen[batch.failed]}</bdi> — {batch.error}
-                                    </p>
-                                    <small>Check the failed item for partial changes before retrying.</small>
+                    <FoldingBar>
+                        {batch?.volume === id && (
+                            <div className="batch-result">
+                                <div className="between">
+                                    <div role="alert">
+                                        {batch.completed} of {batch.chosen.length} completed ·{' '}
+                                        {batch.skipped.size} skipped · 1 failed · {batch.retry.length - 1} not
+                                        attempted
+                                        <p>
+                                            <bdi>{batch.chosen[batch.failed]}</bdi> — {batch.error}
+                                        </p>
+                                        <small>
+                                            Check the failed item for partial changes before retrying.
+                                        </small>
+                                    </div>
+                                    <Icon
+                                        label="Dismiss batch result"
+                                        icon={X}
+                                        onClick={() => report(undefined)}
+                                    />
                                 </div>
-                                <Icon
-                                    label="Dismiss batch result"
-                                    icon={X}
-                                    onClick={() => report(undefined)}
-                                />
-                            </div>
-                            {batch.op !== 'delete' && (
-                                <div className="flex flex-wrap gap-2">
-                                    <Button
-                                        compact
-                                        tone="secondary"
-                                        onClick={() => {
-                                            report(undefined);
-                                            act(
-                                                batch.op,
-                                                batch.to,
-                                                '',
-                                                batch.retry,
-                                                batch.from,
-                                                batch.target,
-                                            );
-                                        }}
-                                    >
-                                        Retry remaining
-                                    </Button>
-                                    {batch.retry.length > 1 && (
+                                {batch.op !== 'delete' && (
+                                    <div className="flex flex-wrap gap-2">
                                         <Button
                                             compact
-                                            tone="quiet"
+                                            tone="secondary"
                                             onClick={() => {
                                                 report(undefined);
                                                 act(
                                                     batch.op,
                                                     batch.to,
                                                     '',
-                                                    batch.retry.slice(1),
+                                                    batch.retry,
                                                     batch.from,
                                                     batch.target,
                                                 );
                                             }}
                                         >
-                                            Skip failed item and continue
+                                            Retry remaining
                                         </Button>
-                                    )}
-                                </div>
-                            )}
-                            {batch.op === 'delete' && (
-                                <small>Review the refreshed selection before retrying Delete.</small>
-                            )}
-                            <details>
-                                <summary>
-                                    Review {batch.op} results
-                                    {batch.op !== 'delete' &&
-                                        ' in ' +
-                                            join(
-                                                volumes.find((v) => v.ID === batch.target)?.Name ?? '',
-                                                batch.to,
-                                            )}
-                                </summary>
-                                {batch.chosen.map((p, i) => (
-                                    <small key={i}>
-                                        {batch.skipped.has(i)
-                                            ? 'Skipped'
-                                            : i < batch.failed
-                                              ? 'Completed'
-                                              : i === batch.failed
-                                                ? 'Failed'
-                                                : 'Not attempted'}{' '}
-                                        · {p}
-                                    </small>
-                                ))}
-                            </details>
-                        </div>
-                    )}
+                                        {batch.retry.length > 1 && (
+                                            <Button
+                                                compact
+                                                tone="quiet"
+                                                onClick={() => {
+                                                    report(undefined);
+                                                    act(
+                                                        batch.op,
+                                                        batch.to,
+                                                        '',
+                                                        batch.retry.slice(1),
+                                                        batch.from,
+                                                        batch.target,
+                                                    );
+                                                }}
+                                            >
+                                                Skip failed item and continue
+                                            </Button>
+                                        )}
+                                    </div>
+                                )}
+                                {batch.op === 'delete' && (
+                                    <small>Review the refreshed selection before retrying Delete.</small>
+                                )}
+                                <details>
+                                    <summary>
+                                        Review {batch.op} results
+                                        {batch.op !== 'delete' &&
+                                            ' in ' +
+                                                join(
+                                                    volumes.find((v) => v.ID === batch.target)?.Name ?? '',
+                                                    batch.to,
+                                                )}
+                                    </summary>
+                                    {batch.chosen.map((p, i) => (
+                                        <small key={i}>
+                                            {batch.skipped.has(i)
+                                                ? 'Skipped'
+                                                : i < batch.failed
+                                                  ? 'Completed'
+                                                  : i === batch.failed
+                                                    ? 'Failed'
+                                                    : 'Not attempted'}{' '}
+                                            · {p}
+                                        </small>
+                                    ))}
+                                </details>
+                            </div>
+                        )}
+                    </FoldingBar>
                     <div
                         className="directory"
                         data-split={showingSplit || undefined}

@@ -156,7 +156,7 @@
 .folder-readme .btn[aria-expanded='true'] svg:first-child {
     transform: rotate(90deg);
 }
-.folder-readme > div {
+.readme-excerpt {
     padding: 0.25rem 0.75rem;
     max-height: min(11rem, 21dvh);
     overflow: auto;
@@ -183,7 +183,7 @@
     .text-save small:empty {
         display: none;
     }
-    .folder-readme > div {
+    .readme-excerpt {
         max-height: min(7rem, 16dvh);
     }
 }

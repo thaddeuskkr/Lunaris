@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { Mail, Plus, RefreshCw, Send, ChevronDown, Trash2, ArrowUp } from 'lucide-react';
 import { api, message } from './api';
 import { Button, Icon, LoadError, Select } from './controls';
-import { fadeIn, reducedMotion } from './motion';
+import { fadeIn, reducedMotion, useSizeMotion } from './motion';
 import { useUnsavedChanges } from './navigation';
 import { SaveBar, useSaveNotice } from './SaveBar';
-import { Reveal } from './Reveal';
+import { FieldReveal, FoldingBar } from './Reveal';
 
 type Server = {
     ID: string;
@@ -28,6 +28,28 @@ type Config = {
 type Delivery = { settings: Config; pending: number; failed: number };
 const endpoint = '/admin/email';
 
+function ServerRow({ id, index, children }: { id: string; index: number; children: ReactNode }) {
+    const present = useIsPresent();
+    const reduced = reducedMotion();
+    return (
+        <motion.fieldset
+            className="smtp-server"
+            data-smtp={id}
+            disabled={!present}
+            inert={!present}
+            aria-hidden={!present || undefined}
+            layout={reduced ? false : 'position'}
+            layoutDependency={index}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, height: 0, marginTop: 0, paddingTop: 0 }}
+            transition={{ duration: reduced ? 0 : 0.19, ease: 'easeOut' }}
+        >
+            {children}
+        </motion.fieldset>
+    );
+}
+
 function SMTPFields({
     server,
     update,
@@ -38,6 +60,7 @@ function SMTPFields({
     stored?: Server;
 }) {
     const local = server.Security === 'local';
+    const measure = useSizeMotion(local);
     const keep =
         stored?.HasPassword &&
         stored.Host === server.Host &&
@@ -74,6 +97,8 @@ function SMTPFields({
                         value={server.Security}
                         onChange={(e) => {
                             const Security = e.target.value;
+                            if ((Security === 'local') !== local)
+                                measure(e.currentTarget.closest('.smtp-fields'));
                             update({
                                 Security,
                                 Port: [25, 465, 587].includes(server.Port)
@@ -94,10 +119,12 @@ function SMTPFields({
                 </label>
             </div>
             {local ? (
-                <small>Use a loopback IP such as 127.0.0.1. Local delivery uses no authentication.</small>
+                <small ref={fadeIn}>
+                    Use a loopback IP such as 127.0.0.1. Local delivery uses no authentication.
+                </small>
             ) : (
                 <>
-                    <div className="mail-pair">
+                    <div className="mail-pair" ref={fadeIn}>
                         <label>
                             Username
                             <input
@@ -141,6 +168,7 @@ function TestEmail({ settings }: { settings: Config }) {
     const [result, notice] = useState('');
     return (
         <form
+            ref={fadeIn}
             className="stack mail-section"
             onChange={() => {
                 fail('');
@@ -273,10 +301,12 @@ export function EmailSettings() {
                         error ? (
                             <LoadError retry={() => load('refresh')}>{error}</LoadError>
                         ) : (
-                            <p role="status">Loading email settings…</p>
+                            <p role="status" className="page-loading">
+                                Loading email settings…
+                            </p>
                         )
                     ) : (
-                        <div className="mail-settings">
+                        <div className="mail-settings" ref={fadeIn}>
                             <form
                                 id="email-settings"
                                 onSubmit={(e) => {
@@ -301,9 +331,11 @@ export function EmailSettings() {
                                         Send one email per recipient for new shares and ownership requests.
                                         People without an email address can still use Shared with me.
                                     </p>
-                                    {initial.Enabled && !draft.Enabled && (
-                                        <p role="alert">Saving will discard any queued notifications.</p>
-                                    )}
+                                    <FoldingBar>
+                                        {initial.Enabled && !draft.Enabled && (
+                                            <p role="alert">Saving will discard any queued notifications.</p>
+                                        )}
+                                    </FoldingBar>
                                     <div className="mail-pair">
                                         <label>
                                             Sender name
@@ -355,83 +387,79 @@ export function EmailSettings() {
                                                 ? 'Add a server to start sending notifications.'
                                                 : 'If a server fails, Lunaris tries the next one in order.'}
                                         </p>
-                                        {servers.map((server, i) => {
-                                            const open = server.ID === expanded;
-                                            return (
-                                                <motion.div
-                                                    layout={reducedMotion() ? false : 'position'}
-                                                    transition={{ duration: 0.2, ease: 'easeOut' }}
-                                                    key={server.ID}
-                                                    data-smtp={server.ID}
-                                                    className="smtp-server"
-                                                >
-                                                    <div className="flex items-center gap-1">
-                                                        <button
-                                                            type="button"
-                                                            className="smtp-title"
-                                                            aria-expanded={open}
-                                                            onClick={() => show(open ? '' : server.ID)}
-                                                        >
-                                                            <ChevronDown />
-                                                            <span className="min-w-0">
-                                                                <strong className="block truncate">
-                                                                    {server.Host || 'New SMTP server'}
-                                                                </strong>
-                                                                <small>
-                                                                    {i ? 'Fallback ' + i : 'Primary'} ·{' '}
-                                                                    {server.Security === 'local'
-                                                                        ? 'Loopback'
-                                                                        : server.Security.toUpperCase()}{' '}
-                                                                    · {server.Port || 'Set port'}
-                                                                </small>
-                                                            </span>
-                                                        </button>
-                                                        {!!i && (
+                                        <AnimatePresence initial={false} key={initial.Revision}>
+                                            {servers.map((server, i) => {
+                                                const open = server.ID === expanded;
+                                                return (
+                                                    <ServerRow key={server.ID} id={server.ID} index={i}>
+                                                        <div className="flex items-center gap-1">
+                                                            <button
+                                                                type="button"
+                                                                className="smtp-title"
+                                                                aria-expanded={open}
+                                                                onClick={() => show(open ? '' : server.ID)}
+                                                            >
+                                                                <ChevronDown />
+                                                                <span className="min-w-0">
+                                                                    <strong className="block truncate">
+                                                                        {server.Host || 'New SMTP server'}
+                                                                    </strong>
+                                                                    <small>
+                                                                        {i ? 'Fallback ' + i : 'Primary'} ·{' '}
+                                                                        {server.Security === 'local'
+                                                                            ? 'Loopback'
+                                                                            : server.Security.toUpperCase()}{' '}
+                                                                        · {server.Port || 'Set port'}
+                                                                    </small>
+                                                                </span>
+                                                            </button>
+                                                            {!!i && (
+                                                                <Icon
+                                                                    icon={ArrowUp}
+                                                                    label={'Move server ' + (i + 1) + ' up'}
+                                                                    onClick={() => {
+                                                                        const order = [...servers];
+                                                                        order.splice(i, 1);
+                                                                        order.splice(i - 1, 0, server);
+                                                                        update({ Servers: order });
+                                                                    }}
+                                                                />
+                                                            )}
                                                             <Icon
-                                                                icon={ArrowUp}
-                                                                label={'Move server ' + (i + 1) + ' up'}
-                                                                onClick={() => {
-                                                                    const order = [...servers];
-                                                                    order.splice(i, 1);
-                                                                    order.splice(i - 1, 0, server);
-                                                                    update({ Servers: order });
-                                                                }}
-                                                            />
-                                                        )}
-                                                        <Icon
-                                                            icon={Trash2}
-                                                            label={'Remove server ' + (i + 1)}
-                                                            onClick={() =>
-                                                                update({
-                                                                    Servers: servers.filter(
-                                                                        (s) => s !== server,
-                                                                    ),
-                                                                })
-                                                            }
-                                                        />
-                                                    </div>
-                                                    <Reveal open={open} className="disclosure">
-                                                        <div>
-                                                            <SMTPFields
-                                                                server={server}
-                                                                stored={initial.Servers.find(
-                                                                    (s) => s.ID === server.ID,
-                                                                )}
-                                                                update={(patch) =>
+                                                                icon={Trash2}
+                                                                label={'Remove server ' + (i + 1)}
+                                                                onClick={() =>
                                                                     update({
-                                                                        Servers: servers.map((s) =>
-                                                                            s === server
-                                                                                ? { ...s, ...patch }
-                                                                                : s,
+                                                                        Servers: servers.filter(
+                                                                            (s) => s !== server,
                                                                         ),
                                                                     })
                                                                 }
                                                             />
                                                         </div>
-                                                    </Reveal>
-                                                </motion.div>
-                                            );
-                                        })}
+                                                        <FieldReveal>
+                                                            {open && (
+                                                                <SMTPFields
+                                                                    server={server}
+                                                                    stored={initial.Servers.find(
+                                                                        (s) => s.ID === server.ID,
+                                                                    )}
+                                                                    update={(patch) =>
+                                                                        update({
+                                                                            Servers: servers.map((s) =>
+                                                                                s === server
+                                                                                    ? { ...s, ...patch }
+                                                                                    : s,
+                                                                            ),
+                                                                        })
+                                                                    }
+                                                                />
+                                                            )}
+                                                        </FieldReveal>
+                                                    </ServerRow>
+                                                );
+                                            })}
+                                        </AnimatePresence>
                                     </section>
                                 </fieldset>
                             </form>

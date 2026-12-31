@@ -59,3 +59,16 @@ export function FoldingBar({ children }: { children: ReactNode }) {
         </div>
     ) : null;
 }
+
+export function FieldReveal({ children }: { children: ReactNode }) {
+    const { value, props } = usePresence(children);
+    return value ? (
+        <div className="disclosure field-reveal" {...props}>
+            <div>
+                <fieldset disabled={props.inert} className="stack">
+                    {value}
+                </fieldset>
+            </div>
+        </div>
+    ) : null;
+}

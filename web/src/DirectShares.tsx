@@ -15,7 +15,7 @@ import { api, base, message, params, setSharedFavourite, type Item } from './api
 import { Button, Icon, LoadError } from './controls';
 import { Avatar, FileIcon } from './ui';
 import { FileLabel } from './FileLabel';
-import { Reveal } from './Reveal';
+import { FoldingBar, Reveal } from './Reveal';
 import { fadeIn, play } from './motion';
 import type { Workspace } from './navigation';
 import { useConfirmation } from './Confirmation';
@@ -767,7 +767,7 @@ export function SharePeople({
                 ))}
             </div>
             {term && !error && !matches?.length && (
-                <small role="status">
+                <small role="status" className={matches ? '' : 'page-loading'}>
                     {matches
                         ? 'No matching accounts. Try a different username or email address.'
                         : 'Searching…'}
@@ -804,12 +804,14 @@ export function SharePeople({
                         : 'View includes downloads. Recipients can find shared items in Shared with me.'}
                 </small>
             )}
-            {status && (
-                <p role="status" ref={fadeIn} className="share-success">
-                    <Check />
-                    <span>{status}</span>
-                </p>
-            )}
+            <FoldingBar>
+                {status && (
+                    <p role="status" className="share-success">
+                        <Check />
+                        <span>{status}</span>
+                    </p>
+                )}
+            </FoldingBar>
             {error && <p role="alert">{error}</p>}
             {sent.error ? (
                 <LoadError retry={sent.reload}>{sent.error}</LoadError>

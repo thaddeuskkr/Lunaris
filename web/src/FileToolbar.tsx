@@ -1,5 +1,5 @@
-import { useTurn } from './motion';
-import { useLayoutEffect, useRef, useState, type ReactNode, type DragEvent } from 'react';
+import { useTurn, useChangeMotion, arrive } from './motion';
+import { useLayoutEffect, useState, type ReactNode, type DragEvent } from 'react';
 import type { Volume } from './api';
 import type { useFileMenu } from './FileMenu';
 import {
@@ -127,7 +127,10 @@ export function FileToolbar({
     const arrow = useTurn(newAction['aria-expanded'] ? 180 : 0);
     const uploadLabel = uploadDestination ? 'Upload to ' + uploadDestination : 'Upload';
     const path = parts.join('/');
-    const heading = useRef<HTMLHeadingElement>(null);
+    const heading = useChangeMotion<HTMLHeadingElement>(
+        JSON.stringify([volume?.ID, path, searching]),
+        arrive,
+    );
     const [clipped, setClipped] = useState(false);
     // The heading already shows the only folder unless the name is truncated.
     useLayoutEffect(() => {

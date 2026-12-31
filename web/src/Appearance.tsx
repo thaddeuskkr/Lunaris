@@ -1,3 +1,4 @@
+import { useChangeMotion } from './motion';
 import { useDialog, DialogLayer } from './DialogLayer';
 
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
@@ -211,6 +212,7 @@ type Patch = (patch: Partial<Appearance>) => void;
 
 function PaletteEditor({ a, scheme, update }: { a: Appearance; scheme: Scheme; update: Patch }) {
     const { colours } = palette(a, scheme);
+    const fields = useChangeMotion<HTMLDivElement>(scheme);
     function apply([base, accent]: readonly [string, string]) {
         const patch: Partial<Appearance> = {};
         for (const role of colourRoles) {
@@ -239,7 +241,7 @@ function PaletteEditor({ a, scheme, update }: { a: Appearance; scheme: Scheme; u
                     <RotateCcw /> Reset
                 </Button>
             </div>
-            <div className="colour-grid">
+            <div className="colour-grid" ref={fields}>
                 {colourRoles.map((role) => {
                     const key = colourKey(scheme, role);
                     return (
@@ -271,6 +273,7 @@ function WallpaperEditor({
     const picker = useRef<HTMLInputElement>(null);
     const image = !!a.Wallpaper && !a.WallpaperHidden;
     const solid = !image && a.Background.startsWith('#');
+    const options = useChangeMotion<HTMLDivElement>(solid);
     const gradient = !image && a.Background && !solid;
     const colour = hexColour.test(a.Background) ? a.Background : '#273455';
     const choose = () => picker.current?.click();
@@ -342,7 +345,7 @@ function WallpaperEditor({
                     </div>
                 </div>
             )}
-            <div className="field-pair">
+            <div ref={options} className="field-pair">
                 {solid && (
                     <ColourField
                         name="Background"

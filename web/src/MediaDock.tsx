@@ -1,5 +1,7 @@
 import { fileURL } from './api';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usePresence } from './Reveal';
+import { fadeIn } from './motion';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, SkipBack, SkipForward, Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import { Button, Icon, Slider } from './controls';
 import { base, kind, type Item } from './api';
@@ -116,16 +118,27 @@ export function MediaDock({
     useEffect(() => {
         if (unavailable) change();
     }, [unavailable, change]);
-    if (!queue || !file || unavailable) return null;
+    const trackInfo = useMemo(
+        () => (queue && file && !unavailable ? { queue, file } : undefined),
+        [queue, file, unavailable],
+    );
+    const dock = usePresence(trackInfo);
+    if (!dock.value) return null;
+    const { request, index, converted } = dock.value.queue;
     return (
-        <Track
-            key={queue.request + '-' + queue.index + '-' + queue.converted}
-            {...{ queue, change, onNowPlaying, sound, setSound, file, timeKey }}
-        />
+        <div className="folding-bar player-slot" {...dock.props}>
+            <Track
+                key={request + '-' + index + '-' + converted}
+                closing={dock.props.inert}
+                {...dock.value}
+                {...{ change, onNowPlaying, sound, setSound, timeKey }}
+            />
+        </div>
     );
 }
 
 function Track({
+    closing,
     queue,
     change,
     onNowPlaying,
@@ -133,7 +146,13 @@ function Track({
     setSound,
     file,
     timeKey,
-}: Playback & { sound: Sound; setSound: (sound: Sound) => void; file: Item; timeKey: string }) {
+}: Playback & {
+    closing: boolean;
+    sound: Sound;
+    setSound: (sound: Sound) => void;
+    file: Item;
+    timeKey: string;
+}) {
     const { tracks, index, resumeAt } = queue;
     const { volume, muted } = sound;
     const audio = useRef<HTMLAudioElement>(null);
@@ -175,20 +194,21 @@ function Track({
     });
     useLayoutEffect(() => {
         if (audio.current && adjustable) audio.current.volume = volume / 100;
-    }, [volume, adjustable]);
+    }, [volume, adjustable, closing]);
     useLayoutEffect(() => {
         if (!unsupported && resumeAt === undefined) play();
-    }, [unsupported, resumeAt]);
+    }, [unsupported, resumeAt, closing]);
     useEffect(() => {
-        const el = audio.current!;
-        function saveTime() {
+        const el = audio.current;
+        if (!el) return;
+        const saveTime = () => {
             if (el.readyState < HTMLMediaElement.HAVE_METADATA) return;
             try {
                 sessionStorage.setItem(timeKey, String(el.ended ? 0 : offset + el.currentTime));
             } catch {
                 // Session storage may be disabled.
             }
-        }
+        };
         window.addEventListener('pagehide', saveTime);
         document.addEventListener('visibilitychange', saveTime);
         el.addEventListener('pause', saveTime);
@@ -199,7 +219,7 @@ function Track({
             el.removeEventListener('pause', saveTime);
             el.removeEventListener('seeked', saveTime);
         };
-    }, [timeKey, offset]);
+    }, [timeKey, offset, closing]);
     useEffect(() => {
         const el = audio.current;
         if (!el) return;
@@ -214,16 +234,16 @@ function Track({
             el.removeAttribute('src');
             el.load();
         };
-    }, []);
+    }, [closing]);
     const title = meta?.title || file.Name;
     const artist = meta?.artist;
     useEffect(() => {
-        if (!running || problem) return;
+        if (closing || !running || problem) return;
         onNowPlaying(artist ? title + ' — ' + artist : title);
         return () => onNowPlaying('');
-    }, [running, problem, title, artist, onNowPlaying]);
+    }, [closing, running, problem, title, artist, onNowPlaying]);
     useEffect(() => {
-        if (!navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
+        if (closing || !navigator.mediaSession || typeof MediaMetadata === 'undefined') return;
         const session = navigator.mediaSession;
         session.metadata = new MediaMetadata({
             title,
@@ -248,36 +268,39 @@ function Track({
             handle('previoustrack', null);
             handle('nexttrack', null);
         };
-    }, [queue, meta]);
+    }, [queue, meta, closing]);
     return (
         <section className="media-dock" aria-label="Audio player">
-            <audio
-                ref={audio}
-                muted={muted}
-                preload={converted ? 'none' : 'metadata'}
-                src={unsupported ? undefined : src}
-                onLoadedMetadata={(e) => {
-                    const el = e.currentTarget;
-                    if (!converted && resumeAt) {
-                        el.currentTime = resumeAt < el.duration ? resumeAt : 0;
-                        elapsed(el.currentTime);
-                    }
-                }}
-                onPlaying={() => playing(true)}
-                onPause={() => playing(false)}
-                onEnded={() => {
-                    playing(false);
-                    next(1);
-                }}
-                onDurationChange={(e) => {
-                    if (Number.isFinite(e.currentTarget.duration)) length(offset + e.currentTarget.duration);
-                }}
-                onTimeUpdate={(e) => elapsed(offset + e.currentTarget.currentTime)}
-                onError={() => {
-                    playing(false);
-                    fail('Unable to play');
-                }}
-            />
+            {!closing && (
+                <audio
+                    ref={audio}
+                    muted={muted}
+                    preload={converted ? 'none' : 'metadata'}
+                    src={unsupported ? undefined : src}
+                    onLoadedMetadata={(e) => {
+                        const el = e.currentTarget;
+                        if (!converted && resumeAt) {
+                            el.currentTime = resumeAt < el.duration ? resumeAt : 0;
+                            elapsed(el.currentTime);
+                        }
+                    }}
+                    onPlaying={() => playing(true)}
+                    onPause={() => playing(false)}
+                    onEnded={() => {
+                        playing(false);
+                        next(1);
+                    }}
+                    onDurationChange={(e) => {
+                        if (Number.isFinite(e.currentTarget.duration))
+                            length(offset + e.currentTarget.duration);
+                    }}
+                    onTimeUpdate={(e) => elapsed(offset + e.currentTarget.currentTime)}
+                    onError={() => {
+                        playing(false);
+                        fail('Unable to play');
+                    }}
+                />
+            )}
             <div className="media-transport">
                 {tracks.length > 1 && (
                     <Icon label="Previous track" icon={SkipBack} disabled={!index} onClick={() => next(-1)} />
@@ -297,7 +320,7 @@ function Track({
                     />
                 )}
             </div>
-            <div className="now-playing" aria-live="polite">
+            <div ref={fadeIn} className="now-playing" aria-live="polite">
                 <bdi className="truncate" title={file.Name}>
                     {title}
                 </bdi>

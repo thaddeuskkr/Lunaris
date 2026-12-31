@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './motion.css';
 /* Size desktop controls and Tailwind spacing together. Keep viewport
    geometry, hairlines and wallpaper blur independent of the UI scale. */
 :root {
@@ -649,14 +650,19 @@ input[type='checkbox'] {
         background-color: var(--accent);
         border-color: var(--control);
     }
-    input[type='checkbox']:checked::after {
+    input[type='checkbox']::after {
         content: '';
+        opacity: 0;
+        transform: rotate(-45deg) scale(0.6);
         grid-area: 1 / 1;
         width: 64%;
         height: 36%;
         margin-bottom: 14%;
         border: solid var(--on-accent);
         border-width: 0 0 2px 2px;
+    }
+    input[type='checkbox']:checked::after {
+        opacity: 1;
         transform: rotate(-45deg);
     }
     input[type='checkbox']:indeterminate::before {
@@ -867,6 +873,11 @@ aside > .panel-resize {
     inset: 0;
     pointer-events: none;
 }
+@property --scroll-clearance {
+    syntax: '<length>';
+    inherits: true;
+    initial-value: 0px;
+}
 .sidebar-files {
     display: contents;
 }
@@ -874,12 +885,17 @@ aside > .panel-resize {
 .sidebar-files,
 .admin-links {
     scrollbar-color: color-mix(in srgb, var(--muted) 32%, transparent) transparent;
-    margin-right: var(--sidebar-scroll-end, -0.75rem);
-    padding-right: 0.75rem;
 }
-/* Safari can leave the navigation at its old width when the tree starts scrolling. */
-.shell:not(.collapsed) :is(.sidebar-scroll, .sidebar-files, .admin-links) {
-    scrollbar-gutter: stable;
+/* Size the rows from the sidebar, independently of the browser's scrollbar
+   gutter. WebKit can leave grid children at their previous width on overflow. */
+.sidebar-scroll > :is(.nav, .tree-wrap) {
+    width: calc(100cqi - var(--scroll-clearance, 0px));
+}
+.admin-links {
+    grid-template-columns: minmax(0, calc(100cqi - var(--scroll-clearance, 0px)));
+}
+.sidebar-page :is(.nav, .branch, .library-heading) > :focus-visible {
+    outline-offset: -2px;
 }
 .sidebar-scroll {
     flex: 1;
@@ -985,12 +1001,6 @@ aside > .panel-resize {
 .tree .tree {
     /* Leave room for the folder controls and name even in a deep tree. */
     padding-left: clamp(0px, 100% - 9rem, 1rem);
-}
-@supports (interpolate-size: allow-keywords) {
-    details:not(.search-photos)::details-content {
-        interpolate-size: allow-keywords;
-        overflow: clip;
-    }
 }
 .subtree,
 .disclosure {
@@ -1284,6 +1294,7 @@ progress {
 }
 .workspace {
     --page-top: 1.7rem;
+    --header-height: 4.8rem;
     position: relative;
     min-width: 0;
     flex: 1;
@@ -1295,7 +1306,7 @@ progress {
 header {
     padding: 0 var(--page-gutter);
     border-bottom: 1px solid var(--edge);
-    height: 4.8rem;
+    height: var(--header-height, 4.8rem);
     flex: none;
     gap: 1rem;
 }
@@ -1339,17 +1350,18 @@ kbd {
     width: 1rem;
     height: 1rem;
 }
-:is(.transfer-views, .editor-switch) button {
+:is(.transfer-views, .editor-switch, .monitor-nav) button {
     position: relative;
 }
 @media (forced-colors: none) {
     :is(.transfer-views, .editor-switch) button:is([aria-selected='true'], [aria-pressed='true']) {
         border-bottom-color: transparent;
     }
-    :is(.transfer-views, .editor-switch) button:is([aria-selected='true'], [aria-pressed='true'])::after {
+    :is(.transfer-views, .editor-switch, .monitor-nav)
+        button:is([aria-selected='true'], [aria-pressed='true'])::after {
         position: absolute;
         content: '';
-        inset: auto 0 -2px;
+        inset: auto 0 var(--tab-bottom, -2px);
         height: 2px;
         background: currentColor;
         transform-origin: left;
@@ -1871,9 +1883,17 @@ footer a:hover {
     min-height: 1lh;
     max-width: 100%;
 }
+@property --action-opacity {
+    syntax: '<number>';
+    inherits: false;
+    initial-value: 0;
+}
 @media (hover: hover) and (pointer: fine) {
-    .grid-view .entry:not(:hover, :focus-within, .chosen) :is(input[type='checkbox'], .more) {
-        opacity: 0;
+    .grid-view .entry :is(input[type='checkbox'], .more) {
+        opacity: var(--action-opacity, 0);
+    }
+    .grid-view .entry:is(:hover, :focus-within, .chosen) :is(input[type='checkbox'], .more) {
+        --action-opacity: 1;
     }
 }
 .grid-view .folder {
@@ -1958,7 +1978,19 @@ footer {
 .file-menu[inert] + .menu-shade {
     pointer-events: none;
 }
-:is(.file-menu, .toast, .dropping, .save-bar, .subtree, .disclosure, .preview-file-list)[inert],
+:is(
+    .file-menu,
+    .toast,
+    .dropping,
+    .save-bar,
+    .subtree,
+    .disclosure,
+    .preview-file-list,
+    .path-entry,
+    .sidebar-tooltip,
+    .selection,
+    .folding-bar
+)[inert],
 .admin-save > [inert],
 .file-menu[inert] + .menu-shade {
     opacity: 0;
@@ -2206,7 +2238,7 @@ aside .back-link {
     pointer-events: none;
 }
 /* Float above the player even when the transport wraps onto two rows. */
-.workspace > .admin-save:has(~ .media-dock) {
+.workspace > .admin-save:has(~ .player-slot) {
     position: relative;
     inset-inline: auto;
     margin-inline: 0.75rem;
@@ -2398,12 +2430,14 @@ aside .back-link {
     }
     aside {
         --rail-width: 4.5rem;
-        /* Keep the scrollbar just clear of the resize handle as the rail opens. */
-        --sidebar-scroll-end: calc((0.75rem + 2px) * var(--panel-open) - 0.75rem);
         /* The compact column excludes the panel's padding and glass border.
            Keep it anchored on the left while the panel shrinks. */
         --rail-column: calc(var(--rail-width) - 1.5rem);
         width: calc(var(--rail-width) + (var(--panel-width) - var(--rail-width)) * var(--panel-open));
+    }
+    #sidebar > .panel-content {
+        /* Keep the scrollbar inside the inset resize handle and center the account menu. */
+        padding-inline: calc(0.75rem + 1px * var(--panel-open));
     }
     .collapsed #sidebar {
         --panel-open: 0;
@@ -2694,6 +2728,7 @@ aside .back-link {
     }
     .workspace {
         --page-top: 0.8rem;
+        --header-height: 64px;
         padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
             env(safe-area-inset-left);
     }
@@ -2798,6 +2833,7 @@ aside .back-link {
         z-index: -1;
         width: 100vw;
         height: 100dvh;
+        transform: translateZ(0);
         filter: blur(var(--blur)) saturate(94%);
     }
     aside > .panel-content {
@@ -2827,7 +2863,7 @@ aside .back-link {
         container-type: inline-size;
         --control-height: 44px;
         --compact-height: 44px;
-        height: 64px;
+        height: var(--header-height, 64px);
         gap: 0.5rem;
     }
     @container (max-width: 14rem) {
@@ -2968,6 +3004,7 @@ aside .back-link {
     box-shadow: 0 28px 90px var(--shadow);
 }
 .setup-card form {
+    align-content: start;
     margin-top: 1rem;
 }
 .steps {
@@ -3744,6 +3781,18 @@ dialog.confirmation[inert] {
 .preview:has(> .zoom-area) {
     container-type: size;
 }
+.zoom-area {
+    position: relative;
+}
+.zoom-area .outgoing-photo {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+.outgoing-photo + img {
+    position: relative;
+    background: var(--surface);
+}
 .zoom-area[data-zoomed] {
     cursor: grab;
     user-select: none;
@@ -4412,8 +4461,17 @@ dialog.confirmation[inert] {
         display: none;
     }
     /* Keep the toolbar's footprint. Selection never changes the scroll viewport. */
-    .body:has(.selection) .create-actions {
+    .body:has(.selection:not([inert])) .create-actions {
         visibility: hidden;
+        opacity: 0;
+        pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        .body .create-actions {
+            transition:
+                opacity 160ms var(--settle),
+                visibility 160ms;
+        }
     }
     @media (orientation: portrait) {
         .file-area > .selection.floating {
@@ -4613,6 +4671,43 @@ dialog.confirmation[inert] {
         :is(.other-path, .other-sort:not(:has(.btn:not(.icon-btn)))) {
         display: none;
     }
+    @media (prefers-reduced-motion: no-preference) {
+        @supports (interpolate-size: allow-keywords) {
+            .workspace:has(.folder-tools-toggle)
+                :is(
+                    .body > .titlebar,
+                    .second-pane .other-path,
+                    .second-pane .other-sort:not(:has(.btn:not(.icon-btn)))
+                ) {
+                interpolate-size: allow-keywords;
+                min-height: 0;
+                align-content: start;
+                transition:
+                    height 210ms var(--settle),
+                    margin-block 210ms var(--settle),
+                    padding-block 210ms var(--settle),
+                    opacity 160ms ease-out,
+                    display 210ms allow-discrete;
+                &:not(:has(.path-entry)) {
+                    overflow: clip;
+                }
+                &:is(.workspace:has(.folder-tools-toggle[aria-expanded='false']) *) {
+                    height: 0;
+                    margin-block: 0;
+                    padding-block: 0;
+                    opacity: 0;
+                    pointer-events: none;
+                    interactivity: inert;
+                }
+                @starting-style {
+                    height: 0;
+                    margin-block: 0;
+                    padding-block: 0;
+                    opacity: 0;
+                }
+            }
+        }
+    }
     .workspace:has(.folder-tools-toggle) .body .file-area > .selection.floating {
         bottom: 0.5rem;
     }
@@ -4653,15 +4748,18 @@ dialog.confirmation[inert] {
         min-height: 0;
         overflow: visible;
         margin-top: 0;
-        margin-right: -0.375rem;
-        padding-right: 0.375rem;
+        transition: none;
+    }
+    .sidebar-files > :is(.sidebar-history, .storage) {
+        width: calc(100cqi - var(--scroll-clearance, 0px));
     }
 }
 @media (max-height: 480px) {
     header {
-        height: max(52px, var(--control-height));
+        height: var(--header-height, max(52px, var(--control-height)));
     }
     .workspace {
+        --header-height: max(52px, var(--control-height));
         --page-top: 0.375rem;
     }
     .workspace .titlebar {
@@ -4907,6 +5005,9 @@ dialog.confirmation[inert] {
 .folding-bar {
     flex: none;
     overflow: clip;
+}
+.folding-bar[inert] {
+    height: 0;
 }
 .folding-bar > div {
     display: flow-root;

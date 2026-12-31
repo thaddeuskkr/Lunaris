@@ -75,7 +75,7 @@ export function AuditLog() {
                     }}
                 />
                 {!!results?.items.length && (
-                    <ol aria-label="Audit events">
+                    <ol ref={fadeIn} aria-label="Audit events">
                         {results.items.map((row) => (
                             <li key={row.id}>
                                 <time dateTime={new Date(row.at * 1000).toISOString()}>
@@ -91,7 +91,9 @@ export function AuditLog() {
                     </ol>
                 )}
                 {busy ? (
-                    <p role="status">Loading events…</p>
+                    <p className="page-loading" role="status">
+                        Loading events…
+                    </p>
                 ) : error ? (
                     <LoadError retry={() => refresh((v) => v + 1)}>{error}</LoadError>
                 ) : results?.before ? (

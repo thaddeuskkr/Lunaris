@@ -1,3 +1,4 @@
+import { useChangeMotion } from './motion';
 import { queueJob } from './Jobs';
 import { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowUp, ArchiveRestore, Folder, File, TriangleAlert } from 'lucide-react';
@@ -123,15 +124,18 @@ export function ArchivePreview({
             wait(false);
         }
     }
+    const screen = useChangeMotion<HTMLDivElement>(
+        queued || result || (confirm ? 'confirm' : (info ?? error)),
+    );
     if (queued)
         return (
-            <div className="preview">
+            <div className="preview" ref={screen}>
                 <p role="status">Extraction queued. Check Transfers for progress.</p>
             </div>
         );
     if (!info || !entries?.length || result)
         return (
-            <div className="preview">
+            <div className="preview" ref={screen}>
                 <div className="media-info">
                     {result ? (
                         <>
@@ -150,7 +154,7 @@ export function ArchivePreview({
             </div>
         );
     return (
-        <div className="preview archive-view">
+        <div className="preview archive-view" ref={screen}>
             {confirm ? (
                 <form
                     className="extract-form"

@@ -94,7 +94,10 @@ await exercise('email', async ({ p, api, shot, url, vid, storage, makePage }) =>
         await shot(p, 'permissions');
         await button(dialog, 'Share').click();
         await dialog.getByText('Shared with Alex.').waitFor();
-        assert.equal(await dialog.locator('.share-success').innerText(), 'Shared with Alex.');
+        // WebKit reports empty innerText while the confirmation's parent is still zero-height.
+        await p.waitForFunction(
+            () => document.querySelector('.share-success')?.innerText === 'Shared with Alex.',
+        );
         await permissions.click();
         await dialog.getByRole('checkbox', { name: 'Move' }).check();
         await button(p, 'Save permissions').click();

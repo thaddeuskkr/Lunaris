@@ -199,6 +199,28 @@ await exercise('motion', async ({ p, url, vid, storage, shot }) => {
     await p.setViewportSize({ width: 390, height: 780 });
     await p.emulateMedia({ colorScheme: 'dark' });
     const drawer = button('Toggle sidebar');
+    await drawer.waitFor();
+    await settled();
+    const reverse = await drawer.evaluate(async (toggle) => {
+        const side = document.querySelector('#sidebar');
+        const shade = document.querySelector('.scrim');
+        const read = () => [side.getBoundingClientRect().left, +getComputedStyle(shade).opacity];
+        toggle.click();
+        await Promise.resolve();
+        for (const animation of [...side.getAnimations(), ...shade.getAnimations()]) {
+            if (animation instanceof CSSTransition) continue;
+            animation.pause();
+            animation.currentTime = 110;
+        }
+        const before = read();
+        side.querySelector('[aria-label="Close sidebar"]').click();
+        await Promise.resolve();
+        return [before, read()];
+    });
+    assert(reverse[0][0] < 0 && reverse[0][1] > 0 && reverse[0][1] < 1);
+    assert(Math.abs(reverse[0][0] - reverse[1][0]) < 1, 'Drawer jumped on reversal');
+    assert(Math.abs(reverse[0][1] - reverse[1][1]) < 0.02, 'Drawer backdrop flashed');
+    await settled();
     await drawer.click();
     await button('Close sidebar').waitFor();
     await settled();
@@ -283,9 +305,21 @@ await exercise('photo-motion', async ({ p, url, vid, storage }) => {
     await p.goto(url + '/drive/' + vid);
     const button = (name) => p.getByRole('button', { name, exact: true });
     await button('A.png').click();
-    const image = p.locator('.preview img');
+    const image = p.locator('.preview img:not([aria-hidden])');
     await image.evaluate((el) => el.decode());
     const original = await image.elementHandle();
+    await p.waitForFunction(() => !document.getAnimations().length);
+    const reused = await button('Back to files').evaluate(async (back) => {
+        const viewer = back.closest('.preview-layout');
+        const image = viewer.querySelector('.preview img');
+        back.click();
+        for (let i = 0; i < 30 && !viewer.inert; i++) await new Promise(requestAnimationFrame);
+        document.querySelector('.filename[title="A.png"]').click();
+        await new Promise(requestAnimationFrame);
+        return viewer.isConnected && !viewer.inert && viewer.querySelector('.preview img') === image;
+    });
+    assert(reused, 'Quickly reopening the same photo should reverse the exit in place');
+    await p.waitForFunction(() => !document.getAnimations().length);
     await button('Zoom in').click();
     const release = Promise.withResolvers();
     await p.route(
@@ -300,16 +334,30 @@ await exercise('photo-motion', async ({ p, url, vid, storage }) => {
         const requested = p.waitForRequest('**/files/*?preview');
         await button('Next file').click();
         await requested;
-        await p.waitForFunction(
-            () => getComputedStyle(document.querySelector('.preview img')).opacity === '0',
-        );
-        assert(await original.evaluate((el) => el.isConnected && el.alt === 'B.png'));
+        assert(await original.evaluate((el) => el.isConnected && el.ariaHidden === 'true' && el.alt === ''));
+        await p.locator('.outgoing-photo').waitFor({ state: 'detached' });
+        assert.equal(await image.getAttribute('alt'), 'B.png');
+        assert.equal(await image.evaluate((el) => getComputedStyle(el).opacity), '0');
         assert.equal(await button('Fit image').getAttribute('aria-description'), '100% of fit');
     } finally {
         release.resolve();
     }
     await image.evaluate((el) => el.decode());
     await p.waitForFunction(() => getComputedStyle(document.querySelector('.preview img')).opacity === '1');
+    const reversed = await button('Previous file').evaluate(async (previous) => {
+        const photo = document.querySelector('.preview img');
+        previous.click();
+        await Promise.resolve();
+        const backing = document.querySelector('.outgoing-photo');
+        document.querySelector('[aria-label="Next file"]').click();
+        await Promise.resolve();
+        return (
+            photo === backing &&
+            photo === document.querySelector('.preview img:only-child') &&
+            getComputedStyle(photo).opacity === '1'
+        );
+    });
+    assert(reversed, 'Reversing before the requested photo loads should preserve the original image');
     await button('Next file').click();
     await p.getByText('Unable to preview this file.', { exact: true }).waitFor();
     await button('Next file').click();
@@ -503,4 +551,221 @@ await exercise('workspace-motion', async ({ p, storage, url, vid }) => {
         await exit('Close view options', '.folding-bar');
         assert.deepEqual(await grid.boundingBox(), wide);
     }
+});
+
+await exercise('motion-interruptions', async ({ p, url, vid, storage }) => {
+    await mkdir(join(storage, 'Proofs'));
+    await writeFile(join(storage, 'Proofs', 'Notes.txt'), 'Proof notes');
+    for (let i = 0; i < 199; i++) await writeFile(join(storage, i + '.txt'), 'Example');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.goto(url + '/drive/' + vid);
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const settle = () => p.waitForFunction(() => !document.getAnimations().length);
+    const listing = p.getByRole('region', { name: 'Files', exact: true });
+    await listing.getByRole('button', { name: 'Proofs', exact: true }).waitFor();
+    for (const label of ['Grid view', 'List view']) {
+        await settle();
+        const counts = await button(label).evaluate(async (el) => {
+            el.click();
+            await Promise.resolve();
+            const listing = document.querySelector('.directory .listing');
+            return [listing.getAnimations().length, listing.getAnimations({ subtree: true }).length];
+        });
+        assert(
+            counts[0] && counts[1] < 10,
+            label + ' should animate the surface without animating every row',
+        );
+    }
+    await button('Go to folder').click();
+    await settle();
+    const closing = await button('Close path editor').evaluate(async (el) => {
+        const panel = el.closest('.path-entry');
+        el.click();
+        await Promise.resolve();
+        return panel.inert && panel.getAttribute('aria-hidden') === 'true' && panel.getAnimations().length;
+    });
+    assert(closing);
+    await p.locator('.path-entry').waitFor({ state: 'detached' });
+    assert(await button('Go to folder').evaluate((el) => el === document.activeElement));
+
+    const gate = Promise.withResolvers();
+    await p.route('**/files?*', async (route) => {
+        if (new URL(route.request().url()).searchParams.get('path') === 'Proofs') await gate.promise;
+        await route.continue();
+    });
+    try {
+        await listing.getByRole('button', { name: 'Proofs', exact: true }).click();
+        await listing.getByText('Loading…').waitFor();
+        await settle();
+    } finally {
+        gate.resolve();
+    }
+    await button('Notes.txt').waitFor();
+    assert(await listing.evaluate((el) => el.getAnimations().length), 'Rows arrived after the fade ended');
+    await button('Notes.txt').click();
+    await p.locator('.text-panel').waitFor();
+    await settle();
+    const exit = await p.locator('.preview-layout').evaluate(async (el) => {
+        const height = el.offsetHeight;
+        history.back();
+        for (let i = 0; i < 60 && el.isConnected; i++) {
+            await new Promise(requestAnimationFrame);
+            if (el.inert && +getComputedStyle(el).opacity < 1)
+                return (
+                    el.getAttribute('aria-hidden') === 'true' &&
+                    el.offsetHeight === height &&
+                    getComputedStyle(el).position === 'absolute'
+                );
+        }
+        return false;
+    });
+    assert(exit, 'The preview should fade above the restored folder');
+    await p.locator('.preview-layout').waitFor({ state: 'detached' });
+    assert(await button('Notes.txt').evaluate((el) => el === document.activeElement));
+
+    for (const width of [1320, 390]) {
+        await p.setViewportSize({ width, height: 815 });
+        await button('Actions for Notes.txt').click();
+        await settle();
+        const sizes = await p
+            .locator('.file-menu [aria-haspopup]')
+            .first()
+            .evaluate(async (el) => {
+                const panel = el.closest('.file-menu');
+                const height = () => panel.getBoundingClientRect().height;
+                const from = height();
+                el.click();
+                await Promise.resolve();
+                for (const animation of panel.getAnimations()) {
+                    animation.pause();
+                    animation.currentTime = 90;
+                }
+                const middle = height();
+                panel.querySelector('.menu-items button').click();
+                await Promise.resolve();
+                return [from, middle, height()];
+            });
+        assert(Math.abs(sizes[0] - sizes[1]) > 5, 'Submenu skipped resizing');
+        assert(Math.abs(sizes[1] - sizes[2]) < 1, 'Submenu jumped on reversal');
+        await settle();
+        if (width === 390) {
+            const sheet = p.locator('.file-menu');
+            const bounds = await sheet.evaluate(async (panel) => {
+                const shade = panel.nextElementSibling;
+                const height = () => panel.getBoundingClientRect().height;
+                const pause = () => {
+                    for (const animation of [...panel.getAnimations(), ...shade.getAnimations()]) {
+                        animation.pause();
+                        animation.currentTime = 85;
+                    }
+                };
+                panel.querySelector('[aria-haspopup]').click();
+                await Promise.resolve();
+                pause();
+                const middle = height();
+                shade.click();
+                await Promise.resolve();
+                pause();
+                const closing = height();
+                const dimmer = +getComputedStyle(shade).opacity;
+                const opacity = +getComputedStyle(panel).opacity;
+                document.querySelector('button[aria-label="Actions for Notes.txt"]').click();
+                await Promise.resolve();
+                return { middle, closing, opening: height(), dimmer, opacity };
+            });
+            assert(bounds.opacity > 0 && bounds.opacity < 1, 'Sheet did not animate out');
+            assert(Math.abs(bounds.dimmer - bounds.opacity) < 0.03, 'Backdrop moved ahead of the sheet');
+            assert(Math.abs(bounds.middle - bounds.closing) < 1, 'Closing a submenu changed its height');
+            assert(Math.abs(bounds.closing - bounds.opening) < 1, 'Sheet jumped on reopen');
+            await settle();
+            assert(Math.abs((await sheet.boundingBox()).height - sizes[0]) < 1, 'Sheet kept submenu height');
+        }
+        await p.keyboard.press('Escape');
+        await p.locator('.file-menu').waitFor({ state: 'detached' });
+    }
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await button('Go to folder').click();
+    await button('Close path editor').click();
+    assert.equal(await p.locator('.path-entry').count(), 0);
+    assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+});
+
+await exercise('settings-motion', async ({ p, url }) => {
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.goto(url + '/admin/appearance');
+    await p.locator('.workspace-sample').first().waitFor();
+    for (const page of ['branding', 'sign-in']) {
+        await p.waitForFunction(() => !document.getAnimations().length);
+        const moving = await p
+            .locator('#sidebar .admin-links a[href="/admin/' + page + '"]')
+            .evaluate(async (link) => {
+                link.click();
+                await new Promise(requestAnimationFrame);
+                return document.querySelector('.admin-content').getAnimations().length;
+            });
+        assert(moving, page + ' skipped its page transition');
+    }
+    const enable = p.getByLabel('Enable OpenID Connect');
+    await enable.check();
+    const provider = p
+        .locator('.field-reveal')
+        .filter({ has: p.getByPlaceholder('OpenID Connect', { exact: true }) });
+    await provider.waitFor();
+    await p.waitForFunction(() => !document.getAnimations().length);
+    const exit = await enable.evaluate(async (box) => {
+        const panel = document.querySelector('input[placeholder="OpenID Connect"]').closest('.field-reveal');
+        box.click();
+        await Promise.resolve();
+        return (
+            panel.inert && panel.querySelector('input').matches(':disabled') && panel.getAnimations().length
+        );
+    });
+    assert(exit, 'Exiting provider fields should stop accepting focus and validation immediately');
+    await provider.waitFor({ state: 'detached' });
+
+    await p.goto(url + '/settings/account');
+    const details = p.locator('details.line-password');
+    await details.scrollIntoViewIfNeeded();
+    for (const opening of [true, false]) {
+        const frames = await details.evaluate(async (el) => {
+            const sizes = [el.offsetHeight];
+            el.querySelector('summary').click();
+            const start = performance.now();
+            do {
+                sizes.push(el.offsetHeight);
+                await new Promise(requestAnimationFrame);
+            } while (performance.now() - start < 310);
+            return sizes;
+        });
+        const start = frames[0],
+            end = frames.at(-1);
+        const [low, high] = opening ? [start, end] : [end, start];
+        assert(
+            frames.some((h) => low < h && h < high),
+            'Missing intermediate height: ' + frames,
+        );
+        assert(
+            frames.every((h) => low <= h && h <= high),
+            'Details jumped outside their final bounds: ' + frames,
+        );
+    }
+    await p.setViewportSize({ width: 402, height: 714 });
+    await details.scrollIntoViewIfNeeded();
+    const sizes = await details.evaluate(async (el) => {
+        const summary = el.querySelector('summary');
+        const start = el.offsetHeight;
+        summary.click();
+        for (let i = 0; i < 10 && el.offsetHeight === start; i++) await new Promise(requestAnimationFrame);
+        const middle = el.offsetHeight;
+        summary.click();
+        await new Promise(requestAnimationFrame);
+        const reversed = el.offsetHeight;
+        await Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished));
+        return { start, middle, reversed, end: el.offsetHeight };
+    });
+    assert(sizes.middle > sizes.start && sizes.reversed <= sizes.middle + 1, JSON.stringify(sizes));
+    assert.equal(sizes.end, sizes.start);
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await details.locator('summary').click();
+    assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
 });

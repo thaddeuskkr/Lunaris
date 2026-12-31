@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, KeyRound, Plus } from 'lucide-react';
 import { api, message, type Profile } from './api';
 import { Button, LoadError, Select } from './controls';
+import { fadeIn } from './motion';
 import { useConfirmation } from './Confirmation';
 
 type Device = {
@@ -116,7 +117,7 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                 </div>
             ))}
             {secret ? (
-                <div className="stack my-4">
+                <div className="stack my-4" ref={fadeIn}>
                     <label>
                         App password
                         <input
@@ -150,7 +151,7 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                     </div>
                 </div>
             ) : (
-                <details className="app-password-create py-4">
+                <details className="app-password-create py-4" ref={fadeIn}>
                     <summary className="flex items-center gap-2">
                         <Plus />
                         Create app password

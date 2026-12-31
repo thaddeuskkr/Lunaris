@@ -1,10 +1,12 @@
+import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { usePresence } from './Reveal';
-import { DialogLayer } from './DialogLayer';
-import { arrive, fadeIn, useListingMotion } from './motion';
+import { DialogLayer, useLayerSession } from './DialogLayer';
+import { arrive, fadeIn, useListingMotion, useChangeMotion, preference } from './motion';
 import { WindowedRows, focusRow, recordFolderSize, refreshSizeOrder, useItemSize } from './Listing';
 import { FileLabel, type NameHint } from './FileLabel';
 export { FileLabel, nameHints } from './FileLabel';
 import {
+    isValidElement,
     type KeyboardEvent,
     type ComponentProps,
     type RefObject,
@@ -43,11 +45,11 @@ import {
     request,
     type Item,
 } from './api';
-import { Button, Icon } from './controls';
+import { Button, Icon, useMediaQuery } from './controls';
 import { FileIcon } from './ui';
 import { AccessSummary, LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
-import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, type Play } from './Media';
+import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo, type Play } from './Media';
 import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
 import { ArchivePreview, archiveType } from './ArchivePreview';
 import { TextPreview } from './TextPreview';
@@ -210,7 +212,7 @@ export function useSortedListing(
     const pending = sorting && loading && !items.length ? prior : undefined;
     const displayed = pending?.items ?? items;
     const windowed = (pending?.total ?? total) > 500;
-    const capture = useListingMotion(root, grid, location, displayed);
+    const capture = useListingMotion(root, grid, location, displayed, loading);
     useLayoutEffect(() => {
         if (!loading || !sorting) retain(undefined);
     }, [loading, location]);
@@ -534,6 +536,7 @@ export function Inspector({
     }, [items, path, name]);
     const files = useMemo(() => items.filter((x) => !x.Dir), [items]);
     const dirs = items.length - files.length;
+    const heading = useChangeMotion<HTMLDivElement>(single?.ID ?? (items.length || path));
     return (
         <ResizablePanel panel="details" resizable={docked}>
             <div className={back ? 'flex items-center gap-2' : 'between'}>
@@ -541,7 +544,7 @@ export function Inspector({
                 <h2>Details</h2>
                 {!back && <Icon label="Close details" icon={X} onClick={close} />}
             </div>
-            <div className="detail-heading">
+            <div ref={heading} className="detail-heading">
                 {single ? <FileIcon key={single.ID} item={single} read={read} /> : <Info />}
                 <h3>
                     {single?.Name ??
@@ -661,22 +664,54 @@ type ViewerProps = {
     save: (file: Item) => void;
     editMarkings: EditMarkings;
 };
+export function ViewerLayer({ children }: { children: ReactNode }) {
+    const reduced = useMediaQuery(preference.media);
+    // Keep the decoded photo and reverse its exit on an immediate reopen.
+    // Editors still get a fresh session so discarded drafts stay discarded.
+    const photo = isValidElement<ViewerProps>(children) && kind(children.props.file.Name, true) === 'image';
+    const session = useLayerSession(!!children, photo);
+    return session ? (
+        <AnimatePresence key={session} mode="popLayout" custom={reduced}>
+            {children}
+        </AnimatePresence>
+    ) : null;
+}
+
 export function Viewer({
+    ref,
     files,
     more,
     loading,
     error,
     ...props
 }: ViewerProps & {
+    ref?: ComponentProps<'div'>['ref'];
     files: Item[];
     more?: () => void;
     loading: boolean;
     error?: string;
 }) {
+    const present = useIsPresent();
     const list = usePreviewFiles();
     const canBrowse = files.length > 1 || !!more;
     return (
-        <div className="preview-layout">
+        <motion.div
+            ref={ref}
+            className="preview-layout"
+            inert={!present}
+            aria-hidden={!present || undefined}
+            initial={false}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.215, ease: [0.28, 0.21, 0.23, 1] }}
+            exit="close"
+            variants={{
+                close: (reduced: boolean) => ({
+                    opacity: 0,
+                    y: reduced ? 0 : 4,
+                    transition: { duration: reduced ? 0 : 0.185, ease: [0.28, 0.12, 0.35, 1] },
+                }),
+            }}
+        >
             <ViewerBody {...props} listButton={canBrowse && list.button} />
             <DialogLayer>
                 {canBrowse && list.mounted && (
@@ -691,7 +726,7 @@ export function Viewer({
                     />
                 )}
             </DialogLayer>
-        </div>
+        </motion.div>
     );
 }
 
@@ -721,6 +756,7 @@ function ViewerBody({
     const pair = original.Photo?.Pair;
     const file = alternate === original.ID && pair ? pair : original;
     const other = file === original ? pair : original;
+    const heading = useChangeMotion<HTMLHeadingElement>(file.ID);
     const zoom = useImageZoom(file.ID);
     const originalAllowed = file.shared?.download !== false;
     const [currentSize, measure] = useState<{ id: string; size: number }>();
@@ -732,7 +768,7 @@ function ViewerBody({
                     <small className="truncate">
                         {[volume, ...file.Path.split('/').slice(0, -1)].join(' / ')}
                     </small>
-                    <h1 aria-live="polite" aria-label={file.Name} title={file.Name}>
+                    <h1 ref={heading} aria-live="polite" aria-label={file.Name} title={file.Name}>
                         <FileLabel item={file} compact />
                     </h1>
                 </div>
@@ -790,9 +826,7 @@ function ViewerBody({
                 />
             )}
             {/* The preview and histogram are siblings for the same file. */}
-            {histogram && kind(file.Name, true) === 'image' && (
-                <Histogram key={'histogram:' + file.ID} file={file} />
-            )}
+            {kind(file.Name, true) === 'image' && <Histogram open={histogram} file={file} />}
             <DialogLayer>
                 {comparing && other && <Compare files={[file, other]} close={() => compare(false)} />}
             </DialogLayer>
@@ -897,7 +931,7 @@ export function Preview({
             ) : k === 'playlist' && play && !source ? (
                 <PlaylistPreview file={file} play={play} />
             ) : k === 'video' ? (
-                <video controls src={src} onError={mediaError} />
+                <SharedVideo src={src} onError={mediaError} />
             ) : k === 'text' && changed && !source ? (
                 <TextPreview key={file.ID} file={file} changed={changed} measure={measure} />
             ) : k === 'text' && !file.Size ? (

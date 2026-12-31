@@ -333,13 +333,20 @@ export function MarkingEditor({
                     {!canColour && ' · Read only'}
                 </small>
             )}
-            <div id={tagsID} hidden={viewer && !showTags}>
-                <FileTags
-                    guest={guest}
-                    key={String(first.SharedTags) + items.map((it) => it.ID).join('/')}
-                    items={items}
-                    edit={edit}
-                />
+            <div
+                id={tagsID}
+                className={viewer ? 'tag-editor' : undefined}
+                inert={viewer && !showTags}
+                aria-hidden={(viewer && !showTags) || undefined}
+            >
+                <div>
+                    <FileTags
+                        guest={guest}
+                        key={String(first.SharedTags) + items.map((it) => it.ID).join('/')}
+                        items={items}
+                        edit={edit}
+                    />
+                </div>
             </div>
         </section>
     );

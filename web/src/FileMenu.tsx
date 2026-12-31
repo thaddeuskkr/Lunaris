@@ -1,4 +1,4 @@
-import { play } from './motion';
+import { play, stop, useSizeMotion } from './motion';
 import { shortcuts } from './Shortcuts';
 import { Fragment, useLayoutEffect, useState, useRef, type MouseEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -71,7 +71,8 @@ function position(panel: HTMLElement, menu: Menu) {
     const edge = 8,
         gap = 5;
     panel.style.maxHeight = '';
-    const { width, height } = panel.getBoundingClientRect();
+    const width = panel.offsetWidth,
+        height = panel.offsetHeight;
     const maxLeft = innerWidth - width - edge;
     let left, top, available;
     if ('button' in menu) {
@@ -125,12 +126,24 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
     const parent = sub?.menu === menu && options.find(([name, , , visible]) => visible && name === sub.name);
     const nested = parent && Array.isArray(parent[2]) ? parent[2] : undefined;
     function back() {
+        measure(ref.current);
         returnFocus.current = sub?.name;
         setSub(undefined);
     }
     useLayoutEffect(() => {
-        if (inert) return;
         const panel = ref.current!;
+        if (inert) {
+            if (panel.dataset.side === 'sheet') {
+                // A closing submenu can still be changing height. Hold its
+                // current bounds until it disappears or opens again.
+                const height = panel.offsetHeight;
+                stop(panel, 'height');
+                panel.style.height = height + 'px';
+            }
+            return;
+        }
+        const closingHeight = panel.style.height;
+        panel.style.removeProperty('height');
         if (button && (!button.isConnected || button.disabled)) return close();
         // A quick reopen can reuse the panel while its exit transition is running.
         panel.removeAttribute('data-more');
@@ -140,16 +153,18 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
             groupLinks(menu);
             return;
         }
+        if (closingHeight && panel.dataset.side === 'sheet' && closingHeight !== panel.offsetHeight + 'px')
+            void play(panel, { height: [closingHeight, panel.offsetHeight + 'px'] }, 0.205);
         const controls = Array.from(panel.querySelectorAll<HTMLButtonElement>('.menu-items button'));
         if (nested || returnFocus.current) {
             const list = panel.querySelector<HTMLElement>('.menu-items')!;
             void play(
                 list,
                 {
-                    opacity: ['0.35', '1'],
+                    opacity: [panel.dataset.side === 'sheet' ? '0.08' : '0.35', '1'],
                     transform: [nested ? 'translateX(7px)' : 'translateX(-7px)', 'none'],
                 },
-                0.145,
+                0.19,
             );
         }
         const preferred =
@@ -186,6 +201,7 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
             window.removeEventListener('resize', close);
         };
     }, [menu, inert, !!nested, inline]);
+    const measure = useSizeMotion(!!nested);
     function dismiss(committed = false) {
         if (committed) finish();
         else close();
@@ -276,7 +292,10 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
                                     role="menuitem"
                                     tabIndex={-1}
                                     onClick={() => {
-                                        if (Array.isArray(run)) return setSub({ menu, name });
+                                        if (Array.isArray(run)) {
+                                            measure(ref.current);
+                                            return setSub({ menu, name });
+                                        }
                                         dismiss(true);
                                         run();
                                     }}
