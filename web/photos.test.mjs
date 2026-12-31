@@ -39,7 +39,7 @@ await exercise('photos', async ({ p, url, vid, storage, api, shot }) => {
             const aligned = await actions.evaluate((row) => {
                 const viewer = row.closest('.viewer');
                 const flags = row.querySelector('.photo-flags').getBoundingClientRect();
-                const tags = row.querySelector('[aria-expanded]').getBoundingClientRect();
+                const tags = row.querySelector('[aria-label="Tags"]').getBoundingClientRect();
                 if (Math.abs(flags.top - tags.top) > 1) return false;
                 const last = [...row.parentElement.children].findLast((el) => !el.hidden);
                 const preview = viewer.querySelector('.preview').getBoundingClientRect();
@@ -133,6 +133,9 @@ await exercise('photos', async ({ p, url, vid, storage, api, shot }) => {
     await capture('download');
     if (await btn('Dismiss notification').isVisible()) await btn('Dismiss notification').click();
     await capture('viewer');
+    const sharing = btn('Shared markings');
+    const tooltip = p.getByRole('tooltip');
+    assert.equal(await sharing.count(), 0);
     await btn('Tags').click();
     await p.getByText('Landscape', { exact: true }).waitFor();
     const input = p.getByPlaceholder('Add tags', { exact: true });
@@ -265,7 +268,17 @@ await exercise('photos', async ({ p, url, vid, storage, api, shot }) => {
 
     await p.goto(url + '/drive/' + vid);
     await btn('Harbour.jpg').click();
-    await p.getByText('Shared flags and colour labels', { exact: true }).waitFor();
+    await sharing.hover();
+    assert.equal(await tooltip.innerText(), 'Flags and colour labels are shared');
+    await p.mouse.move(1, 1);
+    await tooltip.waitFor({ state: 'hidden' });
+    // WebKit on macOS uses Option+Tab to include buttons.
+    const option = p.context().browser().browserType().name() === 'webkit' && process.platform === 'darwin';
+    await btn('Pick').press(option ? 'Alt+Shift+Tab' : 'Shift+Tab');
+    await tooltip.waitFor();
+    await p.keyboard.press('Escape');
+    await tooltip.waitFor({ state: 'hidden' });
+    assert(await sharing.isVisible());
     await btn('Pick').click();
     await btn('Red label').click();
     await btn('Tags').click();
@@ -280,10 +293,13 @@ await exercise('photos', async ({ p, url, vid, storage, api, shot }) => {
     await p.setViewportSize({ width: 320, height: 680 });
     await p.goto(url + '/drive/' + vid);
     await btn('Harbour.jpg').click();
-    await p.getByText('Shared flags and colour labels · Read only').waitFor();
+    await sharing.locator('.review-lock').waitFor();
+    await sharing.click();
+    assert.equal(await tooltip.innerText(), 'Flags and colour labels are shared · Read only');
     assert.equal(await btn('Pick').getAttribute('aria-pressed'), 'true');
     assert(await btn('Red label').isDisabled());
     await btn('Tags').click();
+    await tooltip.waitFor({ state: 'hidden' });
     await p.getByText('Team selects', { exact: true }).waitFor();
     assert.equal(await input.count(), 0);
     await capture('shared-reader');

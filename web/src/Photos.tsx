@@ -1,6 +1,6 @@
 import { arrive } from './motion';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Download, Flag, FlagOff, Plus, Tags, X } from 'lucide-react';
+import { Check, Download, Flag, FlagOff, Lock, Plus, Tags, Users, X } from 'lucide-react';
 import { colours, bytes, hasMarkings, markings, type Item, type FileMarks } from './api';
 import { Button, Icon, useFilePopover } from './controls';
 import './photos.css';
@@ -199,6 +199,75 @@ export function ViewerMarkings({ file, edit }: { file: Item; edit: EditMarkings 
     );
 }
 
+function SharedMarkingsHint({ label, readOnly }: { label: string; readOnly: boolean }) {
+    const { id, trigger, panel, open, show, close } = useFilePopover();
+    const timer = useRef<number>(undefined);
+    const cancel = () => clearTimeout(timer.current);
+    useLayoutEffect(() => cancel, []);
+    useLayoutEffect(() => {
+        if (!open) return;
+        // Consume Escape before the signed-in or guest viewer navigates away.
+        function escape(event: KeyboardEvent) {
+            if (event.key !== 'Escape') return;
+            event.preventDefault();
+            close();
+        }
+        window.addEventListener('keydown', escape, true);
+        window.addEventListener('scroll', close, true);
+        return () => {
+            window.removeEventListener('keydown', escape, true);
+            window.removeEventListener('scroll', close, true);
+        };
+    }, [open]);
+    return (
+        <div
+            className="review-sharing"
+            onPointerEnter={(e) => {
+                if (e.pointerType !== 'mouse') return;
+                cancel();
+                if (!open) timer.current = window.setTimeout(() => panel.current?.showPopover(), 300);
+            }}
+            onPointerLeave={(e) => {
+                if (e.pointerType !== 'mouse') return;
+                cancel();
+                // Allow the pointer to cross the gap to the tooltip.
+                if (open) timer.current = window.setTimeout(close, 150);
+            }}
+        >
+            <Button
+                ref={trigger}
+                className="icon-btn"
+                tone="quiet"
+                aria-label="Shared markings"
+                aria-describedby={id}
+                popoverTarget={id}
+                onPointerDown={cancel}
+                onFocus={(e) => {
+                    if (e.currentTarget.matches(':focus-visible')) panel.current?.showPopover();
+                }}
+                onBlur={close}
+            >
+                <Users />
+                {readOnly && <Lock className="review-lock" />}
+            </Button>
+            <div
+                ref={panel}
+                id={id}
+                popover="auto"
+                role="tooltip"
+                className="review-tooltip"
+                onBeforeToggle={(e) => {
+                    cancel();
+                    show(e.newState === 'open');
+                }}
+            >
+                {label}
+                {readOnly && ' · Read only'}
+            </div>
+        </div>
+    );
+}
+
 export function MarkingEditor({
     items,
     edit,
@@ -255,6 +324,16 @@ export function MarkingEditor({
                 </div>
             )}
             <div className="photo-actions">
+                {viewer && (guest || first.SharedFlags) && (
+                    <SharedMarkingsHint
+                        key={items[0].ID || items[0].Path}
+                        label={
+                            (photos ? 'Flags and colour labels' : 'Colour labels') +
+                            (guest ? ' are shared with the sender' : ' are shared')
+                        }
+                        readOnly={!canColour}
+                    />
+                )}
                 {photos && (
                     <div className="photo-flags" role="group" aria-label={'Photo flag · ' + shared}>
                         {labels.map(([flag, Glyph, key]) => {
@@ -325,12 +404,6 @@ export function MarkingEditor({
                         : 'Write access required to edit shared ' +
                           (photos ? 'flags and colour labels' : 'colour labels') +
                           '.'}
-                </small>
-            )}
-            {viewer && (guest || first.SharedFlags) && (
-                <small className="shared-review">
-                    {guest ? 'Markings are shared with the sender.' : 'Shared flags and colour labels'}
-                    {!canColour && ' · Read only'}
                 </small>
             )}
             <div

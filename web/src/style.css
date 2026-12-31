@@ -956,7 +956,8 @@ aside > .panel-resize {
     border-top: 1px solid var(--edge);
     padding-block: 0.25rem;
 }
-.sidebar-tooltip {
+.sidebar-tooltip,
+.review-tooltip {
     position: fixed;
     z-index: 30;
     width: max-content;

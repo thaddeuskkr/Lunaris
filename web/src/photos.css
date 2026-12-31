@@ -175,6 +175,52 @@
 .photo-actions .btn.compact {
     padding-inline: 0.65rem;
 }
+@container (width > 36rem) {
+    .review-sharing {
+        margin-inline-end: -0.75rem;
+    }
+}
+.review-sharing .btn {
+    position: relative;
+    color: var(--muted);
+}
+.review-sharing .btn:is(:hover, :focus-visible),
+.review-sharing:has(:popover-open) .btn {
+    color: var(--ink);
+    background: var(--hover);
+}
+.review-lock {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 0.875rem;
+    height: 0.875rem;
+    padding: 1px;
+    border-radius: 0.2rem;
+    background: var(--paper);
+    stroke-width: 2.5;
+}
+.review-tooltip {
+    margin: 0;
+    border: 0;
+    inset: var(--offset) auto auto;
+    left: clamp(min(50vw, 12.75rem), var(--anchor) - var(--compact-height) / 2, max(50vw, 100vw - 12.75rem));
+    translate: -50% 0;
+    text-wrap: balance;
+}
+.review-tooltip[data-above] {
+    inset-block: auto var(--offset);
+}
+.review-sharing ~ .btn {
+    position: relative;
+}
+.review-sharing ~ .btn::before {
+    content: '';
+    position: absolute;
+    left: -0.5rem;
+    height: 1.25rem;
+    border-left: 1px solid var(--stroke);
+}
 .photo-actions .btn:is([aria-pressed='true'], [aria-expanded='true']) {
     background: var(--focus);
     color: var(--link);
@@ -310,8 +356,29 @@
     .viewer-review .photo-flags {
         gap: 0;
     }
+    .review-sharing ~ .btn::before {
+        left: -2px;
+    }
 }
-/* Eight 44px targets and two gaps fit on one row at 360px. */
+/* Eight 44px targets plus gaps need 360px. Sharing adds a ninth target and a gap. */
+@container (width < 408px) {
+    .viewer-review .photo-actions:has(.review-sharing + .photo-flags) {
+        reading-flow: flex-visual;
+        .photo-colours {
+            order: 3;
+            width: 100%;
+        }
+        @container (width >= 18.5rem) {
+            .btn.compact {
+                width: auto;
+                padding-inline: 0.5rem;
+            }
+            .btn span {
+                display: inline;
+            }
+        }
+    }
+}
 @container (width < 360px) {
     .viewer-review .photo-actions {
         reading-flow: flex-visual;
@@ -322,11 +389,11 @@
     }
 }
 @container (15rem <= width < 360px) {
-    .viewer-review .photo-actions .btn {
+    .viewer-review .photo-actions:not(:has(.review-sharing + .photo-flags)) .btn.compact {
         width: auto;
         padding-inline: 0.5rem;
     }
-    .viewer-review .photo-actions .btn span {
+    .viewer-review .photo-actions:not(:has(.review-sharing + .photo-flags)) .btn span {
         display: inline;
     }
 }
