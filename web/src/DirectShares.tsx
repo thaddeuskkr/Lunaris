@@ -20,7 +20,7 @@ import { fadeIn, play } from './motion';
 import type { Workspace } from './navigation';
 import { useConfirmation } from './Confirmation';
 
-type Person = { name: string; username: string; email: string };
+type Person = { name: string; username: string; email: string; picture?: string };
 type Match = Person & { id: string };
 export type Grant = {
     favourite?: boolean;
@@ -44,7 +44,7 @@ function account(person: Person) {
 function PersonLabel({ person }: { person: Person }) {
     return (
         <>
-            <Avatar name={person.name} />
+            <Avatar name={person.name} picture={person.picture} lazy />
             <span className="min-w-0 flex-1">
                 <strong className="block wrap-anywhere">
                     <bdi>{person.name}</bdi>
@@ -618,7 +618,7 @@ export function SharePeople({
     const single = items.length === 1 || !!via;
     const item = items[0]?.ID;
     const sent = useShares<Sent>(
-        single ? '/direct-shares' + params({ sent: '1', ...(via ? { via } : { item }) }) : '',
+        single ? '/direct-shares' + params({ sent: '1', pictures: '1', ...(via ? { via } : { item }) }) : '',
     );
     const [chosen, choose] = useState<(Match & { rights: number })[]>([]);
     const [query, search] = useState('');
@@ -633,7 +633,7 @@ export function SharePeople({
         if (!term) return;
         const controller = new AbortController();
         const timer = setTimeout(() => {
-            api<Match[]>('/share-users', { item, via, query: term }, 'POST', controller.signal)
+            api<Match[]>('/share-users?pictures=1', { item, via, query: term }, 'POST', controller.signal)
                 .then((rows) => {
                     if (!controller.signal.aborted) setResults(rows);
                 })

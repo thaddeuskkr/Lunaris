@@ -39,14 +39,29 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await field.fill('rea');
     const match = dialog.getByRole('option', { name: /reader/ });
     await match.waitFor();
+    assert.equal(await match.locator('.avatar').innerText(), 'R');
     await shot(p, 'results');
     if (process.env.SHOTS) await dialog.screenshot({ path: join(process.env.SHOTS, 'share-dialog.png') });
     await field.press('Escape');
     assert.equal(await field.inputValue(), '');
+    // Supply a local image for the same result to check selection and referrer handling.
+    await p.route(
+        '**/api/v1/share-users?pictures=1',
+        async (route) => {
+            const response = await route.fetch();
+            const people = await response.json();
+            people[0].picture = '/moon.svg';
+            await route.fulfill({ response, json: people });
+        },
+        { times: 1 },
+    );
     await field.fill('reader@example.test');
-    await match.waitFor();
+    const photo = match.locator('img.avatar');
+    await photo.evaluate((img) => img.decode());
+    assert.equal(await photo.getAttribute('referrerpolicy'), 'no-referrer');
     await field.press('Enter');
     await button('Remove reader').waitFor();
+    await dialog.locator('.person-access img.avatar').evaluate((img) => img.decode());
     const [above, below] = await dialog.evaluate((el) => {
         const box = (selector) => el.querySelector(selector).getBoundingClientRect();
         const name = box('.person-access .person-option > span.min-w-0');
@@ -77,12 +92,17 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
         assert(middle > 0 && middle < open, 'permission editor jumped to its final height');
     }
     await editor.waitFor({ state: 'detached' });
+    // WebKit updates existing media queries on the next rendering cycle.
+    const reduced = await p.evaluateHandle(() => matchMedia('(prefers-reduced-motion: reduce)'));
     await p.emulateMedia({ reducedMotion: 'reduce' });
+    await p.waitForFunction((query) => query.matches, reduced);
     await permissions.press('Enter');
     assert(await editor.evaluate((el) => el.offsetHeight > 0 && !el.getAnimations().length));
     await permissions.press('Space');
     await editor.waitFor({ state: 'detached' });
     await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.waitForFunction((query) => !query.matches, reduced);
+    await reduced.dispose();
     await button('Public link').click();
     await button('Create public link').waitFor();
     const protect = dialog.getByLabel('Require a password');
@@ -92,7 +112,9 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await button('Remove reader').waitFor();
     await dialog.getByRole('button', { name: 'Share', exact: true }).click();
     await dialog.getByText('Shared with reader.').waitFor();
-    assert.equal(await dialog.locator('.share-success').innerText(), 'Shared with reader.');
+    await p.waitForFunction(
+        () => document.querySelector('.share-success')?.innerText === 'Shared with reader.',
+    );
     await button('Remove access for reader').waitFor();
     await shot(p, 'shared');
     assert.equal((await api('shares')).length, 0);

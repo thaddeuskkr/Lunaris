@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 )
 
@@ -131,10 +130,6 @@ func (s *Server) adminRoutes() {
 			}
 			delete(v, "config")
 		}
-		var origins []string
-		if r.URL.Query().Get("pictures") == "1" {
-			origins = s.pictureOrigins(u)
-		}
 		defaultLimit := s.settings.Load().DefaultStorageLimit
 		users := s.rows(`SELECT u.id,u.name,coalesce(p.username,'') username,e.email,p.picture,u.admin,u.disabled,u.subject IS NOT NULL oidc,l.bytes storageLimit,coalesce(x.base,'') personalBase,coalesce(x.custom,0) personalOverride,h.vid IS NOT NULL hasHome,coalesce(b.upload,0) uploadLimit,coalesce(b.download,0) downloadLimit,`+effectiveLimit+` effectiveLimit
  FROM users u LEFT JOIN home_locations x ON x.uid=u.id LEFT JOIN homes h ON h.uid=u.id
@@ -143,11 +138,8 @@ func (s *Server) adminRoutes() {
 			if row["email"] == nil {
 				delete(row, "email")
 			}
-			picture, _ := row["picture"].(string)
-			if len(origins) == 0 || !slices.Contains(origins, pictureOrigin(picture)) {
-				delete(row, "picture")
-			}
 		}
+		s.filterPictures(r, u, users)
 		respond(w, object{"users": users, "defaultStorageLimit": defaultLimit, "personalBase": s.personalBase(), "storageBase": s.Config.StorageBase,
 			"groups": s.rows("SELECT g.*,l.bytes storageLimit FROM groups g LEFT JOIN group_limits l ON l.gid=g.id ORDER BY name"), "members": s.rows("SELECT * FROM members"),
 			"volumes": volumes, "grants": s.rows("SELECT * FROM grants")})

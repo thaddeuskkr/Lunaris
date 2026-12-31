@@ -166,6 +166,7 @@ func (s *Server) emailRoutes() {
 		defer s.wg.Done()
 		timer := time.NewTicker(30 * time.Second)
 		defer timer.Stop()
+		var photo mailPhoto
 		for {
 			select {
 			case <-s.stop:
@@ -173,7 +174,7 @@ func (s *Server) emailRoutes() {
 			case <-s.mailWake:
 			case <-timer.C:
 			}
-			if s.deliverMail() {
+			if s.deliverMail(&photo) {
 				s.signalMail()
 			}
 		}
@@ -202,7 +203,7 @@ func enqueueMail(t *sql.Tx, cfg mailSettings, batch, id, kind string) bool {
 	return n > 0
 }
 
-func (s *Server) deliverMail() (more bool) {
+func (s *Server) deliverMail(photo *mailPhoto) (more bool) {
 	defer func() {
 		if e := recover(); e != nil {
 			s.audit("", "Email queue error", "")
@@ -218,24 +219,32 @@ func (s *Server) deliverMail() (more bool) {
 	if !cfg.Enabled {
 		return false
 	}
-	var to string
+	var to, picture string
 	var attempts int
 	var share shareNotification
 	settings := s.settings.Load()
-	err = s.db.QueryRow(`SELECT a.email,sender.name,f.path,d.identity LIKE 'dir:%',d.id,m.kind,m.attempts,count(*) OVER()
+	err = s.db.QueryRow(sharePeople+`SELECT a.email,sender.name,coalesce(sender.picture,''),f.path,d.identity LIKE 'dir:%',d.id,m.kind,m.attempts,count(*) OVER()
  FROM share_mail m JOIN direct_shares d ON m.share=d.id JOIN files f ON f.id=d.fid
  JOIN delivery_addresses a ON a.uid=d.recipient JOIN users b ON b.id=d.uid JOIN users r ON r.id=d.recipient
  LEFT JOIN direct_shares parent ON parent.id=d.via
- JOIN users sender ON sender.id=CASE WHEN m.kind='transfer' THEN d.uid ELSE coalesce(parent.recipient,d.uid) END
- WHERE m.batch=? AND b.disabled=0 AND r.disabled=0 AND sender.disabled=0 AND (?=0 OR (b.subject IS NOT NULL AND r.subject IS NOT NULL AND sender.subject IS NOT NULL)) LIMIT 1`, batch, settings.OIDC.Only).
-		Scan(&to, &share.from, &share.path, &share.folder, &share.id, &share.kind, &attempts, &share.total)
+ JOIN people sender ON sender.id=CASE WHEN m.kind='transfer' THEN d.uid ELSE coalesce(parent.recipient,d.uid) END
+ WHERE m.batch=? AND b.disabled=0 AND r.disabled=0 AND sender.disabled=0 AND (?=0 OR (b.subject IS NOT NULL AND r.subject IS NOT NULL AND sender.oidc)) LIMIT 1`, batch, settings.OIDC.Only).
+		Scan(&to, &share.from, &picture, &share.path, &share.folder, &share.id, &share.kind, &attempts, &share.total)
 	if err == sql.ErrNoRows {
 		run(s.db, "DELETE FROM share_mail WHERE batch=?", batch)
 		return true
 	}
 	check(err)
 	if emailAddress(to) {
-		data := cfg.message(to, settings.Appearance, share.content(cfg.Site))
+		avatar, fetched := photo.load(settings.OIDC.Issuer, picture)
+		if fetched {
+			// A grant may have been revoked while the provider was responding.
+			// Re-read the queue and recipient before sending.
+			return true
+		}
+		content := share.content(cfg.Site)
+		content.photo = avatar
+		data := cfg.message(to, settings.Appearance, content)
 		for _, h := range cfg.Servers {
 			select {
 			case <-s.stop:

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -23,7 +24,7 @@ func claimText(claims object, key string) string {
 	return text
 }
 
-// The browser loads the picture directly, without a server-side URL fetch.
+// The browser loads profile photos directly. Email has a narrower allowlist.
 var pictureHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]+)?$`)
 
 func pictureOrigin(raw string) string {
@@ -66,21 +67,37 @@ func (s *Server) accountProfile(u *user) {
 	}
 }
 
-// A member's picture claim must never add a new host to an administrator's
+// Another member's picture claim must never add a new host to the viewer's
 // image policy. Trust the configured issuer and the viewer's own photo host.
 func (s *Server) pictureOrigins(u user) []string {
-	s.accountProfile(&u)
+	if u.ID == "" {
+		return nil
+	}
+	if u.OIDC {
+		s.accountProfile(&u)
+	}
 	var origins []string
 	own := pictureOrigin(u.Picture)
 	if own != "" {
 		origins = append(origins, own)
 	}
-	if u.Admin {
-		if issuer := pictureOrigin(s.settings.Load().OIDC.Issuer); issuer != "" && issuer != own {
-			origins = append(origins, issuer)
-		}
+	if issuer := pictureOrigin(s.settings.Load().OIDC.Issuer); issuer != "" && issuer != own {
+		origins = append(origins, issuer)
 	}
 	return origins
+}
+
+func (s *Server) filterPictures(r *http.Request, u user, people []object) {
+	var origins []string
+	if r.URL.Query().Get("pictures") == "1" {
+		origins = s.pictureOrigins(u)
+	}
+	for _, person := range people {
+		picture, _ := person["picture"].(string)
+		if len(origins) == 0 || picture == "" || !slices.Contains(origins, pictureOrigin(picture)) {
+			delete(person, "picture")
+		}
+	}
 }
 
 func (s *Server) allowProfilePicture(w http.ResponseWriter, u user) {

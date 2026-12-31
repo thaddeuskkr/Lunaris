@@ -265,6 +265,8 @@ For `GET /downloads/{id}` and both public download routes, a request accepting `
 
 Use an account session. App passwords cannot search accounts or use direct shares. The browser inbox is `/shared`. Each item opens at `/shared/{id}`. The share ID identifies a grant and grants no access on its own.
 
+Append `pictures=1` to the query string of `POST /share-users` or `GET /direct-shares` to request an optional `picture` URL on each search result or grant's `person`. The host must match the configured OIDC issuer's origin or the signed-in viewer's own profile photo origin. Load pictures without a referrer and show the person's initial when a picture is missing or fails to load.
+
 Each grant has a `rights` mask. View (1) includes downloading. Add Edit (2), Move (4), Delete (8), Share (16) and folder-only Upload (32) independently. Upload alone is the only valid mask without View. The one-time upgrade adds Upload to existing folder Edit grants, including delegated grants. These bits are separate from volume and public link permissions. The sender needs List, Read and Share on each target. Upload additionally requires Write, Edit requires Write and Delete, Move requires Write and Move, and Delete requires Delete. Folder rules and current permissions apply on every operation.
 
 - `POST /share-users` takes `{"item":"file-or-folder-id","query":"alex"}`. Search matches usernames, display names and emails, including substrings from two characters. Returns up to 12 other active accounts as `{id,name,username,email}`.

@@ -175,3 +175,39 @@ func TestDirectSharePrivateFolder(t *testing.T) {
 		t.Fatal("account removal kept the grant")
 	}
 }
+
+func TestSharePictures(t *testing.T) {
+	f := setup(t)
+	c := *f.s.settings.Load()
+	c.OIDC.Issuer = "https://id.example/tenant"
+	f.s.settings.Store(&c)
+	create := func(name, picture string) string {
+		return f.s.syncIdentity("subject-"+name, oidcProfile{Name: name, Picture: picture}, nil)
+	}
+	viewer := create("Viewer", "https://cdn.example/viewer")
+	ids := []string{
+		create("Recipient One", "https://id.example/one"),
+		create("Recipient Two", "https://cdn.example/two"),
+		create("Recipient Three", "https://other.example/three"),
+	}
+	check(os.WriteFile(f.file("report.txt"), []byte("hello"), 0600))
+	via := f.shareItem(f.vid, viewer, directView|directDelegate)
+	run(f.s.db, "UPDATE sessions SET uid=? WHERE id=?", viewer, digest(f.cookie))
+
+	search := object{"via": via, "query": "recipient"}
+	people := f.call("POST", "share-users?pictures=1", search, 200).Body.String()
+	f.call("POST", "direct-shares", object{"via": via, "recipients": ids}, 200)
+	sent := "direct-shares?sent=1&via=" + via
+	grants := f.call("GET", sent+"&pictures=1", nil, 200).Body.String()
+	for _, result := range []string{people, grants} {
+		if !strings.Contains(result, `"picture":"https://id.example/one"`) || !strings.Contains(result, `"picture":"https://cdn.example/two"`) || strings.Contains(result, "other.example") {
+			t.Fatalf("unexpected shared pictures: %s", result)
+		}
+	}
+	if strings.Contains(f.call("GET", sent, nil, 200).Body.String(), `"picture"`) ||
+		strings.Contains(f.call("POST", "share-users", search, 200).Body.String(), `"picture"`) {
+		t.Fatal("pictures should be opt-in")
+	}
+	run(f.s.db, "UPDATE direct_shares SET rights=? WHERE id=?", directView, via)
+	f.call("POST", "share-users?pictures=1", search, 403)
+}

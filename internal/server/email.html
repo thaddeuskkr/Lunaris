@@ -44,7 +44,7 @@
       .sheet { background-color: #1d202b !important; border-color: #303545 !important; }
       .ink { color: #f5f6fc !important; }
       .muted { color: #b9c0d4 !important; }
-      .button, .art { background-color: {{.Dark.Fill}} !important; color: {{.Dark.Ink}} !important; }
+      .button, .art, .avatar { background-color: {{.Dark.Fill}} !important; color: {{.Dark.Ink}} !important; }
       .file .top, .files .top { border-top-color: #1d202b; }
       .files { box-shadow: -5px 4px 0 #1d202b, -9px 8px 0 {{.Dark.Fill}}; }
     }
@@ -63,14 +63,25 @@
             {{if eq .Icon "test"}}&#10003;{{else}}<div class="top"></div><div class="bottom"></div>{{end}}
           </div>
           <h1 class="ink title" dir="auto" style="margin:0;color:#1a2033;font-size:28px;line-height:35px;font-weight:700;letter-spacing:-0.5px">{{.Title}}</h1>
-          <p class="muted" style="margin:10px 0 0;color:#566078;font-size:16px;line-height:24px">{{.Summary}}</p>
           {{if .Link}}
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:14px auto 0;max-width:100%">
+            <tr>
+              <td width="32" valign="middle" aria-hidden="true">
+                <div class="avatar" style="width:32px;height:32px;border-radius:50%;background-color:{{.Light.Fill}};color:{{.Light.Ink}};font-size:15px;line-height:32px;text-align:center;font-weight:600">
+                  {{if .PhotoID}}<img src="cid:{{.PhotoID}}" alt="{{.Initial}}" width="32" height="32" style="display:block;border:0;border-radius:50%">{{else}}{{.Initial}}{{end}}
+                </div>
+              </td>
+              <td class="muted" align="left" valign="middle" style="padding-left:10px;color:#566078;font-size:16px;line-height:23px;word-break:break-word">{{.Summary}}</td>
+            </tr>
+          </table>
           <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 0">
             <tr><td class="button" align="center" style="background-color:{{.Light.Fill}};border-radius:9px;mso-padding-alt:13px 28px">
               <a class="button" href="{{.Link}}" style="display:inline-block;padding:13px 28px;border-radius:9px;background-color:{{.Light.Fill}};color:{{.Light.Ink}};font-size:16px;line-height:22px;font-weight:600;text-decoration:none">{{.Action}}</a>
             </td></tr>
           </table>
           <p class="muted" style="margin:18px 0 0;color:#566078;font-size:14px;line-height:21px">{{.Hint}}</p>
+          {{else}}
+          <p class="muted" style="margin:10px 0 0;color:#566078;font-size:16px;line-height:24px">{{.Summary}}</p>
           {{end}}
         </td></tr>
         {{if .Link}}

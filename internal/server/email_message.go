@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 //go:embed email.html
@@ -32,8 +34,9 @@ type shareNotification struct {
 // Both alternatives use the same content and signed-in destination. Only the
 // basename of a single item, never the drive or parent path, goes into mail.
 type emailContent struct {
-	Subject, Title, Summary string
-	Icon, Action, Link      string
+	Subject, Title, Summary     string
+	Icon, Action, Link, Initial string
+	photo                       []byte
 }
 
 func (s shareNotification) content(site string) emailContent {
@@ -42,35 +45,26 @@ func (s shareNotification) content(site string) emailContent {
 	if s.folder {
 		item = "folder"
 	}
+	first, _ := utf8.DecodeRuneInString(s.from)
+	content := emailContent{Title: path.Base(s.path), Icon: item, Link: inbox, Initial: string(unicode.ToUpper(first))}
 	switch {
 	case s.kind == "transfer":
-		return emailContent{
-			Subject: "Ownership transfer requested",
-			Title:   path.Base(s.path),
-			Summary: s.from + " wants to transfer ownership of this " + item + " to you.",
-			Icon:    item,
-			Action:  "Review request",
-			Link:    inbox,
-		}
+		content.Subject = "Ownership transfer requested"
+		content.Summary = s.from + " wants to transfer ownership of this " + item + " to you."
+		content.Action = "Review request"
 	case s.total > 1:
-		return emailContent{
-			Subject: "New shared items",
-			Title:   fmt.Sprintf("%d files", s.total),
-			Summary: s.from + " shared these files with you.",
-			Icon:    "files",
-			Action:  "View shared files",
-			Link:    inbox,
-		}
+		content.Subject = "New shared items"
+		content.Title = fmt.Sprintf("%d files", s.total)
+		content.Summary = s.from + " shared these files with you."
+		content.Icon = "files"
+		content.Action = "View shared files"
 	default:
-		return emailContent{
-			Subject: "An item was shared with you",
-			Title:   path.Base(s.path),
-			Summary: s.from + " shared this " + item + " with you.",
-			Icon:    item,
-			Action:  "Open " + item,
-			Link:    inbox + "/" + s.id,
-		}
+		content.Subject = "An item was shared with you"
+		content.Summary = s.from + " shared this " + item + " with you."
+		content.Action = "Open " + item
+		content.Link += "/" + s.id
 	}
+	return content
 }
 
 func testEmail(a Appearance) emailContent {
@@ -106,9 +100,9 @@ func buttonAccent(hex string) emailAccent {
 func (c mailSettings) message(to string, a Appearance, content emailContent) []byte {
 	view := struct {
 		emailContent
-		App, Hint   string
-		Orbit       bool
-		Light, Dark emailAccent
+		App, Hint, PhotoID string
+		Orbit              bool
+		Light, Dark        emailAccent
 	}{
 		emailContent: content,
 		App:          cmp.Or(a.AppName, "Lunaris"),
@@ -128,21 +122,30 @@ func (c mailSettings) message(to string, a Appearance, content emailContent) []b
 	fmt.Fprintf(&b, "From: %s\r\nTo: <%s>\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\n",
 		from, to, mime.QEncoding.Encode("UTF-8", view.Subject), time.Now().Format(time.RFC1123Z), token(), c.From[strings.LastIndex(c.From, "@")+1:])
 	fmt.Fprintf(&b, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", parts.Boundary())
-	part := func(typ string) *quotedprintable.Writer {
-		w, err := parts.CreatePart(textproto.MIMEHeader{
+	part := func(parent *multipart.Writer, typ string) *quotedprintable.Writer {
+		w, err := parent.CreatePart(textproto.MIMEHeader{
 			"Content-Type":              {typ + "; charset=utf-8"},
 			"Content-Transfer-Encoding": {"quoted-printable"},
 		})
 		check(err)
 		return quotedprintable.NewWriter(w)
 	}
-	text := part("text/plain")
+	text := part(parts, "text/plain")
 	_, err := text.Write([]byte(plain))
 	check(err)
 	check(text.Close())
-	html := part("text/html")
+	body := parts
+	if len(content.photo) != 0 {
+		view.PhotoID = token() + "@lunaris"
+		body = relatedHTML(parts)
+	}
+	html := part(body, "text/html")
 	check(emailTemplate.Execute(html, view))
 	check(html.Close())
+	if body != parts {
+		writeMailPhoto(body, view.PhotoID, content.photo)
+		check(body.Close())
+	}
 	check(parts.Close())
 	return b.Bytes()
 }

@@ -218,7 +218,7 @@ Open a shared volume to grant each user or group any combination of List, Read, 
 
 Select your name or photo at the bottom of the sidebar and choose **Settings**. This opens **My account** at `/settings/account`, where you can review your sessions, revoke other sessions or change a local password. For OpenID Connect accounts, **My account** shows the sign-in provider and the username it supplies, when available. **Sharing**, **Transfer settings** and **Keyboard shortcuts** are also available in personal settings. For colour mode, open **Appearance** directly under your name. Use **Back to files** to return to your current folder. You can also sign out directly from the sidebar menu. Signing out, revoking sessions and changing a password each open a confirmation dialog. Sign-out warns you about unsaved changes and transfers running in the tab.
 
-**Administration → Users** shows profile photos from the sign-in provider or the same origin as your own profile photo. Other accounts and photos that fail to load show an initial.
+**Administration → Users** and the **Share** dialog show profile photos from the sign-in provider or the same origin as your own profile photo. Other accounts and photos that fail to load show an initial.
 
 Administrators can revoke all sessions for a user or disable an account. Review the affected account and the consequences before confirming either action. Removing an account or group and changing administrator access also require confirmation. Authorization is evaluated on requests. Revoking a session does not interrupt bytes already streaming in a response.
 
@@ -241,7 +241,9 @@ Use **Administration → Users → Email for sharing** to set a local account's 
 
 Save the configuration and use **Send test** before enabling notifications. Test messages and notifications include HTML and plain-text versions. The HTML uses your application name and accent colours, supports dark mode in compatible mail apps and loads no remote images.
 
-Turn on **Email people when items are shared** and save. Each new direct share or ownership request queues a notification for each recipient with a usable address. A single share opens the item. For several files or an ownership request, the link opens **Shared with me**. Recipients must sign in. Messages contain no attachments or public access tokens.
+Turn on **Email people when items are shared** and save. Each new direct share or ownership request queues a notification for each recipient with a usable address. A single share opens the item. For several files or an ownership request, the link opens **Shared with me**. Recipients must sign in. Messages contain no shared file contents or public access tokens.
+
+Sharing emails show the sender’s photo when Lunaris can read it directly from the configured OIDC issuer’s origin without credentials or redirects. Lunaris embeds a small thumbnail with the metadata removed. If the photo is unavailable or hosted elsewhere, the message shows the sender’s initial.
 
 Sharing works when email is unavailable. Lunaris tries the servers in order and retries failed batches after roughly 1, 4 and 16 minutes. Check **Delivery queue** to retry failures. Turning notifications off clears outstanding mail.
 

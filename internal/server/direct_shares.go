@@ -108,7 +108,7 @@ const sharePeople = `WITH people AS (
  SELECT u.id,u.disabled,u.subject IS NOT NULL oidc,
  CASE WHEN instr(u.name,'@') OR instr(u.subject,char(0)||u.name) THEN 'Account '||substr(u.id,1,8) ELSE u.name END name,
  CASE WHEN instr(p.username,'@') THEN '' ELSE coalesce(p.username,'') END username,
- coalesce(e.email,'') email,CASE WHEN instr(u.name,'@') THEN u.name END address,p.username handle
+ coalesce(e.email,'') email,p.picture,CASE WHEN instr(u.name,'@') THEN u.name END address,p.username handle
  FROM users u LEFT JOIN oidc_profiles p ON p.uid=u.id LEFT JOIN delivery_addresses e ON e.uid=u.id) `
 
 // Require sharing authority before exposing account names and addresses.
@@ -123,11 +123,13 @@ func (s *Server) shareUsers(w http.ResponseWriter, r *http.Request, u user) {
 	} else {
 		s.linkedItem(u, in.Item, List|Read|Share)
 	}
-	respond(w, s.rows(sharePeople+`SELECT id,name,username,email FROM people
+	people := s.rows(sharePeople+`SELECT id,name,username,email,picture FROM people
  WHERE id<>?1 AND id<>?4 AND disabled=0 AND (?2=0 OR oidc=1) AND
  (email=?3 COLLATE NOCASE OR address=?3 COLLATE NOCASE OR handle=?3 COLLATE NOCASE OR name=?3 COLLATE NOCASE OR
  (length(?3)>=2 AND (instr(lower(name),lower(?3)) OR instr(lower(username),lower(?3)) OR instr(lower(email),lower(?3)))))
- ORDER BY email=?3 COLLATE NOCASE DESC, username=?3 COLLATE NOCASE DESC, name=?3 COLLATE NOCASE DESC, name COLLATE NOCASE,id LIMIT 12`, u.ID, s.settings.Load().OIDC.Only, q, exclude))
+ ORDER BY email=?3 COLLATE NOCASE DESC, username=?3 COLLATE NOCASE DESC, name=?3 COLLATE NOCASE DESC, name COLLATE NOCASE,id LIMIT 12`, u.ID, s.settings.Load().OIDC.Only, q, exclude)
+	s.filterPictures(r, u, people)
+	respond(w, people)
 }
 
 type shareRequest struct {
@@ -261,11 +263,12 @@ func (s *Server) directShares(w http.ResponseWriter, r *http.Request, u user) {
 	rows := s.rows(sharePeople+`SELECT d.id,d.uid,d.recipient,d.created,d.identity,f.path,f.vid,a.admin,
  d.rights,d.via IS NOT NULL delegated,offer.share IS NOT NULL pending,
  EXISTS(SELECT 1 FROM shared_library sf WHERE sf.kind='favourites' AND sf.direct=d.id AND sf.uid=d.recipient AND sf.fid=d.fid) favourite,
- b.name,b.username,b.email
+ b.name,b.username,b.email,b.picture
  FROM direct_shares d JOIN files f ON f.id=d.fid JOIN users a ON a.id=d.uid
  LEFT JOIN direct_shares parent ON d.via=parent.id LEFT JOIN users delegator ON delegator.id=parent.recipient
  LEFT JOIN ownership_offers offer ON offer.share=d.id
  JOIN people b ON b.id=CASE WHEN ? THEN d.recipient ELSE coalesce(parent.recipient,d.uid) END WHERE `+filter+" ORDER BY d.uid,d.created DESC,d.id", append([]any{sent}, args...)...)
+	s.filterPictures(r, u, rows)
 	result := []object{}
 	// Open at most one sender's private root at a time. Never send its path,
 	// file IDs or sibling grants to the recipient, even for unavailable items.
@@ -302,7 +305,11 @@ func (s *Server) directShareGroup(owner user, group []object, sent bool) []objec
 	}
 	out := []object{}
 	for _, row := range group {
-		item := object{"id": row["id"], "created": row["created"], "person": object{"name": row["name"], "username": row["username"], "email": row["email"]}}
+		person := object{"name": row["name"], "username": row["username"], "email": row["email"]}
+		if picture, ok := row["picture"]; ok {
+			person["picture"] = picture
+		}
+		item := object{"id": row["id"], "created": row["created"], "person": person}
 		item["pending"] = row["pending"].(int64) != 0
 		item["delegated"] = row["delegated"].(int64) != 0
 		item["rights"] = row["rights"]
