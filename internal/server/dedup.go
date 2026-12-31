@@ -22,11 +22,12 @@ func (s *Server) mayLinkUpload(v volume, j job, target string, info fs.FileInfo,
 		!v.permits(target, List|Read|Write) {
 		return false
 	}
+	version := stamp(info)
 	paths := s.textColumn(`SELECT DISTINCT u.target FROM uploads u
  WHERE u.uid=? AND u.vid=? AND u.key=(SELECT key FROM uploads WHERE id=?)
  AND u.state='done' AND u.stamp=? AND (? OR EXISTS(
  SELECT 1 FROM files f JOIN ownership o ON f.id=o.fid
- WHERE f.vid=u.vid AND f.path=u.target AND o.uid=u.uid))`, j.UID, v.ID, j.ID, stamp(info), v.Personal)
+ WHERE f.vid=u.vid AND f.path=u.target AND o.uid=u.uid))`, j.UID, v.ID, j.ID, version, v.Personal)
 	if len(paths) != names {
 		return false
 	}
@@ -34,16 +35,20 @@ func (s *Server) mayLinkUpload(v volume, j job, target string, info fs.FileInfo,
 	if links.linked[target] || links.contains(target) {
 		return false
 	}
+	var sources taskPaths
 	for _, p := range paths {
 		if !v.permits(p, List|Read) || accessChanges(v, p, target) || links.linked[p] || links.contains(p) {
 			return false
 		}
 		st, err := sharedFile(v.Root, p)
-		if err != nil || st == nil || !os.SameFile(info, st) || stamp(st) != stamp(info) {
+		if err != nil || st == nil || !os.SameFile(info, st) || stamp(st) != version {
 			return false
 		}
+		sources.add(v.ID, p)
 	}
-	return true
+	s.tasks.mu.Lock()
+	defer s.tasks.mu.Unlock()
+	return !s.tasks.inUse(sources, "")
 }
 
 // Only a completely verified upload may take the hard-link fallback. The part
@@ -53,8 +58,7 @@ func (s *Server) reusePart(ctx context.Context, v volume, j job, src string, f *
 		return true
 	}
 	if s.mayLinkUpload(v, j, j.Destination, st, linkCount(st)) && v.Root.Link(src, j.part()) == nil {
-		linked, e := v.Root.Lstat(j.part())
-		check(e)
+		linked := checked(v.Root.Lstat(j.part()))
 		if linked.Mode().IsRegular() && os.SameFile(st, linked) && stamp(st) == stamp(linked) {
 			return true
 		}

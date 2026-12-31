@@ -110,7 +110,7 @@ func TestHardLinkEligibility(t *testing.T) {
 	route := "rules?volume=" + f.vid
 	rules := driveRules{Deduplication: "hardlink"}
 	f.call("PUT", route, rules, 200)
-	for _, scenario := range []string{"eligible", "disabled", "restricted", "public", "unknown-link", "mtime", "unowned", "overwrite", "corruption"} {
+	for _, scenario := range []string{"eligible", "busy-source", "disabled", "restricted", "public", "unknown-link", "mtime", "unowned", "overwrite", "corruption"} {
 		t.Run(scenario, func(t *testing.T) {
 			data := []byte("upload " + scenario)
 			source, dest := scenario+".txt", "copy-"+scenario+".txt"
@@ -131,6 +131,19 @@ func TestHardLinkEligibility(t *testing.T) {
 			check(os.Remove(part))
 			check(os.Link(f.file(source), part))
 			switch scenario {
+			case "busy-source":
+				// A job can be snapshotting this inode outside Server.mu.
+				q := &f.s.tasks
+				slot := &taskSlot{}
+				slot.paths.add(f.vid, source)
+				q.mu.Lock()
+				q.running["snapshot"] = slot
+				q.mu.Unlock()
+				defer func() {
+					q.mu.Lock()
+					delete(q.running, "snapshot")
+					q.mu.Unlock()
+				}()
 			case "disabled":
 				rules.Deduplication = "disabled"
 			case "restricted":

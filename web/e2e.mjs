@@ -3195,7 +3195,11 @@ try {
     await p.getByLabel('Pause', { exact: true }).click();
     await p.evaluate(() => window.releaseWrite());
     await p.getByLabel('Resume', { exact: true }).click();
-    await p.getByText(/Completed ·/).waitFor({ timeout: 60000 });
+    await p
+        .locator('.transfer-row')
+        .filter({ hasText: 'My local copy.bin' })
+        .getByText(/Completed ·/)
+        .waitFor({ timeout: 60000 });
     assert(
         ranges.some((r) => /^bytes=[1-9]/.test(r)),
         'missing resume range',

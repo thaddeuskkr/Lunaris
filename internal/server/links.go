@@ -211,9 +211,7 @@ func (s *Server) linkRoutes() {
 			if in.TTL != nil {
 				at := now()
 				res := run(t, "UPDATE shares SET expires=? WHERE id=? AND (expires=0 OR expires>?)", shareExpiry(at, *in.TTL), id, at)
-				n, err := res.RowsAffected()
-				check(err)
-				require(n == 1, 404, "Link unavailable")
+				require(rowsAffected(res) == 1, 404, "Link unavailable")
 			}
 			run(t, "UPDATE share_permissions SET rights=? WHERE share=?", in.Permissions, id)
 			if in.Label != nil {
@@ -271,9 +269,7 @@ func (s *Server) linkRoutes() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		res := run(s.db, "DELETE FROM shares WHERE uid=? AND id=?", u.ID, r.PathValue("id"))
-		n, err := res.RowsAffected()
-		check(err)
-		require(n == 1, 404, "Link not found")
+		require(rowsAffected(res) == 1, 404, "Link not found")
 		s.audit(u.ID, "Revoke link", "")
 		respond(w, true)
 	})

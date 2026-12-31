@@ -9,7 +9,7 @@ import (
 // Keep undo authority server-side. A browser can request a reversal but
 // cannot nominate a different item, path or user.
 type reversal struct {
-	source, destination, before, after, identity, trash string
+	Source, Destination, Before, After, Identity, Trash string
 }
 
 func movedItem(from, to volume, src, dst string) reversal {
@@ -20,40 +20,47 @@ func movedItem(from, to volume, src, dst string) reversal {
 	if from.ID != to.ID && !to.permits(dst, Read|Delete) {
 		return reversal{}
 	}
-	return reversal{source: from.ID, destination: to.ID, before: src, after: dst, identity: stamp(st)}
+	return reversal{Source: from.ID, Destination: to.ID, Before: src, After: dst, Identity: stamp(st)}
 }
 func (s *Server) saveUndo(w http.ResponseWriter, u user, steps []reversal) {
+	if id := s.storeUndo(u, steps); id != "" {
+		w.Header().Set("X-Lunaris-Undo", id)
+	}
+}
+func (s *Server) storeUndo(u user, steps []reversal) string {
+	return s.storeJobUndo(u, steps, "")
+}
+func (s *Server) storeJobUndo(u user, steps []reversal, job string) string {
 	if len(steps) == 0 {
-		return
+		return ""
 	}
 	for _, step := range steps {
-		if step.source == "" {
-			return
+		if step.Source == "" {
+			return ""
 		}
 	}
 	id := token()
 	expires := now() + 300
 	s.tx(func(t *sql.Tx) {
 		for i, x := range steps {
-			run(t, "INSERT INTO undo_steps(id,seq,uid,vid,destination,original,current,stamp,trash,expires) VALUES(?,?,?,?,?,?,?,?,?,?)", id, i, u.ID, x.source, x.destination, x.before, x.after, x.identity, x.trash, expires)
+			run(t, "INSERT INTO undo_steps(id,seq,uid,vid,destination,original,current,stamp,trash,expires) VALUES(?,?,?,?,?,?,?,?,?,?)", id, i, u.ID, x.Source, x.Destination, x.Before, x.After, x.Identity, x.Trash, expires)
+		}
+		if job != "" {
+			run(t, "UPDATE background_jobs SET spec=json_set(spec,'$.Result.undo',?) WHERE id=?", id, job)
+			run(t, "DELETE FROM job_reversals WHERE job=?", job)
 		}
 	})
-	w.Header().Set("X-Lunaris-Undo", id)
+	return id
 }
 
 func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request, u user) {
 	id := r.PathValue("id")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.current(r)
-	require(current.ID == u.ID, 401, "Session expired")
-	current.home = u.home
+	current := s.revalidate(r, u)
 	steps := s.rows("SELECT seq,vid,destination,original,current,stamp,trash FROM undo_steps WHERE id=? AND uid=? AND expires>? ORDER BY seq DESC", id, u.ID, now())
 	require(len(steps) > 0, 404, "Undo has expired or was already used")
-	drives := map[string]volume{}
-	for _, v := range s.volumes(current) {
-		drives[v.ID] = v
-	}
+	drives := s.volumesByID(current)
 	type action struct {
 		from, to                       volume
 		before, after, identity, trash string
@@ -90,6 +97,26 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request, u user) {
 		require(a.to.inspect(a.before, true) == nil, 409, "The original name is in use. Nothing was undone.")
 		require(a.to.inspect(parent(a.before), false).IsDir(), 409, "The original folder is missing")
 		work = append(work, a)
+	}
+	// Keep existing synchronous API clients working. Browser reversals that
+	// copy data use the same scheduler, quota reservations and verification.
+	if r.URL.Query().Has("background") && work[0].from.ID != work[0].to.ID {
+		require(u.device == nil, 403, "Sign in to run server jobs")
+		var plan taskPlan
+		op := &plan.Operation
+		op.Op, op.Volume, op.ToVolume = "move", work[0].from.ID, work[0].to.ID
+		plan.RetainedSource = work[0].from.Retention > 0
+		for _, a := range work {
+			require(a.from.ID == op.Volume && a.to.ID == op.ToVolume && a.trash == "", 409, "Review the selection again.")
+			op.Paths = append(op.Paths, a.after)
+			plan.Restore = append(plan.Restore, a.before)
+			plan.Identities = append(plan.Identities, a.identity)
+			one := operation{Volume: a.from.ID, ToVolume: a.to.ID, Op: "move", Paths: []string{a.after}, To: parent(a.before), restore: a.before}
+			plan.Warnings = append(plan.Warnings, s.mutationPlan(r.Context(), current, a.from, a.to, one).Warnings...)
+		}
+		job := s.enqueueTask(u.ID, plan, op.Paths[0], len(work), id)
+		respond(w, object{"job": job, "count": len(work)})
+		return
 	}
 	for i, a := range work {
 		check(r.Context().Err())

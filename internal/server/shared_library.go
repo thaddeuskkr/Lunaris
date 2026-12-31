@@ -22,11 +22,8 @@ func (b shareBrowser) sourceIDs() (direct, link string) {
 
 func (s *Server) shareStars(b shareBrowser, viewer string, files, page []item, rel string) bool {
 	direct, link := b.sourceIDs()
-	marked := map[string]bool{}
-	for _, row := range s.rows(`SELECT f.path FROM shared_library a JOIN files f ON f.id=a.fid
-        WHERE a.kind='favourites' AND a.uid=? AND (a.direct=? OR a.link=?) AND f.vid=?`, viewer, direct, link, b.drive.ID) {
-		marked[row["path"].(string)] = true
-	}
+	marked := stringSet(s.textColumn(`SELECT f.path FROM shared_library a JOIN files f ON f.id=a.fid
+        WHERE a.kind='favourites' AND a.uid=? AND (a.direct=? OR a.link=?) AND f.vid=?`, viewer, direct, link, b.drive.ID))
 	for i := range files {
 		page[i].Favourite = marked[files[i].Path]
 	}

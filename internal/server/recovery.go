@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"io/fs"
 	"log"
@@ -35,8 +36,8 @@ func syncParents(v volume, src, dst string) {
 // Persist intent before the filesystem rename. Its removal and all file ID,
 // ownership and version changes share a transaction. A rollback leaves
 // the intent intact even if the rename itself already succeeded.
-func (s *Server) recordReplacement(v volume, r *replacement, src, dst string, incoming fs.FileInfo, uid string, moving bool) {
-	run(s.db, `INSERT INTO replacements(id,vid,src,dst,previous,incoming,actor,moving)
+func recordReplacement(db executor, v volume, r *replacement, src, dst string, incoming fs.FileInfo, uid string, moving bool) {
+	run(db, `INSERT INTO replacements(id,vid,src,dst,previous,incoming,actor,moving)
  VALUES(?,?,?,?,?,?,?,?)`, r.job, v.ID, src, dst, r.identity, linkIdentity(incoming), uid, moving)
 }
 
@@ -55,17 +56,44 @@ func (s *Server) discardUnpublished(v volume, job string) {
 func (s *Server) resolveReplacement(v volume, id string) {
 	var src, dst, previous, incoming, uid string
 	var move bool
-	err := s.db.QueryRow("SELECT src,dst,previous,incoming,actor,moving FROM replacements WHERE id=? AND vid=?", id, v.ID).Scan(&src, &dst, &previous, &incoming, &uid, &move)
-	if err == sql.ErrNoRows {
+	var source string
+	if !scanOptional(s.db.QueryRow(`SELECT src,dst,previous,incoming,actor,moving,coalesce(d.source,'')
+ FROM replacements LEFT JOIN drive_renames d USING(id) WHERE id=? AND vid=?`, id, v.ID), &src, &dst, &previous, &incoming, &uid, &move, &source) {
 		return
 	}
-	check(err)
 	s.invalidateUsage(v.ID)
 	st := v.inspect(dst, true)
 	if st != nil && linkIdentity(st) == previous {
 		// The original still exists. The rename never published.
 		s.abortVersion(v, id)
 		run(s.db, "DELETE FROM replacements WHERE id=?", id)
+		return
+	}
+	if source != "" && st != nil && linkIdentity(st) == incoming {
+		// A cross-drive rename published before SQLite committed. Repair
+		// metadata only. Never replay the move or delete a recreated source.
+		admin := user{Admin: true}
+		for _, owner := range s.textColumn("SELECT uid FROM homes WHERE vid=?", source) {
+			admin.home = s.openHome(owner)
+			if admin.home == nil {
+				return
+			}
+			defer admin.home.Root.Close()
+		}
+		from := s.access(admin, source, All)
+		missing := from.inspect(src, true) == nil
+		s.tx(func(t *sql.Tx) {
+			if missing {
+				retireSource(t, source, src)
+			}
+			recordDestination(context.Background(), t, v, dst, uid, v, dst, st)
+			finishReplacement(t, v.ID, dst, id)
+		})
+		s.invalidateUsage(source)
+		s.invalidateFolderSizes(source, src)
+		s.invalidateFolderSizes(v.ID, dst)
+		s.refreshIndex(source)
+		s.refreshIndex(v.ID)
 		return
 	}
 	s.tx(func(t *sql.Tx) {

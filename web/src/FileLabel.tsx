@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { Item } from './api';
 
 type Marker = { start: number; end: number };
@@ -28,36 +29,79 @@ function marker(name: string, offset: number): Marker {
     return { start: offset - before.length, end: offset + after.length };
 }
 
-export function nameHints(names: string[]) {
-    const hints = new Map<string, NameHint>();
+const groupKey = (name: string) => name.slice(0, 8) + name.slice(-8);
+
+function nameGroups(names: string[]) {
     const groups = new Map<string, string[]>();
     const seen = new Set<string>();
     for (const name of names) {
         if (name.length <= 24 || seen.has(name)) continue;
         seen.add(name);
-        const key = name.slice(0, 8) + name.slice(-8);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push(name);
+        const key = groupKey(name);
+        const group = groups.get(key);
+        if (group) group.push(name);
+        else groups.set(key, [name]);
     }
-    for (const group of groups.values()) {
-        if (group.length < 2) continue;
-        // The first difference separates versions across the whole set.
-        // A closest neighbour can also differ in a second word, e.g. draft vs approved.
-        group.sort();
+    for (const [key, group] of groups) {
+        if (group.length < 2) groups.delete(key);
+        else group.sort();
+    }
+    return groups;
+}
+
+// Keep the first difference across the group and the closest neighbour's
+// distinguishing word (for example, both the revision and approval status).
+function makeHint(name: string, first: number, closest: number) {
+    const a = marker(name, first);
+    const b = closest > first ? marker(name, closest) : a;
+    if (a.end <= b.start) return { ...a, second: b };
+    if (name.length - b.end > 6) return b;
+}
+
+export function nameHints(names: string[]) {
+    const hints = new Map<string, NameHint>();
+    for (const group of nameGroups(names).values()) {
         const first = difference(group[0], group[group.length - 1]);
         let previous = first;
         for (const [i, name] of group.entries()) {
             const next = i + 1 < group.length ? difference(name, group[i + 1]) : first;
-            const closest = Math.max(previous, next);
+            const hint = makeHint(name, first, Math.max(previous, next));
+            if (hint) hints.set(name, hint);
             previous = next;
-            const a = marker(name, first);
-            const b = closest > first ? marker(name, closest) : a;
-            if (a.end <= b.start) hints.set(name, { ...a, second: b });
-            else if (name.length - b.end > 6) hints.set(name, b);
         }
     }
     return hints;
 }
+
+// A windowed listing only needs markers for mounted names. Retain sorted
+// string references so a version on another page still disambiguates its peers.
+export function useListingHints(items: Item[]) {
+    return useMemo(() => {
+        const names = items.map((item) => item.Name);
+        if (names.length <= 500) return nameHints(names);
+        const groups = nameGroups(names);
+        return {
+            get(name: string) {
+                if (name.length <= 24 || !groups.size) return;
+                const group = groups.get(groupKey(name));
+                if (!group) return;
+                let lo = 0,
+                    hi = group.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    if (group[mid] < name) lo = mid + 1;
+                    else hi = mid;
+                }
+                if (group[lo] !== name) return;
+                const first = difference(group[0], group[group.length - 1]);
+                const previous = lo ? difference(group[lo - 1], name) : first;
+                const next = lo + 1 < group.length ? difference(name, group[lo + 1]) : first;
+                return makeHint(name, first, Math.max(previous, next));
+            },
+        };
+    }, [items]);
+}
+
 export function FileLabel({
     item: { Name, Dir },
     compact = false,

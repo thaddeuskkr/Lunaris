@@ -9,11 +9,11 @@ import (
 	"image"
 	_ "image/gif"
 	_ "image/png"
-	"io"
 	"math"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -76,20 +76,33 @@ func (m *mediaMetadata) photo(makeName, model, lens, date string, aperture, shut
 	}
 }
 
+const photoHeaderSize = 512 << 10
+
+var photoHeaders = sync.Pool{New: func() any { return new([photoHeaderSize]byte) }}
+
+// The index reads many prefixes in succession. Parsers copy the selected
+// metadata and must only see the bytes read from this file.
+func (m *mediaMetadata) readPhotoHeader(f *os.File) string {
+	buf := photoHeaders.Get().(*[photoHeaderSize]byte)
+	defer photoHeaders.Put(buf)
+	n, _ := f.ReadAt(buf[:], 0)
+	head := buf[:n:n]
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(head))
+	if err == nil {
+		m.Width, m.Height, m.Codec = cfg.Width, cfg.Height, format
+	}
+	parsePhoto(head, m)
+	m.jpegKeywords(head)
+	return format
+}
+
 // Called by the index worker after hashing, or on demand before the worker
 // reaches a file. Native parsing only looks at a small fixed-size prefix.
 func (s *Server) indexMedia(ctx context.Context, f *os.File, name string) (string, string) {
 	var m mediaMetadata
 	switch mediaType(name) {
 	case "image":
-		head, _ := io.ReadAll(io.NewSectionReader(f, 0, 512<<10))
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(head))
-		if err == nil {
-			m.Width, m.Height, m.Codec = cfg.Width, cfg.Height, format
-		}
-		parsePhoto(head, &m)
-		m.jpegKeywords(head)
-		if format == "" {
+		if m.readPhotoHeader(f) == "" {
 			s.media.cameraProbe(ctx, f, &m)
 			if m.Width == 0 {
 				s.media.probe(ctx, f, &m)

@@ -85,18 +85,14 @@ func selectionAliases(members []shareMember) []string {
 }
 
 func (s *Server) selection(id, vid string) []shareMember {
-	rows, err := s.db.Query(`SELECT f.id,f.path,m.identity,m.alias
- FROM share_items m JOIN files f ON f.id=m.fid
- WHERE m.share=? AND f.vid=? ORDER BY m.seq`, id, vid)
-	check(err)
-	defer rows.Close()
 	var files []shareMember
-	for rows.Next() {
-		var f shareMember
-		check(rows.Scan(&f.id, &f.p, &f.identity, &f.alias))
+	var f shareMember
+	for row := range s.query(`SELECT f.id,f.path,m.identity,m.alias
+ FROM share_items m JOIN files f ON f.id=m.fid
+ WHERE m.share=? AND f.vid=? ORDER BY m.seq`, id, vid) {
+		check(row.Scan(&f.id, &f.p, &f.identity, &f.alias))
 		files = append(files, f)
 	}
-	check(rows.Err())
 	return files
 }
 

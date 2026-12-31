@@ -3,10 +3,8 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"io"
 	"os"
-	"syscall"
 )
 
 func replaces(policy string) bool {
@@ -74,11 +72,13 @@ func (s *Server) repeatParts(ctx context.Context, v volume, j job, hashes string
 	check(ctx.Err())
 	st, e := v.Root.Lstat(j.part())
 	check(e)
-	require(st.Mode().IsRegular() && st.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
+	require(safePart(st), 409, "Staging file changed")
 	f, e := v.Root.OpenFile(j.part(), os.O_RDWR, 0)
 	check(e)
 	defer f.Close()
-	buf := make([]byte, 256<<10)
+	buf := transferBuffers.Get().(*transferBuffer)
+	defer transferBuffers.Put(buf)
+	var digest chunkDigest
 	h := sha256.New()
 	copied := 0
 	for _, n := range missing {
@@ -86,9 +86,9 @@ func (s *Server) repeatParts(ctx context.Context, v volume, j job, hashes string
 		want := hashes[n*64 : n*64+64]
 		other := sources[want]
 		h.Reset()
-		count, e := io.CopyBuffer(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), io.NewSectionReader(f, int64(other)*j.Chunk, j.length(n)), buf)
+		count, e := io.CopyBuffer(io.MultiWriter(io.NewOffsetWriter(f, int64(n)*j.Chunk), h), io.NewSectionReader(f, int64(other)*j.Chunk, j.length(n)), buf[:])
 		check(e)
-		if count == j.length(n) && hex.EncodeToString(h.Sum(nil)) == want {
+		if count == j.length(n) && string(digest.encode(h)) == want {
 			copied++
 		}
 	}

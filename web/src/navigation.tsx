@@ -1,3 +1,4 @@
+import { engine } from './engine';
 import { SidebarHighlight } from './SidebarNavigation';
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
@@ -230,7 +231,12 @@ export function useWorkspace(
                   ? pages[section].label + ' · ' + area + ' · ' + title
                   : title;
         document.title = withTabStatus(page, uploadStatus, track);
-    }, [route, section, area, title, track, uploadStatus, libraryID]);
+        if (appearance.ShowUploadProgress)
+            return engine.onProgress(() => {
+                const next = withTabStatus(page, engine.uploadStatus(), track);
+                if (document.title !== next) document.title = next;
+            });
+    }, [route, section, area, title, track, uploadStatus, libraryID, appearance.ShowUploadProgress]);
     // One history entry per viewer visit. Stepping through files replaces that entry.
     function showFile(view: FileView) {
         clearTimeout(pendingStep.current?.timer);

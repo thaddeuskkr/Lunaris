@@ -2,7 +2,6 @@ package server
 
 import (
 	"database/sql"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,8 +15,7 @@ import (
 // receipt so retrying a lost response never publishes a second copy.
 func guestSecret(r *http.Request) string {
 	secret := r.Header.Get("X-Lunaris-Resume")
-	_, e := hex.DecodeString(secret)
-	require(len(secret) == 48 && e == nil, 400, "Invalid upload key")
+	require(validHex(secret, 24), 400, "Invalid upload key")
 	return digest(secret)
 }
 

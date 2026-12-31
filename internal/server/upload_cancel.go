@@ -2,7 +2,6 @@ package server
 
 import (
 	"database/sql"
-	"encoding/hex"
 	"log"
 	"net/http"
 	"os"
@@ -10,8 +9,7 @@ import (
 )
 
 func validateStart(start string) {
-	_, err := hex.DecodeString(start)
-	require(len(start) == 48 && err == nil, 400, "Invalid upload request ID")
+	require(validHex(start, 24), 400, "Invalid upload request ID")
 }
 
 // A start can find an existing resumable upload. Remember the exact job
@@ -27,9 +25,7 @@ func rememberStart(db executor, uid, start, id string) {
 func (s *Server) resolveStart(uid string, in manifest, key, expected, start string) string {
 	if start != "" {
 		var bound sql.NullString
-		err := s.db.QueryRow("SELECT id FROM upload_starts WHERE uid=? AND request=?", uid, start).Scan(&bound)
-		if err != sql.ErrNoRows {
-			check(err)
+		if scanOptional(s.db.QueryRow("SELECT id FROM upload_starts WHERE uid=? AND request=?", uid, start), &bound) {
 			require(bound.Valid && (expected == "" || expected == bound.String), 409, "Upload request cancelled or changed")
 			expected = bound.String
 		}
@@ -40,10 +36,7 @@ func (s *Server) resolveStart(uid string, in manifest, key, expected, start stri
 		return expected
 	}
 	var id string
-	err := s.db.QueryRow("SELECT id"+match+" AND state IN ('active','publishing')", uid, in.Volume, in.Path, key).Scan(&id)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow("SELECT id"+match+" AND state IN ('active','publishing')", uid, in.Volume, in.Path, key), &id)
 	return id
 }
 
@@ -97,9 +90,7 @@ func (s *Server) cleanupAbandoned(pending map[string]*os.Root) {
 func (s *Server) abandonUploads(r *http.Request, u user, in uploadCancellation) (map[string]*os.Root, map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.current(r)
-	require(current.ID == u.ID, 401, "Session expired")
-	current.home = u.home
+	current := s.revalidate(r, u)
 
 	// Do not disclose whether an unknown ID belongs to somebody else. A
 	// repeat after a lost response is a no-op, even for a completed upload.

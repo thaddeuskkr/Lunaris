@@ -93,12 +93,17 @@ func (s *Server) current(r *http.Request) (u user) {
 	if key == "" {
 		return
 	}
-	err := s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL FROM users u JOIN sessions s ON u.id=s.uid
- WHERE s.id=? AND expires>? AND disabled=0 AND (?=0 OR subject IS NOT NULL)`, key, now(), s.settings.Load().OIDC.Only).Scan(&u.ID, &u.Name, &u.Admin, &u.OIDC)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL FROM users u JOIN sessions s ON u.id=s.uid
+ WHERE s.id=? AND expires>? AND disabled=0 AND (?=0 OR subject IS NOT NULL)`, key, now(), s.settings.Load().OIDC.Only), &u.ID, &u.Name, &u.Admin, &u.OIDC)
 	return
+}
+
+// Refresh session and device permissions while keeping the request's pinned home.
+func (s *Server) revalidate(r *http.Request, previous user) user {
+	current := s.current(r)
+	require(current.ID == previous.ID, 401, "Session expired")
+	current.home = previous.home
+	return current
 }
 
 // OIDC sign-in has already verified the identity and group policy.
@@ -118,9 +123,7 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, id, localH
  SELECT ?,id,?,? FROM users WHERE id=? AND disabled=0 AND
  ((subject IS NOT NULL AND ?5='') OR (subject IS NULL AND ?5<>'' AND password=?5))`,
 		digest(key), r.UserAgent(), now()+int64(life), id, localHash)
-	n, err := res.RowsAffected()
-	check(err)
-	require(n == 1, 401, "Sign in again")
+	require(rowsAffected(res) == 1, 401, "Sign in again")
 	setCookie(w, r, "lunaris", key, life)
 	s.audit(id, "Sign in", "")
 }
@@ -268,9 +271,7 @@ func (s *Server) replacePassword(id, key, old, next string) {
 		res := run(t, `UPDATE users SET password=?
  WHERE id=? AND subject IS NULL AND disabled=0 AND password=?
  AND EXISTS(SELECT 1 FROM sessions WHERE id=? AND uid=users.id AND expires>?)`, next, id, old, key, now())
-		n, err := res.RowsAffected()
-		check(err)
-		require(n == 1, 401, "Sign in again")
+		require(rowsAffected(res) == 1, 401, "Sign in again")
 		run(t, "DELETE FROM sessions WHERE uid=? AND id<>?", id, key)
 		run(t, "DELETE FROM app_passwords WHERE uid=?", id)
 	})
@@ -394,9 +395,20 @@ func (s *Server) oidcHandler(o Identity) http.Handler {
 }
 
 func matchedGroups(policy, groups []string) []string {
+	if len(policy) == 0 || len(groups) == 0 {
+		return nil
+	}
+	if len(policy) == 1 {
+		if slices.Contains(groups, policy[0]) {
+			return []string{policy[0]}
+		}
+		return nil
+	}
+	membership := stringSet(groups)
+	// Sign-in previews preserve policy order, including duplicate entries.
 	var matches []string
 	for _, group := range policy {
-		if slices.Contains(groups, group) {
+		if membership[group] {
 			matches = append(matches, group)
 		}
 	}

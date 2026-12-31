@@ -40,10 +40,7 @@ func (s *Server) profileVolumes(u user) []volume {
 // cannot be listed, moved or deleted through the file API.
 func (s *Server) personalBase() string {
 	var base string
-	err := s.db.QueryRow("SELECT value FROM settings WHERE key='personalBase'").Scan(&base)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow("SELECT value FROM settings WHERE key='personalBase'"), &base)
 	return base
 }
 
@@ -61,11 +58,11 @@ const activePrivateMounts = `SELECT b.base,coalesce(m.marker,'') marker FROM (
  LEFT JOIN storage_markers m ON m.location=b.base ORDER BY b.base`
 
 func (s *Server) checkSharedPath(real string) {
-	for _, part := range strings.Split(real, "/") {
+	for part := range strings.SplitSeq(real, "/") {
 		require(!strings.EqualFold(part, personalDir), 400, "Personal storage cannot be shared")
 	}
-	for _, r := range s.rows(privateBases) {
-		checkBaseOverlap(real, r["base"].(string))
+	for _, base := range s.textColumn(privateBases) {
+		checkBaseOverlap(real, base)
 	}
 }
 
@@ -100,14 +97,14 @@ func (s *Server) prepareBase(p string, shared []string) privateBase {
 		}
 	}()
 	real := root.Name()
-	for _, part := range strings.Split(real, "/") {
+	for part := range strings.SplitSeq(real, "/") {
 		require(!strings.HasPrefix(strings.ToLower(part), stage), 400, "Choose the parent directory outside reserved Lunaris folders")
 	}
 	for _, other := range shared {
 		checkBaseOverlap(real, other)
 	}
-	for _, row := range s.rows(privateBases) {
-		checkBaseOverlap(real, row["base"].(string))
+	for _, base := range s.textColumn(privateBases) {
+		checkBaseOverlap(real, base)
 	}
 	marker := s.rootMarker(root, true)
 	ensureHomes(root)
@@ -139,22 +136,16 @@ func (s *Server) provision(uid string) {
 		return
 	}
 	var base string
-	err := s.db.QueryRow("SELECT base FROM home_locations WHERE uid=?", uid).Scan(&base)
-	if err == sql.ErrNoRows {
+	if !scanOptional(s.db.QueryRow("SELECT base FROM home_locations WHERE uid=?", uid), &base) {
 		moving := s.moving.Load()
 		require(moving == nil || moving.uid != "", 409, "Private storage is moving. Sign in again after the move.")
 		base = s.personalBase()
-	} else {
-		check(err)
 	}
 	fallback := base == ""
 	if fallback {
 		var key string
-		e := s.db.QueryRow("SELECT root,location FROM volumes WHERE enabled=1 AND id NOT IN (SELECT vid FROM homes) ORDER BY rowid LIMIT 1").Scan(&key, &base)
-		if e != sql.ErrNoRows {
-			check(e)
-		}
-		if e == sql.ErrNoRows || s.roots[key] == nil {
+		row := s.db.QueryRow("SELECT root,location FROM volumes WHERE enabled=1 AND id NOT IN (SELECT vid FROM homes) ORDER BY rowid LIMIT 1")
+		if !scanOptional(row, &key, &base) || s.roots[key] == nil {
 			// Existing installations can have every shared volume offline.
 			// Let an administrator restore storage before provisioning.
 			var admin bool
@@ -199,13 +190,11 @@ func (s *Server) openHome(uid string) *volume {
 
 func (s *Server) storedHome(uid string) *volume {
 	var id, location, base, marker string
-	e := s.db.QueryRow(`SELECT v.id,v.location,b.base,coalesce(m.marker,'') FROM homes h
+	if !scanOptional(s.db.QueryRow(`SELECT v.id,v.location,b.base,coalesce(m.marker,'') FROM homes h
  JOIN volumes v ON v.id=h.vid JOIN home_locations b ON b.uid=h.uid
- LEFT JOIN storage_markers m ON m.location=b.base WHERE h.uid=?`, uid).Scan(&id, &location, &base, &marker)
-	if e == sql.ErrNoRows {
+ LEFT JOIN storage_markers m ON m.location=b.base WHERE h.uid=?`, uid), &id, &location, &base, &marker) {
 		return nil
 	}
-	check(e)
 	require(base != "" && location == filepath.Join(base, personalDir, id), 409, "Invalid personal storage path")
 	// Losing a mount must not prevent access to administration or other
 	// volumes. Account quota checks fail closed while the home is offline.

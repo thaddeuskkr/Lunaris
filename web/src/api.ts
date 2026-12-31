@@ -157,6 +157,33 @@ export function markings(item: Item) {
     return item.Photo ?? item.Marks;
 }
 
+export function hasMarkings(marks: FileMarks) {
+    return !!(marks.Flag || marks.Colour || marks.Tags || marks.Embedded || marks.Pair);
+}
+
+// Compact newly decoded pages before publishing them. Edits replace markings,
+// so files with identical empty defaults can safely share them within a page.
+export function compactPage(items: Item[]) {
+    let defaults: FileMarks | undefined;
+    for (const item of items) {
+        if (item.Path === item.Name) item.Path = item.Name;
+        const marks = markings(item);
+        if (!marks || hasMarkings(marks)) continue;
+        if (!defaults) defaults = Object.freeze(marks);
+        else if (
+            defaults.SharedFlags === marks.SharedFlags &&
+            defaults.SharedTags === marks.SharedTags &&
+            defaults.CanFlag === marks.CanFlag &&
+            defaults.CanColour === marks.CanColour &&
+            defaults.CanTag === marks.CanTag
+        ) {
+            if (item.Photo) item.Photo = defaults;
+            else item.Marks = defaults;
+        }
+    }
+    return items;
+}
+
 export function withMarkings(item: Item, change?: FileMarks): Item {
     if (!change) return item;
     if (item.Photo) return { ...item, Photo: { ...change, Pair: item.Photo.Pair } };

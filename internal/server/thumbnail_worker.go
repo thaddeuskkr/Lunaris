@@ -18,11 +18,12 @@ type thumbnailPage struct {
 // The built-in decoders can run speculatively, including the isolated
 // sensor decoder. Optional external tools stay on demand.
 func nativePhoto(name string) bool {
-	switch strings.ToLower(path.Ext(name)) {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
 	case ".jpg", ".jpeg", ".png", ".gif", ".webp":
 		return true
 	}
-	return isRaw(name)
+	return rawSuffixes[ext]
 }
 
 // The most recently displayed page gets priority over the library scan.
@@ -40,10 +41,7 @@ func (c *thumbnailCache) prioritize(vid string, items []item) {
 	if len(page.paths) == 0 {
 		return
 	}
-	select {
-	case <-c.priority:
-	default:
-	}
+	discardPending(c.priority)
 	select {
 	case c.priority <- page:
 	default:
@@ -61,9 +59,7 @@ func (s *Server) startThumbnails(ctx context.Context) {
 	if c == nil {
 		return
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		for ctx.Err() == nil {
 			select {
 			case <-ctx.Done():
@@ -78,7 +74,7 @@ func (s *Server) startThumbnails(ctx context.Context) {
 				s.thumbnailPass(ctx, thumbnailPage{}, map[string]bool{"": true}, nil)
 			}
 		}
-	}()
+	})
 }
 
 // The inventory and integrity workers never wait for photo decoding. Use
@@ -106,8 +102,7 @@ func (s *Server) thumbnailPass(ctx context.Context, page thumbnailPage, drives m
 	}
 	var vids []string
 	var total int64
-	for _, drive := range s.rows(indexVolumes) {
-		vid := drive["id"].(string)
+	for _, vid := range s.textColumn("SELECT id FROM (" + indexVolumes + ")") {
 		if drives[""] || drives[vid] {
 			vids = append(vids, vid)
 			var n int64
@@ -132,18 +127,11 @@ func (s *Server) thumbnailPass(ctx context.Context, page thumbnailPage, drives m
 	for _, vid := range vids {
 		after := ""
 		for ctx.Err() == nil && c.room(generation) {
-			rows := s.rows("SELECT path"+thumbnailFilter+" AND path>? ORDER BY path LIMIT 64", vid, prefix, prefix, after)
-			if len(rows) == 0 {
+			paths := s.textColumn("SELECT path"+thumbnailFilter+" AND path>? ORDER BY path LIMIT 64", vid, prefix, prefix, after)
+			if len(paths) == 0 || !s.warmPage(ctx, thumbnailPage{vid, paths}, false, generation, manual != nil) {
 				break
 			}
-			batch := thumbnailPage{vid: vid}
-			for _, row := range rows {
-				after = row["path"].(string)
-				batch.paths = append(batch.paths, after)
-			}
-			if !s.warmPage(ctx, batch, false, generation, manual != nil) {
-				break
-			}
+			after = paths[len(paths)-1]
 		}
 	}
 	success = true

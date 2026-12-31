@@ -5,14 +5,12 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
-	"encoding/hex"
 	"hash"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -184,7 +182,7 @@ func (w *mountWriter) writeAt(data []byte, off int64) (int, error) {
 	w.reserve(end)
 	st, e := w.file.Stat()
 	check(e)
-	require(st.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
+	require(linkCount(st) == 1, 409, "Staging file changed")
 	n, e := w.file.WriteAt(data, off)
 	check(e)
 	if off != w.contiguous {
@@ -208,8 +206,7 @@ func (w *mountWriter) publish() os.FileInfo {
 	j.Size = w.contiguous
 	j.Chunk = indexChunk(j.Size)
 	check(w.file.Sync())
-	info, e := w.file.Stat()
-	check(e)
+	info := checked(w.file.Stat())
 	require(info.Size() == j.Size, 409, "Staging file changed")
 	hashes := stagedHashes(w.ctx, j, w.file, w.incoming)
 	lock := w.s.lockFor(j.ID)
@@ -222,7 +219,7 @@ func (w *mountWriter) publish() os.FileInfo {
 		require(st == nil && w.original == "" || st != nil && linkIdentity(st) == w.original, 412, "Destination changed")
 		stage, e := v.Root.Lstat(j.part())
 		check(e)
-		require(os.SameFile(stage, info) && stamp(stage) == stamp(info) && stage.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
+		require(os.SameFile(stage, info) && stamp(stage) == stamp(info) && linkCount(stage) == 1, 409, "Staging file changed")
 		j.Mtime = time.Now().UnixMilli()
 		w.s.tx(func(t *sql.Tx) {
 			run(t, "DELETE FROM uploads WHERE id=? AND state='guest'", j.ID)
@@ -243,14 +240,16 @@ func stagedHashes(ctx context.Context, j job, file *os.File, incoming hash.Hash)
 	hashes.Grow(j.count() * sha256.Size * 2)
 	h := sha256.New()
 	writer := io.MultiWriter(sum, h)
-	buf := make([]byte, 256<<10)
+	buf := transferBuffers.Get().(*transferBuffer)
+	defer transferBuffers.Put(buf)
+	var digest chunkDigest
 	for i := range j.count() {
 		check(ctx.Err())
 		h.Reset()
-		n, e := io.CopyBuffer(writer, io.NewSectionReader(file, int64(i)*j.Chunk, j.length(i)), buf)
+		n, e := io.CopyBuffer(writer, io.NewSectionReader(file, int64(i)*j.Chunk, j.length(i)), buf[:])
 		check(e)
 		require(n == j.length(i), 422, "Incomplete staging file")
-		hashes.WriteString(hex.EncodeToString(h.Sum(nil)))
+		hashes.Write(digest.encode(h))
 	}
 	require(subtle.ConstantTimeCompare(sum.Sum(nil), incoming.Sum(nil)) == 1, 422, "Staging file failed verification")
 	return hashes.String()

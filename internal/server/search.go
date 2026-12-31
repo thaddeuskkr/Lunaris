@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/hex"
 	"net/http"
 	"net/url"
 	"path"
@@ -99,19 +98,18 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 		add("i.dir=?", kind == "folder")
 	}
 	if extensions := q.Get("ext"); extensions != "" {
-		list := strings.Split(extensions, ",")
-		require(len(list) <= 50, 400, "Enter at most 50 extensions")
-		terms := []string{}
-		for _, x := range list {
+		require(strings.Count(extensions, ",") < 50, 400, "Enter at most 50 extensions")
+		start := len(args)
+		for x := range strings.SplitSeq(extensions, ",") {
 			x = strings.TrimPrefix(strings.TrimSpace(x), ".")
 			if x == "" {
 				continue
 			}
-			terms = append(terms, "lower(i.ext)=?")
 			args = append(args, "."+strings.ToLower(x))
 		}
-		require(len(terms) > 0, 400, "Enter a file extension")
-		add("i.dir=0 AND (" + strings.Join(terms, " OR ") + ")")
+		count := len(args) - start
+		require(count > 0, 400, "Enter a file extension")
+		add("i.dir=0 AND lower(i.ext) IN (" + strings.Repeat("?,", count-1) + "?)")
 	}
 	for _, f := range []struct{ key, expr string }{
 		{"min", "i.dir=0 AND i.size>=?"}, {"max", "i.dir=0 AND i.size<=?"},
@@ -141,8 +139,7 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 		add("i.suspect=1")
 	}
 	if key := q.Get("match"); key != "" {
-		_, e := hex.DecodeString(key)
-		require(e == nil && len(key) == 64, 400, "Invalid file fingerprint")
+		require(validHex(key, 32), 400, "Invalid file fingerprint")
 		add("i.content<>'' AND i.content=? AND i.suspect=0", strings.ToLower(key))
 	}
 	if date := q.Get("taken"); date != "" {
@@ -180,28 +177,36 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 					s.refreshIndex(v.ID)
 				}
 			}()
+			query := "SELECT i.path,i.stamp,i.content FROM file_index i WHERE " + candidates + " AND i.path>? ORDER BY i.path LIMIT 512"
+			type candidate struct{ path, stamp, content string }
+			var file candidate
+			var batch []candidate
 			for {
 				check(r.Context().Err())
-				rows := s.rows("SELECT i.path,i.stamp,i.content FROM file_index i WHERE "+candidates+" AND i.path>? ORDER BY i.path LIMIT 512", append(args, after)...)
-				for _, row := range rows {
-					after = row["path"].(string)
+				batch = batch[:0]
+				for row := range s.query(query, append(args, after)...) {
+					check(row.Scan(&file.path, &file.stamp, &file.content))
+					batch = append(batch, file)
+				}
+				for _, file := range batch {
+					after = file.path
 					if !v.permits(after, need) {
 						total--
 						continue
 					}
 					st, err := visibleEntry(v.Root, after)
-					if err != nil || st == nil || stamp(st) != row["stamp"] {
+					if err != nil || st == nil || stamp(st) != file.stamp {
 						stale = true
 						total--
 						continue
 					}
 					it := liveItem(after, st)
 					if duplicates {
-						it.Duplicate = row["content"].(string)
+						it.Duplicate = file.content
 					}
 					visit(it)
 				}
-				if len(rows) < 512 {
+				if len(batch) < 512 {
 					break
 				}
 			}
@@ -240,8 +245,7 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 		add("(i.dir<? OR (i.dir=? AND ("+strings.Join(columns, ",")+")"+cmp+"("+strings.Repeat("?,", len(columns)-1)+"?)))", append([]any{after.Dir, after.Dir}, values...)...)
 	}
 	order := "i.dir DESC," + strings.Join(columns, direction+",") + direction
-	rows, e := s.db.QueryContext(r.Context(), "SELECT i.path,i.name,i.dir,i.size,i.modified,i.stamp,i.content FROM file_index i WHERE "+where+" ORDER BY "+order, args...)
-	check(e)
+	rows := checked(s.db.QueryContext(r.Context(), "SELECT i.path,i.name,i.dir,i.size,i.modified,i.stamp,i.content FROM file_index i WHERE "+where+" ORDER BY "+order, args...))
 	defer rows.Close()
 	if page == nil {
 		page = make([]item, 0, pageSize)
@@ -252,9 +256,9 @@ func (s *Server) indexedPage(r *http.Request, v volume, p string, photos *photoQ
 			s.refreshIndex(v.ID)
 		}
 	}()
+	var it item
+	var want, key string
 	for rows.Next() {
-		var it item
-		var want, key string
 		check(rows.Scan(&it.Path, &it.Name, &it.Dir, &it.Size, &it.Modified, &want, &key))
 		// Do not disclose a cached result if it now points through a link,
 		// has been replaced, or is no longer a visible filesystem object.

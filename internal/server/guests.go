@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -346,10 +347,12 @@ func (s *Server) publishGuest(v volume, j job, target string, st fs.FileInfo, pr
 	// collisions so an upload-only visitor does not learn existing names.
 	v.inspect(target, true)
 	j.checkStage(v, st, false)
+	s.guardPaths(context.Background(), v, target)
 	check(v.Root.MkdirAll(path.Dir(target), 0750))
 	dst := target
 	for i := 1; ; i++ {
 		valid(dst)
+		s.guardPaths(context.Background(), v, dst)
 		require(v.permits(dst, v.required|Write), 403, "Folder permission denied")
 		run(s.db, "UPDATE uploads SET state='publishing',target=?,stamp=? WHERE id=?", dst, stamp(st), j.ID)
 		err := v.Root.Link(j.part(), dst)

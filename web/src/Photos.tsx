@@ -1,7 +1,7 @@
 import { arrive } from './motion';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Download, Flag, FlagOff, Plus, Tags, X } from 'lucide-react';
-import { colours, bytes, markings, type Item, type FileMarks } from './api';
+import { colours, bytes, hasMarkings, markings, type Item, type FileMarks } from './api';
 import { Button, Icon, useFilePopover } from './controls';
 import './photos.css';
 
@@ -35,7 +35,7 @@ function title(value: string) {
 }
 
 export function markSummary(info?: FileMarks) {
-    if (!info) return '';
+    if (!info || !hasMarkings(info)) return '';
     return [
         info.Flag === 'pick' ? 'Picked' : info.Flag === 'reject' ? 'Rejected' : '',
         info.Colour && title(info.Colour) + ' label',

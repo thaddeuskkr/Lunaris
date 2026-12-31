@@ -681,11 +681,13 @@ input[type='checkbox'] {
         width: max(24px, var(--check-size));
         height: max(24px, var(--check-size));
     }
-    .file-area input[type='checkbox']:focus {
+    :is(.file-area, .history-check) input[type='checkbox']:focus {
         box-shadow: none;
         outline: none;
     }
-    :where(:root:not([data-pointer])) .file-area input[type='checkbox']:focus-visible::before {
+    :where(:root:not([data-pointer]))
+        :is(.file-area, .history-check)
+        input[type='checkbox']:focus-visible::before {
         outline: 2px solid var(--link);
         outline-offset: 2px;
     }
@@ -4913,13 +4915,260 @@ dialog.confirmation[inert] {
     /* The native value stays on one line. The full drive name is shown below. */
     appearance: none;
 }
-.drive-history .line > svg {
-    flex: none;
+.drive-history {
+    container: history / inline-size;
+    --history-check: max(2.25rem, 32px);
+    --history-actions: calc(2 * var(--compact-height) + 0.25rem);
+}
+.drive-history > .titlebar {
+    margin-bottom: 0.125rem;
+}
+.history-context {
+    margin-bottom: 1rem;
+    font-size: var(--label-size);
+}
+.history-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    margin-top: 0.5rem;
+}
+@media (min-height: 30rem) {
+    .history-bar:has(.history-count) {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: var(--paper);
+    }
+    .history-row {
+        scroll-margin-top: 8rem;
+    }
+}
+.history-filters {
+    border: 0;
+    justify-self: start;
+}
+.history-filters button {
+    justify-content: center;
+}
+.history-actions,
+.history-row-actions,
+.history-count {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+.history-actions {
+    grid-column: 2;
+    padding-bottom: 0.375rem;
+}
+.history-actions .btn {
+    min-width: 7.875rem;
+}
+.history-actions .destructive {
+    border-color: color-mix(in srgb, var(--error) 38%, var(--edge));
+}
+.history-columns,
+.history-row {
+    display: grid;
+    grid-template-columns: var(--history-check) minmax(0, 1fr) var(--history-actions);
+    align-items: center;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--edge);
+}
+.history-columns {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--edge);
+    min-height: max(2.875rem, 44px);
+    font-size: var(--caption-size);
+    font-weight: var(--font-weight-label);
     color: var(--muted);
 }
-.drive-history [aria-pressed='true'] {
-    background: var(--focus);
+.history-columns label {
+    display: none;
+}
+.history-count {
+    width: fit-content;
+    min-height: var(--compact-height);
     color: var(--link);
+    font-variant-numeric: tabular-nums;
+}
+.history-count svg {
+    width: 1rem;
+    height: 1rem;
+}
+.history-row {
+    padding-block: 0.875rem;
+}
+.history-row[data-selected] {
+    background: var(--focus);
+}
+.history-check {
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+}
+@media (forced-colors: none) {
+    .history-check input[type='checkbox'] {
+        width: var(--history-check);
+        height: var(--history-check);
+    }
+}
+.history-data {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.55fr) minmax(0, 0.85fr);
+    align-items: center;
+    gap: 0.25rem 1rem;
+    overflow-wrap: anywhere;
+}
+.history-path {
+    font-weight: var(--font-weight-medium);
+    font-size: var(--filename-size);
+}
+.history-row .history-data {
+    font-size: var(--caption-size);
+}
+.history-activity small,
+.history-expiry {
+    color: var(--muted);
+}
+.history-activity small {
+    margin-top: 0.125rem;
+}
+.history-size {
+    font-variant-numeric: tabular-nums;
+}
+.history-expiry > span {
+    display: none;
+}
+.history-data [role='alert'] {
+    grid-column: 1 / -1;
+}
+.history-row-actions {
+    justify-content: end;
+    gap: 0.25rem;
+}
+.history-row-actions [data-action='purge']:hover {
+    color: var(--error);
+}
+.history-review {
+    margin-block: 0.875rem;
+    max-height: 30dvh;
+    overflow: auto;
+}
+.history-review li {
+    padding-block: 0.5rem;
+    border-top: 1px solid var(--edge);
+}
+@media (pointer: coarse), (max-width: 800px) {
+    .drive-history {
+        --history-check: 44px;
+    }
+}
+@container history (max-width: 53rem) {
+    .history-data {
+        display: block;
+    }
+    .history-row .history-data {
+        color: var(--muted);
+        grid-area: 1 / 2 / 2 / -1;
+    }
+    .history-path {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        min-height: var(--compact-height);
+        padding-inline-end: calc(var(--history-actions) + 0.5rem);
+        color: var(--ink);
+    }
+    .history-activity small,
+    .history-expiry > span {
+        display: inline;
+    }
+    .history-activity small::before,
+    .history-expiry::before {
+        content: ' · ';
+    }
+    .history-columns .history-data > span {
+        display: none;
+    }
+    .history-columns label {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--compact-height);
+        cursor: pointer;
+    }
+    .history-row {
+        align-items: start;
+        padding-block: 0.25rem 0.75rem;
+    }
+    .history-row-actions {
+        grid-area: 1 / 3;
+        justify-self: end;
+    }
+}
+@container history (max-width: 37rem) {
+    .history-filters {
+        grid-column: 1 / -1;
+        justify-self: stretch;
+        border-bottom: 1px solid var(--edge);
+    }
+    .history-context {
+        margin-bottom: 0.5rem;
+    }
+    .history-columns,
+    .history-actions {
+        grid-row: 2;
+        align-self: stretch;
+        padding-block: 0.375rem;
+        border-bottom: 1px solid var(--edge);
+    }
+    .history-bar:has(.history-actions) .history-columns {
+        grid-column: 1;
+        grid-template-columns: var(--history-check) minmax(0, 1fr);
+        border-top: 0;
+        gap: 0.25rem;
+    }
+    .history-actions {
+        gap: 0.375rem;
+    }
+    .history-actions .btn {
+        padding-inline: 0.625rem;
+        gap: 0.375rem;
+    }
+    .history-row {
+        gap: 0.25rem;
+    }
+    .history-count {
+        gap: 0.25rem;
+    }
+}
+@container history (max-width: 28rem) {
+    .history-actions .btn {
+        min-width: 6.125rem;
+    }
+    .history-actions .btn svg {
+        display: none;
+    }
+}
+@container history (max-width: 23rem) {
+    .history-actions .btn {
+        min-width: 0;
+    }
+    .history-count svg {
+        display: none;
+    }
+}
+@container history (max-width: 19rem) {
+    .history-actions {
+        grid-column: 1 / -1;
+        justify-content: end;
+    }
+    .history-bar:has(.history-actions) .history-columns {
+        grid-row: 3;
+        grid-column: 1 / -1;
+        padding-block: 0;
+    }
 }
 .drive-rules {
     max-width: 42rem;

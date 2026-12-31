@@ -48,6 +48,17 @@ export type UploadCheck = {
     failure?: string;
 };
 
+function useTransferProgress() {
+    const [, redraw] = useState(0);
+    useLayoutEffect(() => engine.onProgress(() => redraw((tick) => tick + 1)), []);
+}
+
+// Byte updates only affect the visible active rows, not history or the folder behind them.
+function ActiveRows({ tasks, row }: { tasks: Task[]; row: (task: Task) => ReactNode }) {
+    useTransferProgress();
+    return tasks.map(row);
+}
+
 export function TransferIndicator({
     checks,
     active,
@@ -59,6 +70,7 @@ export function TransferIndicator({
     active: Task[];
     link: Workspace['link'];
 }) {
+    useTransferProgress();
     const transfers = { ...link('queue'), 'aria-label': 'Transfers' };
     const failures = checks.filter((c) => c.failure).length;
     const pending = [
@@ -747,7 +759,6 @@ export function Transfers({
 }) {
     const { history, error } = uploads;
     const page = useRef<HTMLDivElement>(null);
-    // The workspace supplies a new navigation callback on each progress tick.
     const locate = useRef(showInFolder);
     useLayoutEffect(() => {
         locate.current = showInFolder;
@@ -975,7 +986,7 @@ export function Transfers({
                                     {active.some(canPause) && ' Keep this tab open while files transfer.'}
                                 </small>
                             )}
-                            {current.map(taskRow)}
+                            <ActiveRows tasks={current} row={taskRow} />
                         </>
                     )}
                     <ServerJobs source={jobs} list={inHistory ? finished : ongoing} />

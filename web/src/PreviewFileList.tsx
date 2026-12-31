@@ -6,7 +6,7 @@ import { List, X } from 'lucide-react';
 import { bytes, markings, type Item } from './api';
 import { Button, Icon, useMediaQuery } from './controls';
 import { FileIcon } from './ui';
-import { FileLabel, nameHints } from './FileLabel';
+import { FileLabel, useListingHints } from './FileLabel';
 import { MarkIcons, markSummary } from './Photos';
 import { WindowedRows } from './Listing';
 import './preview-files.css';
@@ -73,7 +73,7 @@ export function PreviewFileList({
     // once its scroll container exists, even if all pages are already cached.
     const [container, setContainer] = useState<HTMLDivElement | null>(null);
     const root = useMemo(() => ({ current: container }), [container]);
-    const hints = useMemo(() => nameHints(files.map((file) => file.Name)), [files]);
+    const hints = useListingHints(files);
     const index = files.findIndex((f) => f.Path === current.Path);
     useDialog(panel, list.narrow);
     const close = list.close;

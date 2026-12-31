@@ -134,9 +134,9 @@ import {
     useLeaveWarning,
 } from './navigation';
 import { AccountMenu, PersonalSettings, UploadPolicy } from './Account';
-import { Admin } from './Panels';
+import { lazyPage } from './LazyPage';
 import { useBand, focusRow, useFolderWatch } from './Listing';
-import { useJobs, queueJob } from './Jobs';
+import { jobName, useJobs, queueJob, watchJob, type Job } from './Jobs';
 import {
     Transfers,
     TransferIndicator,
@@ -154,9 +154,10 @@ import {
     FileRows,
     useSortedListing,
     SelectionBar,
+    SelectionCount,
     useStackedGridRow,
     FileLabel,
-    nameHints,
+    useListingHints,
     Inspector,
     Viewer,
     ViewerLayer,
@@ -168,6 +169,8 @@ import { MediaDock, restoreQueue } from './MediaDock';
 import { FolderDescription } from './TextPreview';
 import { apple, shortcuts } from './Shortcuts';
 import { createPortal } from 'react-dom';
+
+const Admin = lazyPage(async () => (await import('./Panels')).Admin, <p role="status">Loading…</p>);
 
 // Match the drawer layout in style.css, including phones rotated to landscape.
 const drawerQuery = '(max-width: 800px), (pointer: coarse) and (max-height: 480px)';
@@ -317,9 +320,8 @@ function DeleteDialog({
     volume: Volume;
     selected: Item[];
     cancel: () => void;
-    confirm: (background: boolean) => Promise<void>;
+    confirm: () => Promise<void>;
 }) {
-    const [background, runLater] = useState(false);
     const first = selected[0];
     return (
         <Confirmation
@@ -333,7 +335,7 @@ function DeleteDialog({
             }
             action="Delete"
             onCancel={cancel}
-            confirm={() => confirm(background)}
+            confirm={confirm}
         >
             {selected.length === 1 ? (
                 <>
@@ -347,10 +349,6 @@ function DeleteDialog({
             {volume.Retention
                 ? 'This drive retains deleted items for ' + volume.Retention + ' days.'
                 : 'This cannot be undone.'}
-            <label className="flex gap-2 items-center mt-3">
-                <input type="checkbox" checked={background} onChange={(e) => runLater(e.target.checked)} />
-                Run in background
-            </label>
         </Confirmation>
     );
 }
@@ -427,6 +425,7 @@ export default function Browser({
     const volumes = profile.volumes || [];
     const sharedDrives = useMemo(() => volumes.filter((v) => !v.Personal), [profile.volumes]);
     const codes = useMemo(() => driveCodes(sharedDrives), [profile.volumes]);
+    const byVolume = useMemo(() => new Map(volumes.map((v) => [v.ID, v])), [profile.volumes]);
     const home = volumes.find((v) => v.Personal);
     const [vid, choose] = useState(
         () =>
@@ -436,11 +435,7 @@ export default function Browser({
             '',
     );
     // Respect a saved choice. Avoid opening an upload-only drive by default.
-    const volume =
-            volumes.find((v) => v.ID === vid) ||
-            sharedDrives.find((v) => v.Rights & 1) ||
-            home ||
-            sharedDrives[0],
+    const volume = byVolume.get(vid) || sharedDrives.find((v) => v.Rights & 1) || home || sharedDrives[0],
         id = volume?.ID || '',
         driveRights = volume?.Rights || 0;
     const [folderAccess, setFolderAccess] = useState<{ id: string; path: string; rights: number }>();
@@ -513,7 +508,7 @@ export default function Browser({
     const savedView = useBrowsing(profile.user.ID, 'library:' + libraryID, profile.browsing, true);
 
     const fromFavourite = fileView && 'preview' in fileView ? fileView.fromFavourite : undefined;
-    const viewerDrive = fromFavourite ? volumes.find((v) => v.ID === fromFavourite) : volume;
+    const viewerDrive = fromFavourite ? byVolume.get(fromFavourite) : volume;
     const queue = section === 'queue';
     const favourites = section === 'favourites';
     const fromSecond = fileView?.second;
@@ -634,10 +629,11 @@ export default function Browser({
             ? fileView.direct
             : undefined;
     // A linked file may be past page one. Never scan the entire folder to open it.
-    const hints = useMemo(() => nameHints(items.map((f) => f.Name)), [items]);
+    const hints = useListingHints(items);
+    const previewing = !!fileView && 'preview' in fileView;
     const filesInView = useMemo(
-        () => items.filter((x) => !x.Dir && (x.Rights ?? rights) & 2),
-        [items, rights],
+        () => (previewing ? items.filter((x) => !x.Dir && (x.Rights ?? rights) & 2) : []),
+        [items, rights, previewing],
     );
     const duplicateGroups = useMemo(() => {
         const groups = new Map<string, number>();
@@ -732,7 +728,12 @@ export default function Browser({
     const [viewOptions, showOptions] = useState(false);
 
     const { menu, trigger, context, close: closeMenu } = useFileMenu();
-    const { clip, copy, finish: finishPaste } = useFileClipboard(profile.user.ID, () => tick((n) => n + 1));
+    const {
+        clip,
+        copy,
+        consume,
+        changed: notifyTabs,
+    } = useFileClipboard(profile.user.ID, () => tick((n) => n + 1));
     const [renaming, renameBatch] = useState<{ volume: string; paths: string[]; secondary?: boolean }>();
     const [removing, remove] = useState<{ volume: Volume; path: string; items: Item[] }>();
     const [otherDetails, inspectOther] = useState<PaneDetails>();
@@ -912,8 +913,41 @@ export default function Browser({
             say({ status: 'error', title: message(e) });
     }, []);
     const refreshHistory = useCallback(() => tick((n) => n + 1), []);
-    const jobs = useJobs(false, refreshHistory, queue);
-    const [later, runLater] = useState(false);
+    function jobNotice(job: Job) {
+        const failed = job.state === 'failed';
+        const kind = jobName(job.kind);
+        if (job.undo) recentActions.remember(job.undo, kind + ' · ' + job.label);
+        say((current) =>
+            current?.status === 'error' && !failed
+                ? current
+                : {
+                      status: failed ? 'error' : job.state === 'done' ? 'success' : 'info',
+                      title: kind + (failed ? ' failed' : job.state === 'done' ? ' complete' : ' cancelled'),
+                      detail: failed ? (
+                          <>
+                              <bdi>{job.stoppedAt || job.label}</bdi> · {job.error}
+                          </>
+                      ) : (
+                          job.label
+                      ),
+                      action: failed ? { transfer: job.id } : undefined,
+                      undo: job.undo,
+                  },
+        );
+    }
+    function pendingJob(id: string) {
+        say((current) =>
+            current?.status === 'error'
+                ? current
+                : {
+                      status: 'info',
+                      title: 'Job queued',
+                      detail: 'Continuing on the server.',
+                      action: { transfer: id },
+                  },
+        );
+    }
+    const jobs = useJobs(false, refreshHistory, queue, jobNotice, reverse);
     const refresh = useCallback(() => {
         refreshHistory();
         select([]);
@@ -1172,26 +1206,37 @@ export default function Browser({
     }, [id, path, q, filters, folderFilters, hideRaw, list, read]);
     useEffect(() => {
         if (!selected.length || loading || loadError || loadedScope !== scopeKey) return;
-        const byID = new Map<string, Item>();
-        const listed = cursor ? new Set<string>() : undefined;
+        // Index just the selection, even when thousands of rows are loaded.
+        const byID = new Map<string, Item | undefined>();
+        const unseen = cursor ? new Set<string>() : undefined;
+        for (const old of selected) {
+            byID.set(old.ID, undefined);
+            unseen?.add(old.Path);
+        }
         for (const item of items) {
-            byID.set(item.ID, item);
-            listed?.add(item.Path);
+            if (byID.has(item.ID)) byID.set(item.ID, item);
+            unseen?.delete(item.Path);
         }
         const current: Item[] = [];
         for (const old of selected) {
             const item = byID.get(old.ID);
             // A re-sort can push selected IDs onto the next page.
             if (item?.Path === old.Path) current.push(item);
-            else if (!item && listed && !listed.has(old.Path)) current.push(old);
+            else if (!item && unseen?.has(old.Path)) current.push(old);
         }
         if (current.length !== selected.length) select(current);
         else setSelected(current);
     }, [items, loading, cursor, loadError, loadedScope, scopeKey]);
+    // Direct visits to settings don't need a folder behind them.
+    // Once opened, keep its rows, scroll position and refreshes across navigation.
+    const [hasBrowsed, setHasBrowsed] = useState(!settings);
+    const listingActive = hasBrowsed || !settings;
     useEffect(() => {
+        if (!listingActive) return;
+        setHasBrowsed(true);
         void load();
         return () => listingRequest.current?.abort();
-    }, [load]);
+    }, [load, listingActive]);
     useFolderWatch(scroll, {
         volume: id,
         path,
@@ -1256,7 +1301,7 @@ export default function Browser({
                 action: { transfer: key },
             });
         engine.completed = (task) => {
-            const source = volumes.find((v) => v.ID === task.volume);
+            const source = byVolume.get(task.volume);
             const drive = source?.Name ?? 'Unavailable volume';
             const detail = task.source ? downloadSource(task, drive) : join(drive, task.path);
             const renamed = task.localName && (task.archive || task.localName !== task.path.split('/').pop());
@@ -1314,8 +1359,20 @@ export default function Browser({
                 say({ status: 'success', title: 'Restored to ' + id.collection });
                 return;
             }
-            const result = await api<{ count: number }>('/undo/' + id, {});
+            const result = await api<{ count: number; job?: string }>('/undo/' + id + '?background=1', {});
             recentActions.remove(id);
+            jobs.reload();
+            if (result.job) {
+                watchJob(result.job, {
+                    pending: pendingJob,
+                    finished: (job) => {
+                        if (job.state !== 'done') return jobNotice(job);
+                        say({ status: 'success', title: 'Undone', detail: result.count + ' restored' });
+                        reload();
+                    },
+                });
+                return;
+            }
             say({
                 status: 'success',
                 title: 'Undone',
@@ -1337,6 +1394,7 @@ export default function Browser({
         }
     }
     const [batch, report] = useState<{
+        job: string;
         op: string;
         to: string;
         volume: string;
@@ -1359,7 +1417,7 @@ export default function Browser({
         from = id,
         targetID = id,
         secondary = false,
-        background = false,
+        retryOf?: string,
     ) {
         const skipped = new Set<number>();
         try {
@@ -1372,7 +1430,7 @@ export default function Browser({
                 name,
                 paths: chosen,
             };
-            const targetDrive = volumes.find((v) => v.ID === targetID);
+            const targetDrive = byVolume.get(targetID);
             const plan = await api<Plan>('/files/plan', mutation);
             const decisions = await fileReview.review({
                 plan,
@@ -1398,84 +1456,114 @@ export default function Browser({
             plan.conflicts.forEach((c, i) => {
                 if (decisions[i] === 'skip') skipped.add(c.index);
             });
-            if (background) {
-                if (plan.conflicts.length)
-                    throw new Error('Resolve name conflicts with Run in background turned off.');
-                await queueJob({ operation: { ...mutation, decisions, proof: plan.proof } });
-                if (op === 'move' || op === 'copy') finishPaste(chosen);
-                if (!secondary) clearSelection();
-                say({ status: 'info', title: 'Job queued', detail: 'Check Transfers for progress.' });
-                refreshHistory();
+            const operation = { ...mutation, decisions, proof: plan.proof };
+            const complete = (
+                summary: { target: string; completed: number; skipped: number },
+                undo?: string | null,
+            ) => {
+                const labels: Record<string, string> = {
+                    copy: 'Copied',
+                    group: 'Moved to new folder',
+                    move: 'Moved',
+                    delete: targetDrive?.Retention ? 'Moved to Trash' : 'Deleted',
+                    rename: 'Renamed',
+                };
+                const creating = op === 'mkdir' || op === 'create';
+                const locating =
+                    (searching || targetID !== id) && (creating || op === 'move' || op === 'copy');
+                const target = summary.target;
+                const single = chosen.find((_, i) => !skipped.has(i));
+                recentActions.remember(
+                    undo,
+                    labels[op] + ' · ' + (summary.completed === 1 ? single : summary.completed + ' items'),
+                );
+                say((current) =>
+                    current?.status === 'error' && !retryOf
+                        ? current
+                        : {
+                              status: 'success',
+                              title: !summary.completed ? 'Skipped' : labels[op] || 'Created',
+                              undo,
+                              detail: summary.skipped
+                                  ? summary.completed + ' completed · ' + summary.skipped + ' skipped'
+                                  : locating
+                                    ? join(targetDrive?.Name ?? '', chosen.length === 1 ? target : to)
+                                    : undefined,
+                              action:
+                                  locating && list && !!target && chosen.length === 1
+                                      ? { target, volume: targetID }
+                                      : undefined,
+                          },
+                );
+            };
+            if (['move', 'copy', 'group', 'delete'].includes(op)) {
+                await queueJob(
+                    { operation },
+                    {
+                        pending: pendingJob,
+                        finished: (job) => {
+                            notifyTabs();
+                            if (job.state === 'done') {
+                                // A reviewed retry is a fresh job. Retire the stale Retry
+                                // control only after the remaining items have succeeded.
+                                if (retryOf)
+                                    void api('/jobs/' + retryOf, { action: 'dismiss' }).then(
+                                        jobs.reload,
+                                        jobs.reload,
+                                    );
+                                complete(
+                                    {
+                                        target: job.target ?? '',
+                                        completed: job.total - (job.skipped ?? 0),
+                                        skipped: job.skipped ?? 0,
+                                    },
+                                    job.undo,
+                                );
+                                return;
+                            }
+                            if (
+                                job.state === 'failed' &&
+                                chosen.length > 1 &&
+                                chosen[job.done] &&
+                                op !== 'group'
+                            ) {
+                                const failed = job.done;
+                                report({
+                                    job: job.id,
+                                    skipped,
+                                    completed: failed - [...skipped].filter((i) => i < failed).length,
+                                    retry: chosen.filter((_, i) => i >= failed && !skipped.has(i)),
+                                    op,
+                                    to,
+                                    volume: id,
+                                    chosen,
+                                    from,
+                                    target: targetID,
+                                    failed,
+                                    error: job.error || 'Operation failed',
+                                });
+                            }
+                            jobNotice(job);
+                        },
+                    },
+                );
+                if (batch?.volume === id && batch.op === op) report(undefined);
+                if (op === 'move' || op === 'copy') consume(chosen);
+                if (!secondary) {
+                    captureOrder();
+                    clearSelection();
+                }
                 return;
             }
-            const result = await request('/files', { ...mutation, decisions, proof: plan.proof });
-            const summary = (await result.json()) as { target: string; completed: number; skipped: number };
-            if (batch?.volume === id && batch.op === op) report(undefined);
-            if (op === 'move' || op === 'copy') finishPaste(chosen);
+            const result = await request('/files', operation);
             if (secondary) refreshHistory();
             else {
                 captureOrder();
                 refresh();
             }
-            const labels: Record<string, string> = {
-                copy: 'Copied',
-                group: 'Moved to new folder',
-                move: 'Moved',
-                delete: targetDrive?.Retention ? 'Moved to Trash' : 'Deleted',
-                rename: 'Renamed',
-            };
-            const creating = op === 'mkdir' || op === 'create';
-            const locating = (searching || targetID !== id) && (creating || op === 'move' || op === 'copy');
-            const target = summary.target;
-            const undo = result.headers.get('X-Lunaris-Undo');
-            const single = chosen.find((_, i) => !skipped.has(i));
-            recentActions.remember(
-                undo,
-                labels[op] + ' · ' + (summary.completed === 1 ? single : summary.completed + ' items'),
-            );
-            say({
-                status: 'success',
-                title: !summary.completed ? 'Skipped' : labels[op] || 'Created',
-                undo,
-                detail: summary.skipped
-                    ? summary.completed + ' completed · ' + summary.skipped + ' skipped'
-                    : locating
-                      ? join(
-                            volumes.find((v) => v.ID === targetID)?.Name ?? '',
-                            chosen.length === 1 ? target : to,
-                        )
-                      : undefined,
-                action:
-                    locating && list && !!target && chosen.length === 1
-                        ? { target, volume: targetID }
-                        : undefined,
-            });
+            complete(await result.json(), result.headers.get('X-Lunaris-Undo'));
         } catch (e) {
             if (!secondary || op === 'delete') refreshHistory();
-            if (
-                e instanceof ApiError &&
-                e.failedIndex !== undefined &&
-                chosen[e.failedIndex] &&
-                ['copy', 'move', 'delete'].includes(op)
-            ) {
-                say(undefined);
-                const failed = e.failedIndex;
-                report({
-                    skipped,
-                    completed: failed - [...skipped].filter((i) => i < failed).length,
-                    retry: chosen.filter((_, i) => i >= failed && !skipped.has(i)),
-                    op,
-                    to,
-                    volume: id,
-                    chosen,
-                    from,
-                    target: targetID,
-                    failed: e.failedIndex,
-                    error: e.message,
-                });
-                if (op !== 'delete') finishPaste(chosen);
-                return;
-            }
             if (op !== 'copy' && op !== 'move') throw e;
             if (
                 chosen.length === 1 &&
@@ -1564,7 +1652,7 @@ export default function Browser({
         setRevealing(isRaw(target) ? 'raw' : 'file');
         // An unchanged folder keeps its listing mounted while Transfers is open.
         // Recheck it before focusing a path that may have changed on disk.
-        if (parent === path && volume === id && !searching) {
+        if (listingActive && parent === path && volume === id && !searching) {
             setLoadedScope('');
             set([]);
             count(0);
@@ -1613,10 +1701,9 @@ export default function Browser({
     function paste() {
         if (!clip || !canPaste || pasting) return;
         pasteBusy(true);
-        act(clip.op, path, '', clip.paths, clip.volume, id, false, later).finally(() => pasteBusy(false));
+        act(clip.op, path, '', clip.paths, clip.volume, id).finally(() => pasteBusy(false));
     }
     function hold(op: 'copy' | 'move') {
-        runLater(false);
         if (paths.length > 5000) return error('Choose up to 5,000 items.');
 
         const locations = new Set(paths.map(parentPath));
@@ -2066,7 +2153,7 @@ export default function Browser({
         write: write && !!(selectionRights & 4),
         showInFolder: searching ? showInFolder : undefined,
     };
-    const sourceRights = clip ? clip.rights & (volumes.find((v) => v.ID === clip.volume)?.Rights ?? 0) : 0;
+    const sourceRights = clip ? clip.rights & (byVolume.get(clip.volume)?.Rights ?? 0) : 0;
     const pasteRights = clip?.op === 'copy' ? 2 : clip?.volume === id ? 4 | 32 : 2 | 4 | 8 | 32;
     const pasteHint = useMemo(
         () => (clip?.volume === id ? pasteProblem(clip.paths, path) : ''),
@@ -2777,6 +2864,8 @@ export default function Browser({
                 {past && (
                     <DriveHistory
                         key={JSON.stringify([historyID, workspace.retained.file])}
+                        jobs={jobs.jobs}
+                        openJob={(transfer) => followNotice({ transfer })}
                         back={back}
                         volumes={historyDrives}
                         volume={historyDrive}
@@ -3107,14 +3196,6 @@ export default function Browser({
                                         </strong>
                                     )}
                                     <div className="clip-location">
-                                        <label className="flex gap-2 items-center">
-                                            <input
-                                                type="checkbox"
-                                                checked={later}
-                                                onChange={(e) => runLater(e.target.checked)}
-                                            />
-                                            Run in background
-                                        </label>
                                         <small>
                                             From <bdi>{clip.source}</bdi>
                                             {!split &&
@@ -3203,6 +3284,8 @@ export default function Browser({
                                                     batch.retry,
                                                     batch.from,
                                                     batch.target,
+                                                    false,
+                                                    batch.job,
                                                 );
                                             }}
                                         >
@@ -3236,11 +3319,7 @@ export default function Browser({
                                     <summary>
                                         Review {batch.op} results
                                         {batch.op !== 'delete' &&
-                                            ' in ' +
-                                                join(
-                                                    volumes.find((v) => v.ID === batch.target)?.Name ?? '',
-                                                    batch.to,
-                                                )}
+                                            ' in ' + join(byVolume.get(batch.target)?.Name ?? '', batch.to)}
                                     </summary>
                                     {batch.chosen.map((p, i) => (
                                         <small key={i}>
@@ -3564,7 +3643,7 @@ export default function Browser({
                                         volume={volume}
                                         selected={selected}
                                         cancel={() => confirmDelete(false)}
-                                        confirm={(bg) => act('delete', path, '', paths, id, id, false, bg)}
+                                        confirm={() => act('delete')}
                                     />
                                 )}
                             </DialogLayer>
@@ -3574,7 +3653,7 @@ export default function Browser({
                                         volume={removing.volume}
                                         selected={removing.items}
                                         cancel={() => remove(undefined)}
-                                        confirm={(bg) =>
+                                        confirm={() =>
                                             act(
                                                 'delete',
                                                 removing.path,
@@ -3583,7 +3662,6 @@ export default function Browser({
                                                 removing.volume.ID,
                                                 removing.volume.ID,
                                                 true,
-                                                bg,
                                             )
                                         }
                                     />
@@ -3606,7 +3684,9 @@ export default function Browser({
                                         <Icon label="Clear selection" icon={X} onClick={clearSelection} />
                                         <div role="status" className="selection-count">
                                             <span className="selection-main">
-                                                <b>{selected.length} selected</b>
+                                                <b>
+                                                    <SelectionCount count={selected.length} />
+                                                </b>
                                                 {selected.every((x) => !x.Dir) && (
                                                     <span className="muted">
                                                         {' · '}
@@ -3810,7 +3890,6 @@ export default function Browser({
                                         clip.volume,
                                         second.id,
                                         true,
-                                        later,
                                     ).finally(() => pasteBusy(false));
                                 }}
                                 preview={(item, origin) => {

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -30,6 +29,7 @@ type renameRow struct {
 	Error  string `json:"error,omitempty"`
 }
 
+var renameSeparators = strings.NewReplacer("/", "-", "\\", "-")
 var renameToken = regexp.MustCompile(`\{[A-Za-z]+\}`)
 var renameMediaToken = regexp.MustCompile(`\{(artist|title|album|taken|camera|width|height)\}`)
 
@@ -38,12 +38,7 @@ var renameMediaToken = regexp.MustCompile(`\{(artist|title|album|taken|camera|wi
 func (s *Server) renameValues(ctx context.Context, v volume, p string, st fs.FileInfo) map[string]string {
 	require(v.permits(p, Read), 403, "Read permission required for metadata")
 	var m mediaMetadata
-	var raw string
-	e := s.db.QueryRowContext(ctx, "SELECT metadata FROM file_index WHERE vid=? AND path=? AND stamp=? AND suspect=0", v.ID, p, stamp(st)).Scan(&raw)
-	if e != sql.ErrNoRows {
-		check(e)
-	}
-	if raw != "" {
+	if raw := s.indexedMetadata(ctx, v.ID, p, st); raw != "" {
 		check(json.Unmarshal([]byte(raw), &m))
 	}
 	values := map[string]string{"{artist}": m.Artist, "{album}": m.Album, "{title}": m.Title, "{camera}": m.Camera}
@@ -55,7 +50,7 @@ func (s *Server) renameValues(ctx context.Context, v volume, p string, st fs.Fil
 		values["{height}"] = strconv.Itoa(m.Height)
 	}
 	for key, value := range values {
-		values[key] = strings.NewReplacer("/", "-", "\\", "-").Replace(value)
+		values[key] = renameSeparators.Replace(value)
 	}
 	return values
 }
@@ -89,8 +84,9 @@ func (in renameRequest) draft(p string, st fs.FileInfo, index int, re *regexp.Re
 	values["{ext}"] = ext
 	values["{n}"] = fmt.Sprintf("%0*d", in.Digits, in.Start+index)
 	values["{date}"] = st.ModTime().UTC().Format("2006-01-02")
-	values["{folder}"] = path.Base(parent(p))
-	if parent(p) == "" {
+	folder := parent(p)
+	values["{folder}"] = path.Base(folder)
+	if folder == "" {
 		values["{folder}"] = ""
 	}
 	if len(name) > 255 {
@@ -107,11 +103,12 @@ func (in renameRequest) draft(p string, st fs.FileInfo, index int, re *regexp.Re
 	if row.Error != "" {
 		return row
 	}
-	if !safeName(result) || len(path.Join(parent(p), result)) > 4096 {
+	target := path.Join(folder, result)
+	if !safeName(result) || len(target) > 4096 {
 		row.Error = "Invalid or overly long name"
 		return row
 	}
-	row.After = path.Join(parent(p), result)
+	row.After = target
 	return row
 }
 
@@ -136,14 +133,14 @@ func (s *Server) batchRename(w http.ResponseWriter, r *http.Request, u user) {
 		defer s.mu.Unlock()
 	}
 	v := s.access(u, in.Volume, List|Write|Move)
-	chosen := map[string]bool{}
+	chosen := make(map[string]bool, len(in.Paths))
 	for _, p := range in.Paths {
 		valid(p)
 		require(p != "" && !chosen[p], 400, "Choose distinct items")
 		chosen[p] = true
 	}
 	rows := make([]renameRow, len(in.Paths))
-	destinations := map[string]int{}
+	destinations := make(map[string]int, len(in.Paths))
 	h := sha256.New()
 	sign := json.NewEncoder(h)
 	check(sign.Encode(v.ID))
@@ -151,9 +148,7 @@ func (s *Server) batchRename(w http.ResponseWriter, r *http.Request, u user) {
 	accessWarning := false
 	for i, p := range in.Paths {
 		check(ctx.Err())
-		for dir := parent(p); dir != ""; dir = parent(dir) {
-			require(!chosen[dir], 400, "Choose a folder or its contents separately")
-		}
+		require(!selectedParent(chosen, p), 400, "Choose a folder or its contents separately")
 		st := v.inspect(p, false)
 		if st.IsDir() {
 			v.checkTree(ctx, p, v.required, true)
@@ -199,7 +194,7 @@ func (s *Server) batchRename(w http.ResponseWriter, r *http.Request, u user) {
 	}
 	require(in.Apply == proof && issues == 0 && changes > 0, 409, "The selection changed. Review a fresh preview.")
 	defer s.refreshIndex(v.ID)
-	var undo []reversal
+	undo := make([]reversal, 0, changes)
 	for i, row := range rows {
 		if row.Before == row.After {
 			continue

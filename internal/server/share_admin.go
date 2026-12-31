@@ -38,9 +38,7 @@ func (s *Server) adminShareRoutes() {
 		defer s.mu.Unlock()
 		res := run(s.db, `DELETE FROM shares WHERE id=? AND EXISTS (
  SELECT 1 FROM files WHERE files.id=shares.fid AND vid NOT IN (SELECT vid FROM homes))`, r.PathValue("id"))
-		n, err := res.RowsAffected()
-		check(err)
-		require(n == 1, 404, "Link not found")
+		require(rowsAffected(res) == 1, 404, "Link not found")
 		s.audit(u.ID, "Revoke shared drive link", "")
 		respond(w, true)
 	})

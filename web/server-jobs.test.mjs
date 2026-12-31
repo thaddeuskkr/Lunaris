@@ -33,7 +33,7 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
     await button('Actions for Grouped').click();
     await menu('Download archive').click();
     await menu('Prepare resumable ZIP').click();
-    await p.getByText('Preparing ZIP', { exact: true }).waitFor();
+    await p.getByText(/^(Preparing ZIP|Archive complete)$/).waitFor();
     await p.goto(url + '/transfers');
     const download = p.locator('.server-jobs a[download]');
     await download.waitFor();
@@ -48,16 +48,58 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
         operation: { volume: vid, op: 'archive', paths: ['Grouped'], format: 'zip' },
     });
     const own = await api('jobs');
-    assert.equal(own.length, 2);
+    assert.equal(own.length, 3);
+    assert(own.some((j) => j.kind === 'move' && j.undo));
     assert(own.some((j) => j.id === id));
     const admin = await api('jobs?admin=1');
-    assert.equal(admin.length, 2);
-    assert(admin.every((j) => j.owner === 'admin' && !('label' in j) && !('error' in j)));
+    assert.equal(admin.length, 3);
+    assert(admin.every((j) => j.owner === 'admin' && !('label' in j) && !('error' in j) && !('undo' in j)));
     await p.setViewportSize({ width: 375, height: 812 });
     const jobsURL = /\/api\/v1\/jobs(?:\?admin=1)?$/;
     await p.route(jobsURL, async (route) => {
         const jobs = route.request().url().endsWith('?admin=1') ? admin : own;
-        await route.fulfill({ json: jobs.map((job) => ({ ...job, state: 'queued', done: 0, bytes: 0 })) });
+        await route.fulfill({
+            json: [
+                ...jobs.map((job, i) =>
+                    i === 0
+                        ? {
+                              ...job,
+                              kind: 'move',
+                              state: 'running',
+                              phase: 'verifying',
+                              verifying: 'original',
+                              done: 0,
+                              bytes: 200 * 2 ** 30,
+                              size: 200 * 2 ** 30,
+                              verified: 100 * 2 ** 30,
+                              reused: 190 * 2 ** 30,
+                              work: 600 * 2 ** 30,
+                              processed: 300 * 2 ** 30,
+                              rate: 110 * 2 ** 20,
+                          }
+                        : {
+                              ...job,
+                              state: 'queued',
+                              waiting: i === 1 ? 'path' : 'capacity',
+                              done: 0,
+                              bytes: 0,
+                          },
+                ),
+                {
+                    ...jobs[0],
+                    id: 'ab123456'.repeat(6),
+                    kind: 'move',
+                    state: 'running',
+                    phase: 'checking',
+                    size: 200 * 2 ** 30,
+                    work: 600 * 2 ** 30,
+                    processed: 160 * 2 ** 30,
+                    bytes: 160 * 2 ** 30,
+                    done: 0,
+                    total: 1,
+                },
+            ],
+        });
     });
     for (const view of ['transfers', 'admin/overview']) {
         await p.goto(url + '/' + view);
@@ -71,8 +113,16 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
                 await row.locator('time').getAttribute('datetime'),
                 new Date(j.created * 1000).toISOString(),
             );
-            assert((await row.innerText()).includes(view === 'transfers' ? j.label : 'admin'));
+            if (view === 'transfers') assert.equal(await row.locator('.file-label').textContent(), j.label);
+            else assert((await row.innerText()).includes('admin'));
         }
+        await rows.getByText('50%', { exact: true }).waitFor();
+        await rows.getByText('Verifying original', { exact: true }).waitFor();
+        await rows.getByText(/190 GB reused/).waitFor();
+        await rows.getByText('Checking partial copy', { exact: true }).waitFor();
+        await rows.getByText('100 GB of 200 GB', { exact: true }).waitFor();
+        await rows.getByText(/Waiting for another job/).waitFor();
+        await rows.getByText(/Waiting for a transfer slot/).waitFor();
         await shot(p, view === 'transfers' ? 'pair' : 'admin-pair');
     }
     await p.unroute(jobsURL);
@@ -80,9 +130,10 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
     await p.goto(drive);
     await button('Actions for Grouped').click();
     await menu('Delete').click();
-    await p.getByLabel('Run in background').check();
+    assert.equal(await p.getByLabel('Run in background').count(), 0);
+    await shot(p, 'delete');
     await p.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
-    await p.getByText('Job queued', { exact: true }).waitFor();
+    await p.getByText('Deleted', { exact: true }).waitFor();
     await p.goto(url + '/transfers');
     await p
         .locator('.server-jobs .line')
@@ -103,4 +154,32 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
     });
     await button('Actions for Clipboard.txt').waitFor();
     assert.equal(String(await readFile(join(storage, 'Clipboard.txt'))), 'test content');
+});
+
+await exercise('job-undo', async ({ p, url, storage, other, vid, api, volumes, shot }) => {
+    await writeFile(join(storage, 'Original.txt'), 'my file');
+    const operation = {
+        op: 'move',
+        paths: ['Original.txt'],
+        volume: vid,
+        toVolume: volumes.find((v) => v.Name === 'Second').ID,
+    };
+    const { proof } = await api('files/plan', operation);
+    const { id } = await api('jobs', { operation: { ...operation, proof } });
+    await p.setViewportSize({ width: 375, height: 812 });
+    await p.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await p.goto(url + '/transfers');
+    const undo = p.getByRole('button', { name: 'Undo job #' + id.slice(0, 8), exact: true });
+    await undo.waitFor();
+    await p.reload();
+    await undo.waitFor();
+    await shot(p, 'history');
+    assert.equal(await readFile(join(other, 'Original.txt'), 'utf8'), 'my file');
+    const reversal = p.waitForResponse((r) => r.url().includes('/undo/') && r.request().method() === 'POST');
+    await undo.click();
+    assert((await (await reversal).json()).job);
+    await p.getByText('Undone', { exact: true }).waitFor();
+    assert.equal(await readFile(join(storage, 'Original.txt'), 'utf8'), 'my file');
+    await assert.rejects(readFile(join(other, 'Original.txt')), { code: 'ENOENT' });
+    assert((await api('jobs')).every((job) => !job.undo));
 });

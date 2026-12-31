@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -105,10 +104,7 @@ func (c *thumbnailCache) restore() error {
 		for _, entry := range batch {
 			key, ok := strings.CutSuffix(entry.Name(), ".thumb")
 			hash := strings.TrimPrefix(key, rawCachePrefix)
-			if !ok || len(hash) != 64 || !entry.Type().IsRegular() {
-				continue
-			}
-			if _, e := hex.DecodeString(hash); e != nil {
+			if !ok || !entry.Type().IsRegular() || !validHex(hash, sha256.Size) {
 				continue
 			}
 			info, e := entry.Info()

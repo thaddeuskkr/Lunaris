@@ -62,7 +62,8 @@ func cameraIcon(tiff []byte) []byte {
 
 func (m *mediaService) thumbnail(ctx context.Context, in photoInput, side int) []byte {
 	f, name := in.f, in.name
-	if mediaType(name) == "audio" {
+	switch mediaType(name) {
+	case "audio":
 		peaks := m.peaks(ctx, f)
 		if len(peaks) == 0 {
 			return nil
@@ -79,8 +80,7 @@ func (m *mediaService) thumbnail(ctx context.Context, in photoInput, side int) [
 			}
 		}
 		return mediaJPEG(img)
-	}
-	if mediaType(name) == "image" {
+	case "image":
 		source := m.photo(ctx, in)
 		if source == nil {
 			return nil
@@ -122,7 +122,7 @@ type photoSource struct {
 }
 
 func openPhoto(ctx context.Context, f *os.File, name string, size int64) *photoSource {
-	head := make([]byte, min(size, 512<<10))
+	head := make([]byte, min(size, photoHeaderSize))
 	if _, err := f.ReadAt(head, 0); err != nil {
 		return nil
 	}

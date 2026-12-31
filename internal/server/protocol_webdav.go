@@ -40,7 +40,7 @@ func davConditions(h http.Header, st fs.FileInfo) {
 			return true
 		}
 		etag := `"` + digest(stamp(st)) + `"`
-		for _, tag := range strings.Split(tags, ",") {
+		for tag := range strings.SplitSeq(tags, ",") {
 			tag = strings.TrimSpace(tag)
 			if weak {
 				tag = strings.TrimPrefix(tag, "W/")

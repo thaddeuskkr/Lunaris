@@ -24,25 +24,28 @@ export async function exercise(name, fn) {
     try {
         await mkdir(storage);
         await mkdir(other);
-        server = spawn(resolve(process.env.LUNARIS_TEST_BINARY || '../lunaris'), [], {
-            cwd: tmp,
-            env: {
-                ...process.env,
-                LUNARIS_LISTEN: listener,
-                LUNARIS_PUBLIC_URL: url,
-                LUNARIS_DATA_DIR: join(tmp, 'data'),
-                LUNARIS_STORAGE_BASE: tmp,
-                LUNARIS_SFTP_LISTEN: '',
-                LUNARIS_WEBDAV: '',
-                LUNARIS_EVENT_HOOK: '',
-            },
-            stdio: ['ignore', 'ignore', 'pipe'],
-        });
-        let log = '';
-        server.stderr.on('data', (data) => {
-            log += data;
-            token = log.match(/One-time setup token: ([0-9a-f]{48})/)?.[1];
-        });
+        const start = () => {
+            server = spawn(resolve(process.env.LUNARIS_TEST_BINARY || '../lunaris'), [], {
+                cwd: tmp,
+                env: {
+                    ...process.env,
+                    LUNARIS_LISTEN: listener,
+                    LUNARIS_PUBLIC_URL: url,
+                    LUNARIS_DATA_DIR: join(tmp, 'data'),
+                    LUNARIS_STORAGE_BASE: tmp,
+                    LUNARIS_SFTP_LISTEN: '',
+                    LUNARIS_WEBDAV: '',
+                    LUNARIS_EVENT_HOOK: '',
+                },
+                stdio: ['ignore', 'ignore', 'pipe'],
+            });
+            let log = '';
+            server.stderr.on('data', (data) => {
+                log += data;
+                token = log.match(/One-time setup token: ([0-9a-f]{48})/)?.[1];
+            });
+        };
+        start();
         browser =
             process.env.LUNARIS_TEST_WEBKIT === '1'
                 ? await webkit.launch()
@@ -54,6 +57,21 @@ export async function exercise(name, fn) {
             return page;
         };
         const p = await makePage();
+        // Simulate a process crash with the same isolated mounts and database.
+        const restart = async (whileStopped) => {
+            const exited = once(server, 'exit');
+            server.kill('SIGKILL');
+            await exited;
+            await whileStopped?.();
+            start();
+            for (let attempt = 0; attempt < 100; attempt++) {
+                if (server.exitCode !== null) throw new Error('Test server exited during restart');
+                const ready = await p.request.get(url + '/api/v1/me').catch(() => undefined);
+                if (ready?.ok()) return;
+                await wait(100);
+            }
+            throw new Error('Test server did not restart');
+        };
         const api = async (path, body, method = body ? 'POST' : 'GET') => {
             const result = await p.request.fetch(url + '/api/v1/' + path, {
                 headers: { 'X-Lunaris': '1' },
@@ -84,6 +102,7 @@ export async function exercise(name, fn) {
         const { volumes } = await api('me');
         await fn({
             p,
+            restart,
             api,
             shot,
             url,

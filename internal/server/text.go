@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -150,9 +149,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 	// Stage, verify and publish through the normal upload journal. Other
 	// clients can never observe a partially written file.
 	revalidate := func() user {
-		current := s.current(r)
-		require(current.ID == u.ID, 401, "Session expired")
-		current.home = u.home
+		current := s.revalidate(r, u)
 		v, p, st = s.linkedItem(current, id, rights)
 		require(v.ID == j.Volume && p == j.Path && !st.IsDir() && st.Size() <= textLimit, 412, "File changed. Reload before saving.")
 		check(r.Context().Err())
@@ -193,7 +190,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 	current := revalidate()
 	stage, e := v.Root.Lstat(j.part())
 	check(e)
-	require(os.SameFile(stage, info) && stamp(stage) == stamp(info) && info.Size() == j.Size && stage.Sys().(*syscall.Stat_t).Nlink == 1, 409, "Staging file changed")
+	require(os.SameFile(stage, info) && stamp(stage) == stamp(info) && info.Size() == j.Size && linkCount(stage) == 1, 409, "Staging file changed")
 	j.edit = true
 	s.publishVerified(r.Context(), current, v, j, f, info, "")
 	saved, e := f.Stat()

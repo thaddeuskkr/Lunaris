@@ -67,18 +67,14 @@ func (s *Server) checkListedEntries(id string, page []item) {
 		args[i+1] = page[i].Path
 		listed[page[i].Path] = &page[i]
 	}
-	rows, err := s.db.Query("SELECT path,size,modified FROM file_index WHERE vid=? AND path IN ("+strings.Repeat("?,", len(page)-1)+"?)", args...)
-	check(err)
-	defer rows.Close()
 	var p string
 	var size, modified int64
-	for rows.Next() {
-		check(rows.Scan(&p, &size, &modified))
+	for row := range s.query("SELECT path,size,modified FROM file_index WHERE vid=? AND path IN ("+strings.Repeat("?,", len(page)-1)+"?)", args...) {
+		check(row.Scan(&p, &size, &modified))
 		if it := listed[p]; it != nil && size == it.Size && modified == it.Modified {
 			delete(listed, p)
 		}
 	}
-	check(rows.Err())
 	if len(listed) > 0 {
 		s.refreshIndex(id)
 	}
@@ -90,9 +86,7 @@ func (s *Server) startIndex() {
 	i.cancel, i.wake, i.enrich = cancel, make(chan struct{}, 1), make(chan struct{}, 1)
 	i.dirty = make(map[string]bool)
 	s.startThumbnails(ctx)
-	s.wg.Add(2)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		tick := time.NewTicker(5 * time.Minute)
 		defer tick.Stop()
 		for {
@@ -130,9 +124,8 @@ func (s *Server) startIndex() {
 				c.scan <- work
 			}
 		}
-	}()
-	go func() {
-		defer s.wg.Done()
+	})
+	s.wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -141,7 +134,7 @@ func (s *Server) startIndex() {
 				s.indexPass(ctx, nil)
 			}
 		}
-	}()
+	})
 	if s.settings.Load().Revision > 0 {
 		s.refreshIndex("")
 	}
@@ -190,8 +183,7 @@ func (s *Server) indexRoot(row object) *os.Root {
 	if root == nil || !mounted(root, row["location"].(string), s.marker(root.Name())) {
 		return nil
 	}
-	pin, e := root.OpenRoot(".")
-	check(e)
+	pin := checked(root.OpenRoot("."))
 	return pin
 }
 
@@ -305,6 +297,7 @@ func indexHash(ctx context.Context, f *os.File, size int64, buf []byte) (string,
 	chunk := indexChunk(size)
 	key := sha256.New()
 	fmt.Fprintf(key, "%d:%d:", size, chunk)
+	var digest chunkDigest
 	sum := sha256.New()
 	for start := int64(0); start < size; start += chunk {
 		sum.Reset()
@@ -319,7 +312,7 @@ func indexHash(ctx context.Context, f *os.File, size int64, buf []byte) (string,
 			sum.Write(b)
 			n -= int64(len(b))
 		}
-		fmt.Fprintf(key, "%x", sum.Sum(nil))
+		key.Write(digest.encode(sum))
 	}
 	return hex.EncodeToString(key.Sum(nil)), nil
 }
@@ -364,12 +357,23 @@ func (s *Server) enrichIndex(ctx context.Context, v volume) {
 	if verify {
 		cutoff = max(cutoff, time.Now().Add(-7*24*time.Hour).UnixNano())
 	}
-	buf := make([]byte, 256<<10)
+	buf := transferBuffers.Get().(*transferBuffer)
+	defer transferBuffers.Put(buf)
+	type candidate struct {
+		path, stamp string
+		rehash      bool
+	}
+	var file candidate
+	batch := make([]candidate, 0, 64)
 	after := ""
 	for {
 		check(ctx.Err())
-		batch := s.rows(`SELECT path,stamp,content='' OR verified<? AS rehash FROM file_index WHERE vid=? AND dir=0 AND path>?
-            AND (content='' OR metadata='' OR verified<?) ORDER BY path LIMIT 64`, cutoff, v.ID, after, cutoff)
+		batch = batch[:0]
+		for row := range s.query(`SELECT path,stamp,content='' OR verified<? FROM file_index WHERE vid=? AND dir=0 AND path>?
+            AND (content='' OR metadata='' OR verified<?) ORDER BY path LIMIT 64`, cutoff, v.ID, after, cutoff) {
+			check(row.Scan(&file.path, &file.stamp, &file.rehash))
+			batch = append(batch, file)
+		}
 		if len(batch) == 0 {
 			// Complete only the request consumed by this pass. A second
 			// verification requested during hashing must stay pending.
@@ -379,7 +383,7 @@ func (s *Server) enrichIndex(ctx context.Context, v volume) {
 			return
 		}
 		type record struct{ p, stamp, key, metadata, tags string }
-		ready := []record{}
+		ready := make([]record, 0, 16)
 		save := func() {
 			if len(ready) == 0 {
 				return
@@ -398,21 +402,20 @@ func (s *Server) enrichIndex(ctx context.Context, v volume) {
 			})
 			ready = ready[:0]
 		}
-		if len(s.rows(indexVolumes+" AND v.id=?", v.ID)) == 0 {
+		if !s.exists("SELECT 1 FROM ("+indexVolumes+") WHERE id=?", v.ID) {
 			return
 		}
-		for _, r := range batch {
+		for _, file := range batch {
 			check(ctx.Err())
-			after = r["path"].(string)
-			want := r["stamp"].(string)
-			key, meta, tags, e := s.indexContent(ctx, v, after, want, buf, r["rehash"].(int64) != 0)
+			after = file.path
+			key, meta, tags, e := s.indexContent(ctx, v, after, file.stamp, buf[:], file.rehash)
 			if e != nil {
 				if !errors.Is(e, fs.ErrNotExist) && ctx.Err() == nil {
 					run(s.db, "UPDATE index_status SET failed=1 WHERE vid=?", v.ID)
 				}
 				continue
 			}
-			ready = append(ready, record{after, want, key, meta, tags})
+			ready = append(ready, record{after, file.stamp, key, meta, tags})
 			if len(ready) >= 16 {
 				save()
 			}
@@ -427,10 +430,7 @@ func (s *Server) indexRoutes() {
 		scanning, processing := s.indexBusy(v.ID)
 		var scanned, total, hashed, files, suspect int64
 		var failed, verify bool
-		e := s.db.QueryRow("SELECT scanned,failed,verify FROM index_status WHERE vid=?", v.ID).Scan(&scanned, &failed, &verify)
-		if e != sql.ErrNoRows {
-			check(e)
-		}
+		scanOptional(s.db.QueryRow("SELECT scanned,failed,verify FROM index_status WHERE vid=?", v.ID), &scanned, &failed, &verify)
 		clause, args := v.indexScope("i", List|Read)
 		check(s.db.QueryRow(`SELECT count(*),count(NULLIF(content,'')),count(*) FILTER(WHERE dir=0),coalesce(sum(suspect),0)
             FROM file_index i WHERE i.vid=?`+clause, append([]any{v.ID}, args...)...).Scan(&total, &hashed, &files, &suspect))

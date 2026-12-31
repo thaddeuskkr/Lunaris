@@ -42,6 +42,15 @@ func (s *Server) volumes(u user) []volume {
 	return s.volumesFor(u, "")
 }
 
+func (s *Server) volumesByID(u user) map[string]volume {
+	volumes := s.volumes(u)
+	drives := make(map[string]volume, len(volumes))
+	for _, v := range volumes {
+		drives[v.ID] = v
+	}
+	return drives
+}
+
 // Single-drive requests (including every transfer chunk) only need the
 // selected drive's grants, mount and rules. Keep the full list in name order.
 func (s *Server) volumesFor(u user, only string) []volume {

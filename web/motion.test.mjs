@@ -769,3 +769,53 @@ await exercise('settings-motion', async ({ p, url }) => {
     await details.locator('summary').click();
     assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
 });
+
+await exercise('selection-count', async ({ p, url, vid, storage, makePage, shot }) => {
+    for (const name of ['First.txt', 'Second.txt']) await writeFile(join(storage, name), name);
+    const phone = await makePage({
+        viewport: { width: 375, height: 812 },
+        isMobile: true,
+        hasTouch: true,
+        storageState: await p.context().storageState(),
+    });
+    await phone.goto(url + '/drive/' + vid);
+    const check = (i) => phone.locator(`[data-file-index="${i}"] input[type=checkbox]`);
+    await check(0).tap();
+    const count = phone.locator('.selection-count .tabular-nums');
+    await count.waitFor();
+    for (const reducedMotion of ['no-preference', 'reduce']) {
+        await phone.emulateMedia({ reducedMotion });
+        await phone.waitForFunction(() => !document.getAnimations().length);
+        const frames = await check(1).evaluate(async (checkbox) => {
+            const number = document.querySelector('.selection-count .tabular-nums');
+            const toggle = async () => {
+                checkbox.click();
+                await Promise.resolve();
+                return number.getAnimations();
+            };
+            const offset = () => new DOMMatrix(getComputedStyle(number).transform).m42;
+            const adding = await toggle();
+            for (const animation of adding) {
+                animation.pause();
+                animation.currentTime = 45;
+            }
+            const before = offset();
+            const reversing = await toggle();
+            const after = offset();
+            for (const animation of reversing) animation.finish();
+            return { animations: adding.length + reversing.length, before, after };
+        });
+        if (reducedMotion === 'reduce') assert.equal(frames.animations, 0);
+        else {
+            assert(frames.before > 0);
+            assert(Math.abs(frames.before - frames.after) < 0.1, 'Selection count jumped on reversal');
+        }
+        assert.equal(await count.textContent(), '1');
+        await check(1).tap();
+        assert.equal(await count.textContent(), '2');
+        await shot(phone, reducedMotion);
+        await check(1).tap();
+        await phone.setViewportSize({ width: 812, height: 375 });
+        await phone.emulateMedia({ colorScheme: 'dark' });
+    }
+});

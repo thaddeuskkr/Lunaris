@@ -96,6 +96,47 @@ func TestDriveHistory(t *testing.T) {
 	}
 }
 
+func TestBulkHistoryPurge(t *testing.T) {
+	f := setup(t)
+	admin := f.cookie
+	f.call("PUT", "rules?volume="+f.vid, driveRules{Retention: 7}, 200)
+	uid := f.post("admin/user", object{"name": "member", "password": "a long test secret"})
+	f.post("admin/grant", object{"id": f.vid, "principal": uid, "rights": All})
+	remove := func(name string) string {
+		check(os.WriteFile(f.file(name), []byte("old"), 0600))
+		f.call("POST", "files", f.op("delete", name), 200)
+		var id string
+		check(f.s.db.QueryRow("SELECT id FROM retained WHERE path=?", name).Scan(&id))
+		return id
+	}
+	other := remove("other")
+	f.cookie = f.call("POST", "login", object{"name": "member", "password": "a long test secret"}, 200).Result().Cookies()[0].Value
+	first, second := remove("first"), remove("second")
+	check(os.WriteFile(f.file("first"), []byte("live"), 0600))
+	purge := func(ids []string, status int) string {
+		return f.call("POST", "history/purge", object{"ids": ids}, status).Body.String()
+	}
+	purge(nil, 400)
+	purge([]string{first, first}, 400)
+	purge([]string{first, ""}, 400)
+	purge(make([]string, 501), 400)
+	f.cookie = admin
+	f.post("admin/grant", object{"id": f.vid, "principal": uid, "rights": List | Read | Delete})
+	f.cookie = f.call("POST", "login", object{"name": "member", "password": "a long test secret"}, 200).Result().Cookies()[0].Value
+	var out []struct {
+		ID     string
+		Purged bool
+		Status int
+	}
+	check(json.Unmarshal([]byte(purge([]string{first, other, "missing", second}, 200)), &out))
+	if len(out) != 4 || out[0].ID != first || !out[0].Purged || out[1].Status != 403 || out[2].Status != 404 || out[3].ID != second || !out[3].Purged {
+		t.Fatal(out)
+	}
+	if b, err := os.ReadFile(f.file("first")); err != nil || string(b) != "live" || f.s.retainedBytes(f.vid) != 3 || !f.s.exists("SELECT 1 FROM retained WHERE id=?", other) {
+		t.Fatal("purge touched a live or unauthorized file", err)
+	}
+}
+
 func TestHistoryRecoveryAndFavourites(t *testing.T) {
 	f := setup(t)
 	f.call("PUT", "rules?volume="+f.vid, driveRules{Retention: 7}, 200)

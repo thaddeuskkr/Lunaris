@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"net/http"
 	"strings"
 	"unicode/utf8"
@@ -57,14 +56,11 @@ func (s *Server) deviceUser(secret string) (u user) {
 	}
 	var grant deviceGrant
 	var last int64
-	e := s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL,d.id,coalesce(d.vid,''),d.readonly,d.lastused
+	if !scanOptional(s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL,d.id,coalesce(d.vid,''),d.readonly,d.lastused
  FROM app_passwords d JOIN users u ON u.id=d.uid
- WHERE d.secret=? AND (d.expires=0 OR d.expires>?) AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(secret), now(), s.settings.Load().OIDC.Only).
-		Scan(&u.ID, &u.Name, &u.Admin, &u.OIDC, &grant.id, &grant.volume, &grant.readonly, &last)
-	if e == sql.ErrNoRows {
+ WHERE d.secret=? AND (d.expires=0 OR d.expires>?) AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(secret), now(), s.settings.Load().OIDC.Only), &u.ID, &u.Name, &u.Admin, &u.OIDC, &grant.id, &grant.volume, &grant.readonly, &last) {
 		return user{}
 	}
-	check(e)
 	u.device = &grant
 	if last < now()-60 {
 		run(s.db, "UPDATE app_passwords SET lastused=? WHERE id=? AND lastused=?", now(), grant.id, last)
@@ -99,17 +95,13 @@ func (s *Server) appPasswordRoutes() {
 		res := run(s.db, `INSERT INTO app_passwords(id,uid,secret,label,created,expires,vid,readonly)
      SELECT ?,?,?,?,?,?,nullif(?,''),? FROM sessions WHERE id=? AND uid=? AND expires>?`,
 			id, u.ID, digest(secret), in.Label, now(), expires, in.Volume, in.Readonly, session(r), u.ID, now())
-		n, e := res.RowsAffected()
-		check(e)
-		require(n == 1, 401, "Sign in again")
+		require(rowsAffected(res) == 1, 401, "Sign in again")
 		s.audit(u.ID, "Create app password", "")
 		respond(w, object{"id": id, "password": secret, "expires": expires})
 	})
 	s.route("DELETE /api/v1/devices/{id}", func(w http.ResponseWriter, r *http.Request, u user) {
 		res := run(s.db, "DELETE FROM app_passwords WHERE uid=? AND id=?", u.ID, r.PathValue("id"))
-		n, e := res.RowsAffected()
-		check(e)
-		require(n == 1, 404, "App password not found")
+		require(rowsAffected(res) == 1, 404, "App password not found")
 		s.audit(u.ID, "Revoke app password", "")
 		respond(w, true)
 	})

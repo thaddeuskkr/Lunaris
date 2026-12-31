@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -27,6 +26,7 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 	keep := make([]string, len(in.Files))
 	var exposed, public, revoked bool
 	at := now()
+	reviewExisting := in.Policy == "ask" || replaces(in.Policy)
 	for i, file := range in.Files {
 		valid(file.Path)
 		require(file.Path != "" && file.Size >= 0, 400, "Invalid file")
@@ -35,18 +35,20 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 		if !v.permits(p, List|Write) || !v.permits(file.Path, List|Write) {
 			continue
 		}
-		exposed = exposed || links.contains(parent(p))
-		public = public || insideFolder(links.public, parent(p))
-		revoked = revoked || links.linked[p] && (in.Policy == "ask" || replaces(in.Policy))
+		dir := parent(p)
+		exposed = exposed || links.contains(dir)
+		public = public || insideFolder(links.public, dir)
 		keep[i] = uploadReview(v, p, nil, links)
-		if in.Policy == "ask" || replaces(in.Policy) {
-			st := v.inspect(p, true)
+		reviews[i] = keep[i]
+		if !reviewExisting {
+			continue
+		}
+		revoked = revoked || links.linked[p]
+		if st := v.inspect(p, true); st != nil {
 			reviews[i] = uploadReview(v, p, st, links)
-			if in.Policy == "ask" && st != nil {
+			if in.Policy == "ask" {
 				conflicts = append(conflicts, fileConflict{Index: i, Incoming: conflictSide{Size: file.Size, Modified: file.Mtime}, Existing: sideInfo(st), Replace: !st.IsDir() && v.permits(p, Delete)})
 			}
-		} else {
-			reviews[i] = uploadReview(v, p, nil, links)
 		}
 	}
 	if public {
@@ -65,7 +67,8 @@ func uploadReview(v volume, p string, st fs.FileInfo, links linkLocations) strin
 	if st != nil {
 		identity = linkIdentity(st)
 	}
-	return digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%t\x00%d\x00%s", v.ID, p, links.contains(parent(p)), insideFolder(links.public, parent(p)), links.linked[p], v.RulesRevision, identity))
+	dir := parent(p)
+	return digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%t\x00%d\x00%s", v.ID, p, links.contains(dir), insideFolder(links.public, dir), links.linked[p], v.RulesRevision, identity))
 }
 func (s *Server) checkReview(v volume, p, policy, review string) {
 	if review == "" {
@@ -80,10 +83,8 @@ func (s *Server) checkReview(v volume, p, policy, review string) {
 }
 func (s *Server) checkUploadReview(v volume, p string, j job) {
 	var review string
-	err := s.db.QueryRow("SELECT review FROM upload_reviews WHERE id=?", j.ID).Scan(&review)
-	if err == sql.ErrNoRows {
+	if !scanOptional(s.db.QueryRow("SELECT review FROM upload_reviews WHERE id=?", j.ID), &review) {
 		return
 	}
-	check(err)
 	s.checkReview(v, p, j.Policy, review)
 }

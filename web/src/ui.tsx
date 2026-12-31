@@ -51,6 +51,17 @@ export function Avatar({
     );
 }
 
+const fileGlyphs: Record<string, LucideIcon> = {
+    image: FileImage,
+    text: FileText,
+    archive: FileArchive,
+    sheet: FileSpreadsheet,
+    audio: FileMusic,
+    playlist: ListMusic,
+    video: FileVideo,
+    pdf: FileType,
+};
+
 export function FileIcon({
     item,
     grid = false,
@@ -69,46 +80,31 @@ export function FileIcon({
             </span>
         );
     const k = kind(item.Name, true);
-    const small = !grid && k === 'image' ? '&small=1' : '';
-    const src = base + fileURL(item, '/thumbnail?optional=1&v=' + item.Modified + small);
-    const original = src + '-original';
-    const show = !!(
-        read &&
-        (!item.shared || item.shared.download || k === 'image') &&
-        item.ID &&
-        src !== failed &&
-        original !== failed
-    );
-    // Browser-native WebP/AVIF previews remain available without server tools.
-    const fallback = grid && read && item.ID && item.Size <= 12 << 20 && /\.(webp|avif)$/i.test(item.Name);
-    if ((show && ['image', 'audio', 'video'].includes(k)) || (fallback && failed === src))
-        return (
-            <img
-                key={show ? src : original}
-                ref={loadThumbnail}
-                decoding="async"
-                className={grid ? 'thumb large' : 'thumb'}
-                data-src={show ? src : base + fileURL(item, '?preview')}
-                alt=""
-                onLoad={(e) => fadeIn(e.currentTarget)}
-                onError={(e) => {
-                    if (e.currentTarget.hasAttribute('src')) set(show ? src : original);
-                }}
-            />
-        );
-    const Glyph: LucideIcon =
-        (
-            {
-                image: FileImage,
-                text: FileText,
-                archive: FileArchive,
-                sheet: FileSpreadsheet,
-                audio: FileMusic,
-                playlist: ListMusic,
-                video: FileVideo,
-                pdf: FileType,
-            } as Record<string, LucideIcon>
-        )[k] ?? File;
+    const media =
+        k === 'image' || ((k === 'audio' || k === 'video') && (!item.shared || item.shared.download));
+    if (read && item.ID && media) {
+        const small = !grid && k === 'image' ? '&small=1' : '';
+        const src = base + fileURL(item, '/thumbnail?optional=1&v=' + item.Modified + small);
+        const original = src + '-original';
+        const show = failed !== src && failed !== original;
+        // Browser-native WebP/AVIF previews remain available without server tools.
+        if (show || (grid && failed === src && item.Size <= 12 << 20 && /\.(webp|avif)$/i.test(item.Name)))
+            return (
+                <img
+                    key={show ? src : original}
+                    ref={loadThumbnail}
+                    decoding="async"
+                    className={grid ? 'thumb large' : 'thumb'}
+                    data-src={show ? src : base + fileURL(item, '?preview')}
+                    alt=""
+                    onLoad={(e) => fadeIn(e.currentTarget)}
+                    onError={(e) => {
+                        if (e.currentTarget.hasAttribute('src')) set(show ? src : original);
+                    }}
+                />
+            );
+    }
+    const Glyph = fileGlyphs[k] ?? File;
     return (
         <span className={'file-icon ' + k}>
             <Glyph />

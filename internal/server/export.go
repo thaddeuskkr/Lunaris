@@ -39,6 +39,18 @@ func (s *Server) archiveFilename(format string) string {
 	}
 	return filename
 }
+
+// Interactive requests fail fast. Prepared archives wait for a slot.
+func (s *Server) reserveCompressor(message string) func() {
+	select {
+	case s.compressors <- struct{}{}:
+		return func() { <-s.compressors }
+	default:
+		fail(503, message)
+		return nil
+	}
+}
+
 func (s *Server) archive(w http.ResponseWriter, r *http.Request, u user, op operation) {
 	v := s.access(u, op.Volume, Read|List)
 	archiveType(op.Format)
@@ -46,12 +58,7 @@ func (s *Server) archive(w http.ResponseWriter, r *http.Request, u user, op oper
 		v.inspect(p, false)
 	}
 	if op.Format == "tar.gz" || op.Format == "tar.xz" {
-		select {
-		case s.compressors <- struct{}{}:
-			defer func() { <-s.compressors }()
-		default:
-			fail(503, "Archive compression is busy. Retry shortly.")
-		}
+		defer s.reserveCompressor("Archive compression is busy. Retry shortly.")()
 	}
 	filename := s.archiveFilename(op.Format)
 	writeBundle(w, r, v, op.Paths, filename, "", op.Format)
@@ -159,6 +166,9 @@ func encodeBundle(ctx context.Context, out io.Writer, v volume, paths []string, 
 			n, e := io.ReadFull(f, buf[:min(left, int64(len(buf)))])
 			check(e)
 			_, e = dst.Write(buf[:n])
+			if j, _ := ctx.Value(progressKey{}).(*work); j != nil && record != nil {
+				j.add(n)
+			}
 			check(e)
 			left -= int64(n)
 		}
@@ -166,27 +176,7 @@ func encodeBundle(ctx context.Context, out io.Writer, v volume, paths []string, 
 		check(e)
 		require(stamp(current) == stamp(st), 409, "File changed during download")
 	}
-	// Export each path once even if a search selected both a folder and
-	// its children. Keep the request order for unrelated items.
-	roots := make(map[string]bool, len(paths))
-	for _, p := range paths {
-		roots[p] = true
-	}
-	for _, p := range paths {
-		if !roots[p] {
-			continue
-		}
-		roots[p] = false
-		skip := false
-		for dir := parent(p); dir != ""; dir = parent(dir) {
-			if _, ok := roots[dir]; ok {
-				skip = true
-				break
-			}
-		}
-		if skip {
-			continue
-		}
+	for _, p := range bundleRoots(paths) {
 		st := v.inspect(p, false)
 		add(p, st)
 		if st.IsDir() {
@@ -195,10 +185,29 @@ func encodeBundle(ctx context.Context, out io.Writer, v volume, paths []string, 
 	}
 	if zipOut != nil {
 		check(zipOut.Close())
-	} else {
+	}
+	if tarOut != nil {
 		check(tarOut.Close())
 	}
 	if compressor != nil {
 		check(compressor.Close())
 	}
+}
+
+// Export each path once even if a search selected both a folder and
+// its children. Keep the request order for unrelated items.
+func bundleRoots(paths []string) []string {
+	var result []string
+	roots := stringSet(paths)
+	for _, p := range paths {
+		if !roots[p] {
+			continue
+		}
+		roots[p] = false
+		if selectedParent(roots, p) {
+			continue
+		}
+		result = append(result, p)
+	}
+	return result
 }

@@ -547,6 +547,10 @@ function Memberships({
                     ? selected.has(x.id) === (filter === 'Selected')
                     : Boolean('source' in x ? x.source : x.oidc) === (filter === 'OIDC'))),
     );
+    const canBulkEdit = !!open && !readonly && filtered.length > 1;
+    const selectedCount = canBulkEdit
+        ? filtered.reduce((count, x) => count + Number(selected.has(x.id)), 0)
+        : 0;
     const locked = (x: Group | User) => readonly || ('source' in x && !!x.source);
     function update(list: (Group | User)[], checked: boolean) {
         const ids = new Set(selected);
@@ -567,23 +571,23 @@ function Memberships({
                 <p className="muted">OpenID Connect manages OIDC groups.</p>
             )}
             {items.length > 0 && controls}
-            {!!open && !readonly && filtered.length > 1 && (
+            {canBulkEdit && (
                 <div className="flex gap-1 flex-wrap">
                     <Button
                         compact
                         tone="quiet"
-                        disabled={filtered.every((x) => selected.has(x.id))}
+                        disabled={selectedCount === filtered.length}
                         onClick={() => update(filtered, true)}
                     >
-                        Add shown ({filtered.filter((x) => !selected.has(x.id)).length})
+                        Add shown ({filtered.length - selectedCount})
                     </Button>
                     <Button
                         compact
                         tone="quiet"
-                        disabled={!filtered.some((x) => selected.has(x.id))}
+                        disabled={!selectedCount}
                         onClick={() => update(filtered, false)}
                     >
-                        Remove shown ({filtered.filter((x) => selected.has(x.id)).length})
+                        Remove shown ({selectedCount})
                     </Button>
                 </div>
             )}
@@ -1154,19 +1158,22 @@ function AdminSettings({
     const moving = !!u?.hasHome && locationChanged && (privatePath || data?.personalBase) !== u.personalBase;
     const initialLimit = tab === 'volume' ? (v?.quota ?? 0) : (u?.storageLimit ?? g?.storageLimit ?? null);
     const storageLimit = limit ? storageBytes(limit) : initialLimit;
-    const originalMembers = useMemo(
-        () =>
-            new Set(
-                (data?.members ?? [])
-                    .filter((m) => (tab === 'group' ? m.gid === id : m.uid === id))
-                    .map((m) => (tab === 'group' ? m.uid : m.gid)),
-            ),
-        [data, id, tab],
-    );
+    const originalMembers = useMemo(() => {
+        const members = new Set<string>();
+        for (const { gid, uid } of data?.members ?? []) {
+            if (tab === 'group' ? gid === id : uid === id) members.add(tab === 'group' ? uid : gid);
+        }
+        return members;
+    }, [data, id, tab]);
     const selected = draftMembers ?? originalMembers;
-    const additions = [...selected].filter((x) => !originalMembers.has(x));
-    const removals = [...originalMembers].filter((x) => !selected.has(x));
-    const proposedGroups = data?.groups.filter((x) => selected.has(x.id)) ?? [];
+    const { additions, removals, proposedGroups } = useMemo(
+        () => ({
+            additions: [...selected].filter((x) => !originalMembers.has(x)),
+            removals: [...originalMembers].filter((x) => !selected.has(x)),
+            proposedGroups: data?.groups.filter((x) => selected.has(x.id)) ?? [],
+        }),
+        [selected, originalMembers, data],
+    );
     // A second group or a direct grant can keep access after a membership is removed.
     const lost =
         data && u && removals.length && !u.admin && !u.disabled && !adminDraft && !disabledDraft

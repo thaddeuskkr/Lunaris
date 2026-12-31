@@ -52,18 +52,10 @@ func decodeWatermark(raw string) watermark {
 
 func (s *Server) watermarkDefaults(uid, fid string) (watermark, bool) {
 	var raw string
-	if fid != "" {
-		err := s.db.QueryRow("SELECT value FROM folder_watermarks WHERE uid=? AND fid=?", uid, fid).Scan(&raw)
-		if err == nil {
-			return decodeWatermark(raw), true
-		}
-		if err != sql.ErrNoRows {
-			check(err)
-		}
+	if fid != "" && scanOptional(s.db.QueryRow("SELECT value FROM folder_watermarks WHERE uid=? AND fid=?", uid, fid), &raw) {
+		return decodeWatermark(raw), true
 	}
-	if err := s.db.QueryRow("SELECT value FROM preferences WHERE uid=? AND kind='watermark'", uid).Scan(&raw); err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow("SELECT value FROM preferences WHERE uid=? AND kind='watermark'", uid), &raw)
 	return decodeWatermark(raw), false
 }
 

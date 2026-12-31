@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log"
@@ -65,6 +66,22 @@ func manifestKey(size, chunk int64, hashes string) string {
 	return hashManifest(fmt.Sprintf("%d:%d:", size, chunk), hashes)
 }
 
+// Keep one encoder per stream. The returned bytes are consumed before
+// the next digest, without allocating two new slices and a string per chunk.
+type chunkDigest struct {
+	sum     [sha256.Size]byte
+	encoded [2 * sha256.Size]byte
+}
+
+func (d *chunkDigest) encode(h hash.Hash) []byte {
+	hex.Encode(d.encoded[:], h.Sum(d.sum[:0]))
+	return d.encoded[:]
+}
+
+type transferBuffer [256 << 10]byte
+
+var transferBuffers = sync.Pool{New: func() any { return new(transferBuffer) }}
+
 type job struct {
 	directBefore                                                     string
 	edit                                                             bool
@@ -76,7 +93,11 @@ func (j job) part() string       { return stage + "-part-" + j.ID }
 func (j job) count() int         { return int((j.Size + j.Chunk - 1) / j.Chunk) }
 func (j job) length(i int) int64 { return min(j.Chunk, j.Size-int64(i)*j.Chunk) }
 func stamp(st fs.FileInfo) string {
-	return fmt.Sprintf("%d:%d:%d", st.Sys().(*syscall.Stat_t).Ino, st.Size(), st.ModTime().UnixNano())
+	// The persisted stamp is inode:size:mtime, including signed Unix nanoseconds.
+	var buf [64]byte
+	b := strconv.AppendUint(buf[:0], uint64(st.Sys().(*syscall.Stat_t).Ino), 10)
+	b = strconv.AppendInt(append(b, ':'), st.Size(), 10)
+	return string(strconv.AppendInt(append(b, ':'), st.ModTime().UnixNano(), 10))
 }
 func (s *Server) load(id string) job {
 	var j job
@@ -181,7 +202,7 @@ func removePart(v volume, j job) {
 // until recovery has compared the destination against the journal.
 func (s *Server) cleanupTransient(root *os.Root, j job, created bool) {
 	query := "DELETE FROM uploads WHERE id=? AND state='guest'"
-	if created {
+	if created && s.ownedStage(root, j) {
 		if err := removeStage(root, j); err != nil {
 			log.Println("staging cleanup:", err)
 			query = "UPDATE uploads SET state='abandoned' WHERE id=? AND state='guest'"
@@ -199,19 +220,15 @@ func (s *Server) missingChunks(j job) []int {
 	if count == 0 {
 		return missing
 	}
-	rows, err := s.db.Query("SELECT n FROM parts WHERE id=? ORDER BY n", j.ID)
-	check(err)
-	defer rows.Close()
 	var next, n int
-	for rows.Next() {
-		check(rows.Scan(&n))
+	for row := range s.query("SELECT n FROM parts WHERE id=? ORDER BY n", j.ID) {
+		check(row.Scan(&n))
 		require(n >= next && n < count, 409, "Invalid upload progress")
 		for ; next < n; next++ {
 			missing = append(missing, next)
 		}
 		next = n + 1
 	}
-	check(rows.Err())
 	// Usually all remaining chunks are missing on a fresh upload.
 	missing = slices.Grow(missing, count-next)
 	for ; next < count; next++ {
@@ -274,9 +291,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 	same := identical(r.Context(), initial, candidate, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.current(r)
-	require(current.ID == u.ID, 401, "Session expired")
-	current.home = u.home
+	current := s.revalidate(r, u)
 	v := s.access(current, in.Volume, Write)
 	require(v.rules.Revision == initial.rules.Revision && v.permits(in.Path, Write), 403, "Drive access changed")
 	id := s.resolveStart(u.ID, in, key, expected, start)
@@ -362,8 +377,7 @@ func (s *Server) ensurePart(v volume, j job) {
 	}
 	if errors.Is(e, fs.ErrNotExist) {
 		run(s.db, "DELETE FROM parts WHERE id=?", j.ID)
-		f, e := v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-		check(e)
+		f := checked(v.Root.OpenFile(j.part(), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600))
 		check(f.Close())
 	} else {
 		check(e)
@@ -392,21 +406,20 @@ func (s *Server) reuse(ctx context.Context, v volume, j job, key, hashes string)
 	if err != nil || st == nil || stamp(st) != want {
 		return
 	}
-	f, e := v.Root.Open(src)
-	check(e)
+	f := checked(v.Root.Open(src))
 	defer f.Close()
-	opened, e := f.Stat()
-	check(e)
+	opened := checked(f.Stat())
 	if !os.SameFile(st, opened) || stamp(opened) != want || len(j.verify(ctx, f, hashes)) != 0 {
 		return
 	}
 	if !s.reusePart(ctx, v, j, src, f, opened) {
 		return // The source shrank. No chunks can be acknowledged.
 	}
+	// Record all verified chunks together. Each still fires live_progress.
 	s.tx(func(t *sql.Tx) {
-		for n := range j.count() {
-			run(t, "INSERT INTO parts VALUES(?,?)", j.ID, n)
-		}
+		run(t, `WITH RECURSIVE chunks(n) AS (
+ SELECT 0 WHERE ?1>0 UNION ALL SELECT n+1 FROM chunks WHERE n+1<?1)
+ INSERT INTO parts(id,n) SELECT ?2,n FROM chunks`, j.count(), j.ID)
 	})
 }
 
@@ -442,9 +455,7 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, u user) {
 		}
 	}()
 	s.writeChunk(b, v, j, n, func() {
-		current := s.current(r)
-		require(current.ID == u.ID, 401, "Session expired")
-		current.home = u.home
+		current := s.revalidate(r, u)
 		v = s.access(current, j.Volume, Write)
 		require(v.permits(j.Destination, Write) && v.permits(j.Path, Write), 403, "Folder permission denied")
 		s.checkReservation(r.Context(), current, v, j)
@@ -536,7 +547,7 @@ func (s *Server) writeChunk(body *pacedBody, v volume, j job, n int, reauthorize
 	}
 	st, e := v.Root.Lstat(j.part())
 	check(e)
-	require(st.Mode().IsRegular() && linkCount(st) == 1, 409, "Staging file changed")
+	require(safePart(st), 409, "Staging file changed")
 	f, e := v.Root.OpenFile(j.part(), os.O_WRONLY, 0)
 	check(e)
 	defer f.Close()
@@ -555,15 +566,14 @@ func (s *Server) writeChunk(body *pacedBody, v volume, j job, n int, reauthorize
 	_, end := body.Read(tail[:])
 	require(end == io.EOF, 422, corrupt)
 	_ = body.control.SetReadDeadline(time.Time{})
-	require(hex.EncodeToString(h.Sum(nil)) == want, 422, corrupt)
+	var digest chunkDigest
+	require(string(digest.encode(h)) == want, 422, corrupt)
 	check(f.Sync())
 	reauthorize()
 	s.tx(func(t *sql.Tx) {
 		// A bulk cancellation may have committed during the network read.
 		res := run(t, "INSERT INTO parts SELECT id,? FROM uploads WHERE id=? AND state='active'", n, id)
-		count, err := res.RowsAffected()
-		check(err)
-		require(count == 1, 409, "Upload unavailable")
+		require(rowsAffected(res) == 1, 409, "Upload unavailable")
 		run(t, "UPDATE transfer_jobs SET sent=sent+? WHERE id=?", size, id)
 		record(t)
 	})
@@ -620,7 +630,12 @@ reserve:
 
 func (j job) verifyRange(ctx context.Context, f *os.File, hashes string, first, end int) ([]int, error) {
 	bad := []int{}
-	buf := make([]byte, min(j.Size, 256<<10))
+	if first >= end {
+		return bad, nil
+	}
+	buf := transferBuffers.Get().(*transferBuffer)
+	defer transferBuffers.Put(buf)
+	var digest chunkDigest
 	h := sha256.New()
 	for n := first; n < end; n++ {
 		if err := ctx.Err(); err != nil {
@@ -628,11 +643,11 @@ func (j job) verifyRange(ctx context.Context, f *os.File, hashes string, first, 
 		}
 		h.Reset()
 		size := j.length(n)
-		got, e := io.CopyBuffer(h, io.NewSectionReader(f, int64(n)*j.Chunk, size), buf)
+		got, e := io.CopyBuffer(h, io.NewSectionReader(f, int64(n)*j.Chunk, size), buf[:])
 		if e != nil {
 			return nil, e
 		}
-		if got != size || hex.EncodeToString(h.Sum(nil)) != hashes[n*64:n*64+64] {
+		if got != size || string(digest.encode(h)) != hashes[n*64:n*64+64] {
 			bad = append(bad, n)
 		}
 	}
@@ -691,9 +706,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
 	bad := s.verifyUpload(r.Context(), j, f, hashes)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current := s.current(r)
-	require(current.ID == u.ID, 401, "Session expired")
-	current.home = u.home
+	current := s.revalidate(r, u)
 	// Bulk cancellation takes mu without waiting for verification. Only
 	// the winner of this lock can commit a cancellation or publication.
 	require(s.exists("SELECT 1 FROM uploads WHERE id=? AND state='active'", j.ID), 409, "Upload unavailable")
@@ -721,8 +734,8 @@ func (s *Server) repairParts(v volume, j job, info fs.FileInfo, bad []int) bool 
 		s.ensurePart(v, j)
 	} else {
 		s.tx(func(t *sql.Tx) {
-			for _, n := range bad {
-				run(t, "DELETE FROM parts WHERE id=? AND n=?", j.ID, n)
+			for page := range slices.Chunk(bad, 256) {
+				run(t, "DELETE FROM parts WHERE id=? AND n IN (SELECT value FROM json_each(?))", j.ID, jsonText(page))
 			}
 		})
 	}
@@ -731,8 +744,7 @@ func (s *Server) repairParts(v volume, j job, info fs.FileInfo, bad []int) bool 
 
 // The name being published must still refer to the verified file.
 func (j job) checkStage(v volume, info fs.FileInfo, linked bool) {
-	live, err := v.Root.Lstat(j.part())
-	check(err)
+	live := checked(v.Root.Lstat(j.part()))
 	require(os.SameFile(info, live) && stamp(info) == stamp(live) && live.Size() == j.Size, 409, "Staging file changed")
 	require(linkCount(live) == linkCount(info) && (linked || linkCount(live) == 1), 409, "Staging links changed")
 }
@@ -766,6 +778,7 @@ func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f
 			fail(409, "Destination exists")
 		}
 	}
+	s.guardPaths(ctx, v, target)
 	linked := linkCount(info) > 1
 	if linked {
 		require(hashes != "" || j.Size == 0, 409, "Unexpected linked staging file")
@@ -823,8 +836,7 @@ func (s *Server) complete(v volume, j job) {
 		var size int64
 		check(t.QueryRow("SELECT target,uid,size FROM uploads WHERE id=?", id).Scan(&target, &uid, &size))
 		if j.directBefore != "" {
-			st, err := v.Root.Lstat(target)
-			check(err)
+			st := checked(v.Root.Lstat(target))
 			fid := fileID(t, v.ID, target)
 			run(t, "DELETE FROM share_mail WHERE kind='transfer' AND share IN (SELECT share FROM ownership_offers WHERE fid=?)", fid)
 			run(t, "DELETE FROM ownership_offers WHERE fid=?", fid)
@@ -843,9 +855,7 @@ func (s *Server) complete(v volume, j job) {
 			// A resumable submission must count once even when recovery,
 			// rather than the original finish handler, records publication.
 			var share string
-			err := t.QueryRow("UPDATE guest_jobs SET done=?,touched=? WHERE id=? RETURNING share", guestPublished, now(), id).Scan(&share)
-			if err != sql.ErrNoRows {
-				check(err)
+			if scanOptional(t.QueryRow("UPDATE guest_jobs SET done=?,touched=? WHERE id=? RETURNING share", guestPublished, now(), id), &share) {
 				recordVisit(t, share, 0, 0, 1)
 			}
 			run(t, "DELETE FROM uploads WHERE id=?", id)
@@ -854,9 +864,7 @@ func (s *Server) complete(v volume, j job) {
 		run(t, "DELETE FROM transient_uploads WHERE id=?", id)
 		run(t, "DELETE FROM upload_activity WHERE id=?", id)
 		var sent int64
-		err := t.QueryRow("SELECT sent FROM transfer_jobs WHERE id=?", id).Scan(&sent)
-		if err != sql.ErrNoRows {
-			check(err)
+		if scanOptional(t.QueryRow("SELECT sent FROM transfer_jobs WHERE id=?", id), &sent) {
 			transferUsage(t, uid, 0, 0, 0, 0, size, max(0, size-sent))
 			run(t, "DELETE FROM transfer_jobs WHERE id=?", id)
 			run(t, "UPDATE upload_starts SET expires=? WHERE id=?", now()+86400, id)
@@ -975,7 +983,9 @@ func (s *Server) sweep() {
 					return // A chunk or verification still owns the part.
 				}
 				defer lock.Unlock()
-				removePart(v, j)
+				if s.ownedStage(v.Root, j) {
+					removePart(v, j)
+				}
 				run(s.db, "DELETE FROM uploads WHERE id=?", j.ID)
 			} else if j.State == "publishing" {
 				s.recoverOne(v, j)

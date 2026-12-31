@@ -11,11 +11,8 @@ func advanceUpload(db interface {
 	QueryRow(string, ...any) *sql.Row
 }, id, request string) int64 {
 	var version int64
-	err := db.QueryRow(`UPDATE upload_activity SET touched=?,version=version+1,request=?
- WHERE id=? RETURNING version`, now(), request, id).Scan(&version)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(db.QueryRow(`UPDATE upload_activity SET touched=?,version=version+1,request=?
+ WHERE id=? RETURNING version`, now(), request, id), &version)
 	return version
 }
 

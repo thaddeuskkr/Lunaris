@@ -69,16 +69,14 @@ func checkFavouriteLimit(t *sql.Tx, uid string) {
 }
 
 func (s *Server) libraryItems(r *http.Request, u user, rows []object) []object {
-	vs := map[string]volume{}
-	for _, v := range s.volumes(u) {
-		vs[v.ID] = v
-	}
+	vs := s.volumesByID(u)
 	out := []object{}
 	grouped := map[string][]item{}
 	for _, row := range rows {
-		v, ok := vs[row["vid"].(string)]
+		v := vs[row["vid"].(string)]
 		p := row["path"].(string)
-		if !ok || !v.permits(p, List) {
+		rights := v.rightsAt(p)
+		if rights&List == 0 {
 			continue
 		}
 		st, e := visibleEntry(v.Root, p)
@@ -86,7 +84,7 @@ func (s *Server) libraryItems(r *http.Request, u user, rows []object) []object {
 			continue
 		}
 		it := liveItem(p, st)
-		it.ID, it.Rights = row["id"].(string), v.rightsAt(p)
+		it.ID, it.Rights = row["id"].(string), rights
 		grouped[v.ID] = append(grouped[v.ID], it)
 		out = append(out, object{"volume": v.ID, "item": len(grouped[v.ID]) - 1})
 	}

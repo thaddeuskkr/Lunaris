@@ -56,9 +56,7 @@ func (s *Server) directShareRoutes() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		res := run(s.db, "DELETE FROM direct_shares WHERE id=? AND (uid=? OR via IN (SELECT id FROM direct_shares WHERE recipient=?))", r.PathValue("id"), u.ID, u.ID)
-		n, err := res.RowsAffected()
-		check(err)
-		require(n == 1, 404, "Share not found")
+		require(rowsAffected(res) == 1, 404, "Share not found")
 		s.audit(u.ID, "Stop sharing with account", "")
 		respond(w, true)
 	})
@@ -299,10 +297,7 @@ func (s *Server) directShareGroup(owner user, group []object, sent bool) []objec
 	if owner.home != nil {
 		defer owner.home.Root.Close()
 	}
-	drives := map[string]volume{}
-	for _, v := range s.volumes(owner) {
-		drives[v.ID] = v
-	}
+	drives := s.volumesByID(owner)
 	out := []object{}
 	for _, row := range group {
 		person := object{"name": row["name"], "username": row["username"], "email": row["email"]}

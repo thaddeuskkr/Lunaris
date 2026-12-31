@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -30,12 +29,11 @@ func (b *bundleFile) Write(data []byte) (int, error) {
 		b.next = b.job.bytes + (8 << 20)
 	}
 	n, e := b.file.Write(data)
-	b.job.add(n)
+	b.job.bytes += int64(n)
 	return n, e
 }
 func (s *Server) bundlePath(id string) string {
-	_, e := hex.DecodeString(id)
-	require(e == nil && len(id) == 48, 404, "Archive not found")
+	require(validHex(id, 24), 404, "Archive not found")
 	return filepath.Join(s.Config.Data, "prepared", id)
 }
 func (s *Server) removeBundle(id string) {
@@ -44,8 +42,8 @@ func (s *Server) removeBundle(id string) {
 	os.Remove(name + ".entries")
 }
 
-// Remove interrupted writes and data left by a deleted account. Only the
-// queue worker writes bundles, so no live writer races this sweep.
+// Remove interrupted writes and data left by a deleted account. Include running
+// jobs because the dispatcher can prepare multiple bundles concurrently.
 func (s *Server) pruneBundles() {
 	dir := filepath.Join(s.Config.Data, "prepared")
 	entries, e := os.ReadDir(dir)
@@ -53,13 +51,10 @@ func (s *Server) pruneBundles() {
 		return
 	}
 	check(e)
-	keep := map[string]bool{}
-	for _, id := range s.textColumn("SELECT id FROM background_jobs WHERE kind='archive' AND state='done'") {
-		keep[id] = true
-	}
+	keep := stringSet(s.textColumn("SELECT id FROM background_jobs WHERE kind='archive' AND state IN ('done','running')"))
 	for _, entry := range entries {
 		id := strings.TrimSuffix(entry.Name(), ".entries")
-		if _, e := hex.DecodeString(id); e == nil && len(id) == 48 && !keep[id] {
+		if validHex(id, 24) && !keep[id] {
 			os.Remove(filepath.Join(dir, entry.Name()))
 		}
 	}
@@ -86,6 +81,8 @@ func (j *work) prepareBundle(ctx context.Context, u user) {
 	case <-ctx.Done():
 		check(ctx.Err())
 	}
+	j.measure(ctx, v, bundleRoots(op.Paths), false)
+	j.phase("archiving")
 	name := s.bundlePath(j.id)
 	check(os.MkdirAll(filepath.Dir(name), 0700))
 	s.removeBundle(j.id)
@@ -107,6 +104,7 @@ func (j *work) prepareBundle(ctx context.Context, u user) {
 	dst := bufio.NewWriterSize(archive, 128<<10)
 	encodeBundle(ctx, dst, v, op.Paths, "", op.Format, func(p string, st fs.FileInfo) { check(records.Encode(bundled(p, st))) })
 	check(ctx.Err())
+	j.phase("finalizing")
 	check(buf.Flush())
 	check(dst.Flush())
 	check(out.Sync())

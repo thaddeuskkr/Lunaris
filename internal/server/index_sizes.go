@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io/fs"
-	"strings"
 )
 
 // Split a subtree only where a drive rule can deny List. An account's current
@@ -63,7 +62,7 @@ func (p *sizeParts) add(name string, entry sizeCounts, child *sizeParts, boundar
 		p.Guarded[name] = child
 		return
 	}
-	if strings.HasPrefix(name, ".") || strings.Contains(name, "/.") {
+	if hiddenPath(name) {
 		if p.Hidden == nil {
 			p.Hidden = new(sizeCounts)
 		}
@@ -148,9 +147,7 @@ func (tree *sizeInventory) stale(path string) bool {
 func (s *Server) beginSizeInventory(vid, version string) *sizeInventory {
 	var rules driveRules
 	var raw string
-	err := s.db.QueryRow("SELECT config FROM drive_rules WHERE vid=?", vid).Scan(&raw)
-	if err != sql.ErrNoRows {
-		check(err)
+	if scanOptional(s.db.QueryRow("SELECT config FROM drive_rules WHERE vid=?", vid), &raw) {
 		check(json.Unmarshal([]byte(raw), &rules))
 	}
 	tree := &sizeInventory{

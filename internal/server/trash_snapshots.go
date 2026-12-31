@@ -31,7 +31,7 @@ func snapshotFile(ctx context.Context, v volume, p, dst string, st fs.FileInfo) 
 	return linkIdentity(snapshot)
 }
 
-func trashInode(st fs.FileInfo) string {
+func inodeKey(st fs.FileInfo) string {
 	stat := st.Sys().(*syscall.Stat_t)
 	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
 }
@@ -51,7 +51,7 @@ func (s *Server) stageTrash(ctx context.Context, v volume, id, p string, st fs.F
 		}
 		part := stage + "-trash-" + token()
 		suffix := strings.TrimPrefix(name, p)
-		run(s.db, "INSERT INTO trash_snapshots(id,suffix,part,original) VALUES(?,?,?,?)", id, suffix, part, trashInode(info))
+		run(s.db, "INSERT INTO trash_snapshots(id,suffix,part,original) VALUES(?,?,?,?)", id, suffix, part, inodeKey(info))
 		snapshot := snapshotFile(ctx, v, name, part, info)
 		run(s.db, "UPDATE trash_snapshots SET snapshot=? WHERE id=? AND suffix=?", snapshot, id, suffix)
 	}
@@ -97,10 +97,10 @@ func (s *Server) installTrashSnapshots(v volume, id string) string {
 			if linkIdentity(st) == want {
 				break
 			}
-			require(trashInode(st) == row["original"], 409, "Trash file changed")
+			require(inodeKey(st) == row["original"], 409, "Trash file changed")
 			tmp, err := v.Root.Lstat(part)
 			check(err)
-			require(tmp.Mode().IsRegular() && linkCount(tmp) == 1 && linkIdentity(tmp) == want, 409, "Trash snapshot changed")
+			require(safePart(tmp) && linkIdentity(tmp) == want, 409, "Trash snapshot changed")
 			check(v.Root.Rename(part, dst))
 			syncParents(v, part, dst)
 		}

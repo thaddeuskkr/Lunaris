@@ -63,6 +63,21 @@ await exercise('versions', async ({ p, url, vid, api, storage, shot, makePage })
     const rows = p.locator('[data-history-row]');
     await rows.nth(4).waitFor();
     const dialog = p.getByRole('dialog');
+    await button('Delete all').click();
+    await dialog.getByText('Permanently delete 5 items?').waitFor();
+    await dialog.getByText('4 deleted items and 1 previous version from Projects.').waitFor();
+    await shot(p, 'review-all');
+    await button('Cancel').click();
+    await rows.last().getByRole('checkbox').check();
+    await button('Versions').click();
+    await rows.nth(1).waitFor({ state: 'detached' });
+    await button('Delete all').click();
+    await dialog.getByText('Permanently delete 1 item?').waitFor();
+    await dialog.getByText('1 previous version from Projects.').waitFor();
+    await button('Cancel').click();
+    await button('All').click();
+    await rows.nth(4).waitFor();
+    assert.equal(await rows.locator(':checked').count(), 0);
     const prompts = new Set();
     const descriptions = new Set();
     for (let n = 0; n < items.length; n++) {

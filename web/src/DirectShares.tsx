@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     Check,
     ChevronRight,
@@ -39,6 +39,32 @@ function account(person: Person) {
     return person.username && person.username !== person.name
         ? person.name + ' · ' + person.username
         : person.name;
+}
+
+function ShareAccount({ person, sent = false }: { person: Person; sent?: boolean }) {
+    return (
+        <span className="share-account" title={account(person)}>
+            <Avatar name={person.name} picture={person.picture} lazy />
+            <span className="min-w-0">
+                <span className="sr-only">{sent ? 'Shared with ' : 'Shared by '}</span>
+                <bdi className="block truncate">{person.name}</bdi>
+                {person.username && person.username !== person.name && (
+                    <bdi className="share-username truncate">{person.username}</bdi>
+                )}
+            </span>
+        </span>
+    );
+}
+
+function ShareColumns({ sent = false }: { sent?: boolean }) {
+    return (
+        <div className="share-columns" aria-hidden="true">
+            <span>{sent ? 'Location' : 'Name'}</span>
+            <span>{sent ? 'Shared with' : 'Shared by'}</span>
+            <span>Access</span>
+            {!sent && <span>Date shared</span>}
+        </div>
+    );
 }
 
 function PersonLabel({ person }: { person: Person }) {
@@ -395,7 +421,7 @@ export function ShareLocation({ location }: { location?: string }) {
 }
 
 export function SentShares({ inbox }: { inbox: ReactNode }) {
-    const { rows, error, reload } = useShares<Sent>('/direct-shares?sent=1');
+    const { rows, error, reload } = useShares<Sent>('/direct-shares?sent=1&pictures=1');
     return (
         <section className="sent-shares">
             <div className="between">
@@ -411,20 +437,18 @@ export function SentShares({ inbox }: { inbox: ReactNode }) {
                         : 'Loading shared items…'}
                 </p>
             ) : (
-                rows.map((row) => (
-                    <div className="sharing-row" key={row.id}>
-                        <div className="sharing-info">
+                <>
+                    <ShareColumns sent />
+                    {rows.map((row) => (
+                        <div className="sharing-row" key={row.id}>
                             <ShareLocation location={row.location} />
-                            <p className="muted">
-                                <bdi>{account(row.person)}</bdi> · {permissionNames(row.rights).join(', ')}
-                            </p>
-                        </div>
-                        <div className="sharing-actions">
-                            {row.pending && <Ownership row={row} reload={reload} />}
+                            <ShareAccount person={row.person} sent />
+                            <span className="muted">{permissionNames(row.rights).join(', ')}</span>
                             <RemoveShare row={row} reload={reload} />
+                            {row.pending && <Ownership row={row} reload={reload} />}
                         </div>
-                    </div>
-                ))
+                    ))}
+                </>
             )}
         </section>
     );
@@ -471,7 +495,7 @@ export function SharedWithMe({
     back: ReactNode;
     link: Workspace['link'];
 }) {
-    const { rows, set, error, reload } = useShares<Grant>('/direct-shares');
+    const { rows, set, error, reload } = useShares<Grant>('/direct-shares?pictures=1');
     const reveal = useRef(history.state?.entity);
     const [pending, busy] = useState('');
     const [failure, fail] = useState('');
@@ -515,79 +539,82 @@ export function SharedWithMe({
                               : 'Files and folders people share with your account will appear here.'}
                     </p>
                 ) : (
-                    visible.map((row) => (
-                        <div className="line received-row" key={row.id} ref={fadeIn}>
-                            <a
-                                {...link('shared', row.id)}
-                                className="received-item"
-                                ref={(el) => {
-                                    if (el && reveal.current === '/direct-shares/' + row.id) {
-                                        reveal.current = undefined;
-                                        el.focus();
-                                        el.scrollIntoView({ block: 'nearest' });
-                                    }
-                                }}
-                            >
-                                <FileIcon
-                                    item={{
-                                        ID: '',
-                                        Name: row.name,
-                                        Path: '',
-                                        Dir: row.folder,
-                                        Size: 0,
-                                        Modified: 0,
+                    <>
+                        <ShareColumns />
+                        {visible.map((row) => (
+                            <div className="received-row" key={row.id} ref={fadeIn}>
+                                <a
+                                    {...link('shared', row.id)}
+                                    className="received-item"
+                                    ref={(el) => {
+                                        if (el && reveal.current === '/direct-shares/' + row.id) {
+                                            reveal.current = undefined;
+                                            el.focus();
+                                            el.scrollIntoView({ block: 'nearest' });
+                                        }
                                     }}
-                                />
-                                <span className="min-w-0 flex-1">
-                                    <strong className="block" title={row.name} aria-label={row.name}>
-                                        <FileLabel item={{ Name: row.name, Dir: row.folder }} compact />
-                                    </strong>
+                                >
+                                    <span className="received-name">
+                                        <FileIcon
+                                            item={{
+                                                ID: '',
+                                                Name: row.name,
+                                                Path: '',
+                                                Dir: row.folder,
+                                                Size: 0,
+                                                Modified: 0,
+                                            }}
+                                        />
+                                        <strong className="min-w-0" title={row.name} aria-label={row.name}>
+                                            <FileLabel item={{ Name: row.name, Dir: row.folder }} compact />
+                                        </strong>
+                                    </span>
                                     <small>
-                                        <span className="truncate">
-                                            From <bdi>{account(row.person)}</bdi>
-                                        </span>
+                                        <ShareAccount person={row.person} />
                                         <span className="received-summary" aria-hidden>
                                             · {accessLabel(row.rights)}
                                         </span>
                                     </small>
-                                </span>
-                                <span
-                                    className="received-rights"
-                                    title={permissionNames(row.rights).join(', ')}
-                                >
-                                    {row.rights === 32
-                                        ? 'Upload only'
-                                        : permissionNames(row.rights).join(', ')}
-                                </span>
-                                <time dateTime={new Date(row.created * 1000).toISOString()}>
-                                    {new Date(row.created * 1000).toLocaleDateString()}
-                                </time>
-                            </a>
-                            {!!(row.rights & 1) && (
-                                <SharedStar
-                                    name={row.name}
-                                    active={!!row.favourite}
-                                    disabled={!!pending}
-                                    toggle={() => toggle(row)}
-                                />
-                            )}
-                            {!!(row.rights & 1) ? (
-                                <a
-                                    className="btn quiet icon-btn"
-                                    href={base + '/direct-shares/' + row.id + '/download'}
-                                    aria-label={'Download ' + row.name}
-                                    title={row.folder ? 'Download ZIP' : 'Download'}
-                                >
-                                    <Download />
+                                    <span
+                                        className="received-rights"
+                                        title={permissionNames(row.rights).join(', ')}
+                                    >
+                                        {row.rights === 32
+                                            ? 'Upload only'
+                                            : permissionNames(row.rights).join(', ')}
+                                    </span>
+                                    <time dateTime={new Date(row.created * 1000).toISOString()}>
+                                        {new Date(row.created * 1000).toLocaleDateString()}
+                                    </time>
                                 </a>
-                            ) : (
-                                <span className="icon-btn" aria-hidden="true">
-                                    <ChevronRight />
-                                </span>
-                            )}
-                            {row.pending && <Ownership received row={row} reload={reload} />}
-                        </div>
-                    ))
+                                <div className="received-actions">
+                                    {!!(row.rights & 1) && (
+                                        <SharedStar
+                                            name={row.name}
+                                            active={!!row.favourite}
+                                            disabled={!!pending}
+                                            toggle={() => toggle(row)}
+                                        />
+                                    )}
+                                    {!!(row.rights & 1) ? (
+                                        <a
+                                            className="btn quiet icon-btn"
+                                            href={base + '/direct-shares/' + row.id + '/download'}
+                                            aria-label={'Download ' + row.name}
+                                            title={row.folder ? 'Download ZIP' : 'Download'}
+                                        >
+                                            <Download />
+                                        </a>
+                                    ) : (
+                                        <span className="btn icon-btn" aria-hidden="true">
+                                            <ChevronRight />
+                                        </span>
+                                    )}
+                                </div>
+                                {row.pending && <Ownership received row={row} reload={reload} />}
+                            </div>
+                        ))}
+                    </>
                 )}
             </div>
         </div>
@@ -646,8 +673,16 @@ export function SharePeople({
             controller.abort();
         };
     }, [item, via, term]);
-    const matches = results?.filter((person) => !chosen.some((x) => x.id === person.id));
-    const shared = (person: Match) => sent.rows?.some((row) => row.recipient === person.id && row.location);
+    const matches = useMemo(() => {
+        if (!results || !chosen.length) return results;
+        const recipients = new Set(chosen.map((person) => person.id));
+        return results.filter((person) => !recipients.has(person.id));
+    }, [results, chosen]);
+    const shared = useMemo(() => {
+        const recipients = new Set<string>();
+        for (const row of sent.rows ?? []) if (row.location) recipients.add(row.recipient);
+        return recipients;
+    }, [sent.rows]);
     function change(value: string) {
         if (term !== value.trim()) setResults(undefined);
         search(value);
@@ -656,7 +691,7 @@ export function SharePeople({
         highlight(0);
     }
     function select(person: Match) {
-        if (busy || shared(person)) return;
+        if (busy || shared.has(person.id)) return;
         choose([...chosen, { ...person, rights: 1 }]);
         change('');
         field.current?.focus();
@@ -757,12 +792,12 @@ export function SharePeople({
                         role="option"
                         tabIndex={-1}
                         aria-selected={i === index}
-                        disabled={busy || shared(person)}
+                        disabled={busy || shared.has(person.id)}
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => select(person)}
                     >
                         <PersonLabel person={person} />
-                        {shared(person) ? <small>Already shared</small> : <UserRoundPlus />}
+                        {shared.has(person.id) ? <small>Already shared</small> : <UserRoundPlus />}
                     </button>
                 ))}
             </div>

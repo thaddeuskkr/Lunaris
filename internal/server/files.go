@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,6 +41,16 @@ func pathComponents(p string) iter.Seq2[string, string] {
 			}
 		}
 	}
+}
+
+// Check the original selection even if a parent was already emitted.
+func selectedParent(selected map[string]bool, p string) bool {
+	for prefix := range pathComponents(parent(p)) {
+		if _, ok := selected[prefix]; ok && prefix != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func valid(p string) {
@@ -82,8 +93,11 @@ func (v volume) inspect(p string, missing bool) fs.FileInfo {
 	return st
 }
 func (v volume) walk(ctx context.Context, p string, recursive bool, fn func(string, fs.FileInfo)) {
-	f, e := v.Root.Open(dot(p))
-	check(e)
+	v.walkExcept(ctx, p, recursive, nil, fn)
+}
+
+func (v volume) walkExcept(ctx context.Context, p string, recursive bool, skip map[string]bool, fn func(string, fs.FileInfo)) {
+	f := checked(v.Root.Open(dot(p)))
 	defer f.Close()
 	for {
 		check(ctx.Err())
@@ -93,7 +107,7 @@ func (v volume) walk(ctx context.Context, p string, recursive bool, fn func(stri
 				continue
 			}
 			name := path.Join(p, de.Name())
-			if !v.permits(name, v.required) {
+			if skip[name] || !v.permits(name, v.required) {
 				continue
 			}
 			st, e := v.Root.Lstat(name)
@@ -106,7 +120,7 @@ func (v volume) walk(ctx context.Context, p string, recursive bool, fn func(stri
 			}
 			fn(name, st)
 			if recursive && st.IsDir() {
-				v.walk(ctx, name, true, fn)
+				v.walkExcept(ctx, name, true, skip, fn)
 			}
 		}
 		if err == io.EOF {
@@ -116,12 +130,16 @@ func (v volume) walk(ctx context.Context, p string, recursive bool, fn func(stri
 	}
 }
 func (v volume) size(ctx context.Context, p string) int64 {
+	return v.sizeExcept(ctx, p, nil)
+}
+
+func (v volume) sizeExcept(ctx context.Context, p string, skip map[string]bool) int64 {
 	st := v.inspect(p, false)
 	if !st.IsDir() {
 		return st.Size()
 	}
 	var n int64
-	v.walk(ctx, p, true, func(_ string, st fs.FileInfo) {
+	v.walkExcept(ctx, p, true, skip, func(_ string, st fs.FileInfo) {
 		if !st.IsDir() {
 			n += st.Size()
 		}
@@ -285,6 +303,27 @@ func (it *item) sortName() string {
 	return it.folded
 }
 
+// Compare an incoming name without allocating a lowercase copy for every
+// discarded ASCII entry. Retained entries and Unicode use the cached key.
+func compareNames(a, b *item) int {
+	for i := range min(len(a.Name), len(b.Name)) {
+		x, y := a.Name[i], b.Name[i]
+		if x|y >= utf8.RuneSelf {
+			return strings.Compare(a.sortName(), b.sortName())
+		}
+		if 'A' <= x && x <= 'Z' {
+			x += 'a' - 'A'
+		}
+		if 'A' <= y && y <= 'Z' {
+			y += 'a' - 'A'
+		}
+		if x != y {
+			return int(x) - int(y)
+		}
+	}
+	return len(a.Name) - len(b.Name)
+}
+
 // Compare in place so sorting batches neither copies every item into
 // the comparator nor loses a lazily computed name between comparisons.
 type pageSorter struct {
@@ -305,6 +344,7 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 	q := r.URL.Query()
 
 	order, desc := q.Get("sort"), q.Get("desc") == "1"
+	sortByName := order == "" || order == "name"
 	sortFolders := photos != nil && photos.sortSizes != nil
 	compare := func(a, b *item) int {
 		if a.Dir != b.Dir {
@@ -350,7 +390,11 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 			c = cmp.Compare(path.Ext(a.Name), path.Ext(b.Name))
 		}
 		if c == 0 {
-			c = cmp.Compare(a.sortName(), b.sortName())
+			if a.folded != "" && b.folded != "" {
+				c = strings.Compare(a.folded, b.folded)
+			} else {
+				c = compareNames(a, b)
+			}
 		}
 		if c == 0 {
 			c = cmp.Compare(a.Path, b.Path)
@@ -372,6 +416,9 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 		if len(best.items) >= pageSize && compare(&best.items[pageSize-1], &it) <= 0 {
 			return
 		}
+		if sortByName {
+			it.sortName()
+		}
 		best.items = append(best.items, it)
 		if len(best.items) == pageSize || len(best.items) == cap(best.items) {
 			best.trim()
@@ -381,7 +428,7 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 	if scanPhotos || sortFolders {
 		// Resolve sort keys and filters before cursor comparison and trimming.
 		// Batch folder lookups without retaining the whole listing.
-		batch := make([]item, 0, 512)
+		var batch []item
 		flush := func() {
 			if scanPhotos {
 				photos.s.loadMarkings(r.Context(), v, photos.uid, batch, photos.dates)
@@ -400,6 +447,9 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 			if !scanPhotos && !it.Dir {
 				accept(it)
 				return
+			}
+			if batch == nil {
+				batch = make([]item, 0, 512)
 			}
 			batch = append(batch, it)
 			if len(batch) == cap(batch) {
@@ -449,40 +499,31 @@ func (s *Server) listingIDs(ctx context.Context, v volume, uid, folder string, p
 	}
 	ids := make(map[string]string, len(paths))
 	stars := make(map[string]bool)
-	rows, err := s.db.QueryContext(ctx, `SELECT f.path,f.id,a.fid IS NOT NULL
+	var p, id string
+	var star bool
+	for row := range s.queryContext(ctx, `SELECT f.path,f.id,a.fid IS NOT NULL
  FROM files f LEFT JOIN favourites a ON a.uid=? AND a.fid=f.id
- WHERE f.vid=? AND f.path IN (SELECT value FROM json_each(?))`, uid, v.ID, jsonText(paths))
-	check(err)
-	defer rows.Close()
-	for rows.Next() {
-		var p, id string
-		var star bool
-		check(rows.Scan(&p, &id, &star))
+ WHERE f.vid=? AND f.path IN (SELECT value FROM json_each(?))`, uid, v.ID, jsonText(paths)) {
+		check(row.Scan(&p, &id, &star))
 		ids[p] = id
 		if star {
 			stars[id] = true
 		}
 	}
-	check(rows.Err())
-	for _, p := range paths {
-		if ids[p] == "" {
-			check(ctx.Err())
-			s.tx(func(t *sql.Tx) {
-				// Reuse the compiled insert across the cold part of this page.
-				insert, err := t.Prepare(insertFileID)
-				check(err)
-				defer insert.Close()
-				for _, path := range paths {
-					if ids[path] == "" {
-						id := token()
-						res, err := insert.Exec(id, v.ID, path)
-						check(err)
-						ids[path] = assignedID(t, res, id, v.ID, path)
-					}
+	if first := slices.IndexFunc(paths, func(p string) bool { return ids[p] == "" }); first >= 0 {
+		check(ctx.Err())
+		s.tx(func(t *sql.Tx) {
+			// Reuse the compiled insert across the cold part of this page.
+			insert := checked(t.Prepare(insertFileID))
+			defer insert.Close()
+			for _, path := range paths[first:] {
+				if ids[path] == "" {
+					id := token()
+					res := checked(insert.Exec(id, v.ID, path))
+					ids[path] = assignedID(t, res, id, v.ID, path)
 				}
-			})
-			break
-		}
+			}
+		})
 	}
 	for i := range page {
 		it := &page[i]
@@ -610,6 +651,7 @@ func serve(w http.ResponseWriter, r *http.Request, p string, st fs.FileInfo, f i
 }
 
 type operation struct {
+	restore                      string   // server-authorized Undo destination only
 	NewFolder                    bool     `json:"newFolder,omitempty"`
 	Proof                        string   `json:"proof,omitempty"`
 	Decisions                    []string `json:"decisions,omitempty"`
@@ -645,17 +687,11 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, u user) {
 		defer s.refreshIndex(target.ID)
 	}
 	var undo []reversal
-	choices := map[int]string{}
-	conflicts := map[int]fileConflict{}
+	var choices map[int]string
+	var conflicts map[int]fileConflict
 	if op.Proof != "" || len(op.Decisions) > 0 {
 		plan := s.mutationPlan(r.Context(), u, v, target, op)
-		require(plan.Proof == op.Proof, 409, "Files or sharing changed. Review the operation again.")
-		require(len(op.Decisions) == len(plan.Conflicts), 400, "Review every conflict")
-		for i, c := range plan.Conflicts {
-			value := op.Decisions[i]
-			require(value == "keep" || value == "skip" || value == "replace" && c.Replace, 400, "Invalid conflict choice")
-			choices[c.Index], conflicts[c.Index] = value, c
-		}
+		choices, conflicts = plan.resolve(op)
 	}
 	if op.NewFolder {
 		require(len(choices) == 0, 409, "Resolve duplicate names before grouping")
@@ -683,23 +719,17 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, u user) {
 			dest = nextFreeName(target, dest)
 		}
 		actual = dest
-		var trash string
+		var replace string
 		if choices[i] == "replace" {
-			s.replaceItem(r.Context(), u, v, target, p, dest, conflicts[i].identity, op.Op == "move")
+			replace = conflicts[i].identity
 			replaced = true
-		} else if cross {
-			s.crossDrive(r.Context(), u, v, target, p, dest, op.Op == "move")
-		} else {
-			trash = s.mutateOne(r.Context(), u, v, op.Op, p, dest, false)
 		}
-		if op.Op == "move" || op.Op == "rename" {
-			targetVolume := v
-			if cross {
-				targetVolume = target
-			}
-			undo = append(undo, movedItem(v, targetVolume, p, dest))
-		} else if trash != "" && v.permits(p, List|Read|Write) {
-			undo = append(undo, reversal{source: v.ID, destination: v.ID, before: p, trash: trash})
+		trash := s.applySelection(r.Context(), u, v, target, op.Op, p, dest, replace)
+		moved := op.Op == "move" || op.Op == "rename"
+		step := selectionUndo(v, target, p, dest, moved, trash)
+		// An empty move step disables Undo for the entire selection.
+		if moved || step.Trash != "" {
+			undo = append(undo, step)
 		}
 	}
 	if !replaced {
@@ -714,6 +744,31 @@ func (s *Server) mutate(w http.ResponseWriter, r *http.Request, u user) {
 		return
 	}
 	respond(w, true)
+}
+
+// Interactive and queued selections use the same publication and Undo
+// rules. A replacement carries the identity from the confirmed conflict.
+func (s *Server) applySelection(ctx context.Context, u user, from, to volume, op, src, dst, replace string) string {
+	switch {
+	case replace != "":
+		s.replaceItem(ctx, u, from, to, src, dst, replace, op == "move")
+	case from.ID != to.ID:
+		s.crossDrive(ctx, u, from, to, src, dst, op == "move")
+	default:
+		return s.mutateOne(ctx, u, from, op, src, dst, false)
+	}
+	return ""
+}
+
+// Workers may have refreshed both volumes during publication.
+func selectionUndo(from, to volume, src, dst string, moved bool, trash string) reversal {
+	if moved {
+		return movedItem(from, to, src, dst)
+	}
+	if trash != "" && from.permits(src, List|Read|Write) {
+		return reversal{Source: from.ID, Destination: from.ID, Before: src, Trash: trash}
+	}
+	return reversal{}
 }
 
 // Create the destination only after checking the entire selection. A
@@ -742,10 +797,9 @@ func (s *Server) createDestination(ctx context.Context, v volume, op operation, 
 		v.checkMove(p, dest)
 	}
 	for p := range sources {
-		for d := parent(p); d != ""; d = parent(d) {
-			require(!sources[d], 400, "Select the parent folder only")
-		}
+		require(!selectedParent(sources, p), 400, "Select the parent folder only")
 	}
+	s.guardPaths(ctx, v, op.To)
 	check(v.Root.Mkdir(op.To, 0750))
 	s.emitEvent(v, actor, "mkdir", op.To, "")
 }
@@ -756,6 +810,10 @@ func (s *Server) createDestination(ctx context.Context, v volume, op operation, 
 func (s *Server) mutateOne(ctx context.Context, u user, v volume, op, p, dest string, emptyOnly bool) string {
 	valid(p)
 	require(p != "", 400, "Select an item")
+	if op == "delete" {
+		dest = ""
+	}
+	s.guardPaths(ctx, v, p, dest)
 	if op == "mkdir" || op == "create" {
 		require(v.inspect(p, true) == nil, 409, "Already exists")
 		if op == "mkdir" {
@@ -765,8 +823,7 @@ func (s *Server) mutateOne(ctx context.Context, u user, v volume, op, p, dest st
 				v.rules.HourBytes, v.rules.HourFiles = 0, 0
 				s.admitGrowth(ctx, u, v, 0, "")
 			}
-			f, e := v.Root.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640)
-			check(e)
+			f := checked(v.Root.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0640))
 			s.addedFile(v.ID, u.ID, 0)
 			check(f.Close())
 		}
@@ -775,7 +832,7 @@ func (s *Server) mutateOne(ctx context.Context, u user, v volume, op, p, dest st
 	}
 	src := v.inspect(p, false)
 	if src.IsDir() {
-		v.checkTree(ctx, p, v.required, true)
+		v.checkSourceTree(ctx, p)
 	}
 	if op == "delete" {
 		return s.deleteItem(ctx, v, p, u.ID, src, emptyOnly)
@@ -789,11 +846,12 @@ func (s *Server) mutateOne(ctx context.Context, u user, v volume, op, p, dest st
 		v.checkTree(ctx, dest, Write, false)
 	}
 	if op == "copy" {
-		s.copyTree(ctx, u, v, v, p, dest, src, false, nil)
-	} else {
-		v.checkMove(p, dest)
-		s.moveEntry(v, p, dest, nil)
+		s.transferTree(ctx, u, v, v, p, dest, src, false, nil)
+		return ""
 	}
+	v.checkMove(p, dest)
+	fileWork(ctx).beginPublish(ctx)
+	s.moveEntry(v, p, dest, nil)
 	s.emitEvent(v, u.ID, op, p, dest)
 	return ""
 }
@@ -808,8 +866,18 @@ func (s *Server) moveEntry(v volume, p, dest string, replace *replacement) {
 	})
 }
 
+// Bind the drive as ?1 and the original path as ?2. With SQLite's binary
+// ordering, descendants start at "name/" and end before "name0". Bound
+// the index scan first, then exclude siblings such as "name.txt".
+const fileTree = `vid=?1 AND path>=?2 AND path<?2||'0' AND (path=?2 OR path>=?2||'/')`
+const completedTree = `vid=?1 AND state='done' AND target>=?2 AND target<?2||'0' AND (target=?2 OR target>=?2||'/')`
+
+func deleteFileTree(t *sql.Tx, vid, p string) {
+	run(t, "DELETE FROM files WHERE "+fileTree, vid, p)
+}
+
 func moveMetadata(t *sql.Tx, vid, p, dest string) {
-	run(t, "DELETE FROM files WHERE vid=? AND (path=? OR instr(path,?||'/')=1)", vid, dest, dest)
-	run(t, "UPDATE files SET path=?||substr(path,length(?)+1) WHERE vid=? AND (path=? OR instr(path,?||'/')=1)", dest, p, vid, p, p)
-	run(t, "UPDATE uploads SET target=?||substr(target,length(?)+1) WHERE vid=? AND state='done' AND (target=? OR instr(target,?||'/')=1)", dest, p, vid, p, p)
+	deleteFileTree(t, vid, dest)
+	run(t, "UPDATE files SET path=?3||substr(path,length(?2)+1) WHERE "+fileTree, vid, p, dest)
+	run(t, "UPDATE uploads SET target=?3||substr(target,length(?2)+1) WHERE "+completedTree, vid, p, dest)
 }

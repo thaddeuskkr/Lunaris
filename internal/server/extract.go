@@ -193,20 +193,14 @@ func (s *Server) inspectArchive(w http.ResponseWriter, r *http.Request, u user) 
 	respond(w, s.unpack(ctx, u, r.PathValue("id"), in, func() user { return s.current(r) }))
 }
 func (s *Server) unpack(ctx context.Context, u user, id string, in *extraction, currentUser func() user) object {
-	select {
-	case s.compressors <- struct{}{}:
-		defer func() { <-s.compressors }()
-	default:
-		fail(503, "Archive processing is busy. Retry shortly.")
-	}
+	defer s.reserveCompressor("Archive processing is busy. Retry shortly.")()
 	v, p, st := s.linkedItem(u, id, List|Read)
 	require(st.Mode().IsRegular(), 400, "Select an archive")
 	file, e := v.Root.Open(p)
 	check(e)
 	defer file.Close()
 	same := func() {
-		current, e := file.Stat()
-		check(e)
+		current := checked(file.Stat())
 		require(linkIdentity(current) == linkIdentity(st) && linkIdentity(v.inspect(p, false)) == linkIdentity(st), 409, "Archive changed. Reopen it.")
 	}
 	same()
@@ -264,19 +258,21 @@ func (s *Server) unpack(ctx context.Context, u user, id string, in *extraction, 
 		for d := range dirs {
 			require(to.permits(dst+"/"+d, List|Write), 403, "Restricted destination")
 		}
-		s.admitTree(ctx, actor, to, total, count, except)
+		s.admitTree(ctx, actor, to, treeSize{bytes: total, files: count}, except, -1)
 		return to
 	}
 	func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		admit("")
-		s.tx(func(t *sql.Tx) {
-			run(t, "INSERT INTO uploads(id,uid,vid,path,size,mtime,chunk,policy,ttl,state,created) VALUES(?,?,?,?,?,0,1048576,'extract',0,'guest',?)", j.ID, u.ID, v.ID, dst, total, now())
-			// This reservation is a local copy, outside the network upload counters.
-			run(t, "DELETE FROM admissions WHERE id=?", j.ID)
-		})
+		s.guardPaths(ctx, v, dst)
+		s.reserveTree(j.ID, u, v, dst, total, count)
 	}()
+	task, _ := ctx.Value(progressKey{}).(*work)
+	if task != nil {
+		task.stats.Size, task.stats.Work = total, total
+		task.phase("extracting")
+	}
 	mkdirErr := v.Root.Mkdir(j.part(), 0700)
 	defer s.cleanupTransient(v.Root, j, mkdirErr == nil)
 	check(mkdirErr)
@@ -291,10 +287,15 @@ func (s *Server) unpack(ctx context.Context, u user, id string, in *extraction, 
 	same()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if task != nil {
+		task.phase("finalizing")
+	}
 	to := admit(j.ID)
+	s.guardPaths(ctx, to, dst)
 	defer s.invalidateUsage(to.ID)
+	task.beginPublish(ctx)
 	s.tx(func(t *sql.Tx) {
-		run(t, "DELETE FROM files WHERE vid=? AND (path=? OR instr(path,?||'/')=1)", to.ID, dst, dst)
+		deleteFileTree(t, to.ID, dst)
 		if !to.Personal {
 			for _, m := range wanted {
 				if !m.Dir {
@@ -304,6 +305,9 @@ func (s *Server) unpack(ctx context.Context, u user, id string, in *extraction, 
 		}
 		check(ctx.Err())
 		renameNew(to, j.part(), dst)
+		if task != nil {
+			run(t, "UPDATE background_jobs SET state='done',done=total,bytes=?,updated=?,spec=json_set(spec,'$.Result.target',?) WHERE id=?", task.bytes, now(), dst, task.id)
+		}
 	})
 	s.refreshIndex(to.ID)
 	s.emitEvent(to, u.ID, "extract", p, dst)

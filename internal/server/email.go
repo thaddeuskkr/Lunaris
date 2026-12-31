@@ -161,9 +161,7 @@ func (s *Server) emailRoutes() {
 		respond(w, true)
 	})
 	s.mailWake = make(chan struct{}, 1)
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		timer := time.NewTicker(30 * time.Second)
 		defer timer.Stop()
 		var photo mailPhoto
@@ -178,7 +176,7 @@ func (s *Server) emailRoutes() {
 				s.signalMail()
 			}
 		}
-	}()
+	})
 	s.signalMail()
 }
 
@@ -198,9 +196,7 @@ func enqueueMail(t *sql.Tx, cfg mailSettings, batch, id, kind string) bool {
 	res := run(t, `INSERT INTO share_mail(share,batch,kind)
  SELECT d.id,?,? FROM direct_shares d JOIN delivery_addresses a ON a.uid=d.recipient WHERE d.id=?
  ON CONFLICT(share) DO UPDATE SET batch=excluded.batch,kind=excluded.kind,attempts=0,next=0`, batch, kind, id)
-	n, err := res.RowsAffected()
-	check(err)
-	return n > 0
+	return rowsAffected(res) > 0
 }
 
 func (s *Server) deliverMail(photo *mailPhoto) (more bool) {

@@ -2,7 +2,6 @@ package server
 
 import (
 	"cmp"
-	"database/sql"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -55,16 +54,10 @@ func readProfile(sub string, claims object) oidcProfile {
 
 func (s *Server) accountProfile(u *user) {
 	if !u.OIDC {
-		err := s.db.QueryRow("SELECT email FROM local_emails WHERE uid=?", u.ID).Scan(&u.Email)
-		if err != sql.ErrNoRows {
-			check(err)
-		}
+		scanOptional(s.db.QueryRow("SELECT email FROM local_emails WHERE uid=?", u.ID), &u.Email)
 		return
 	}
-	err := s.db.QueryRow("SELECT username,email,picture FROM oidc_profiles WHERE uid=?", u.ID).Scan(&u.Username, &u.Email, &u.Picture)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow("SELECT username,email,picture FROM oidc_profiles WHERE uid=?", u.ID), &u.Username, &u.Email, &u.Picture)
 }
 
 // Another member's picture claim must never add a new host to the viewer's

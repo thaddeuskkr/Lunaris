@@ -290,16 +290,34 @@ class Engine {
     }
     private tick = 0;
     private pendingUpdate?: number;
+    private tasksChanged = false;
+    private meters = new Set<() => void>();
+    onProgress(refresh: () => void) {
+        this.meters.add(refresh);
+        return () => {
+            this.meters.delete(refresh);
+        };
+    }
     private notify(force = false) {
+        this.tasksChanged = true;
+        this.publish(force);
+    }
+    // Share one throttle. A later byte count must never displace a queued state change.
+    private publish(force = false) {
         const delay = 100 - (Date.now() - this.tick);
         if (force || delay <= 0) {
             window.clearTimeout(this.pendingUpdate);
             this.pendingUpdate = undefined;
             this.tick = Date.now();
-            this.update();
+            if (this.tasksChanged) {
+                this.tasksChanged = false;
+                this.update();
+            } else {
+                for (const refresh of this.meters) refresh();
+            }
         } else {
             // Publish the last confirmed chunk even if the next request stalls.
-            this.pendingUpdate ??= window.setTimeout(() => this.notify(true), delay);
+            this.pendingUpdate ??= window.setTimeout(() => this.publish(true), delay);
         }
     }
     uploadStatus() {
@@ -600,7 +618,7 @@ class Engine {
                 sent = 0;
                 last = performance.now();
             }
-            this.notify();
+            this.publish();
         };
         try {
             if (t.save) {

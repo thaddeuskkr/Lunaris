@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -46,7 +45,8 @@ func readMarker(root *os.Root) (string, error) {
 	if _, e = io.ReadFull(f, b[:]); e != nil {
 		return "", e
 	}
-	_, e = hex.DecodeString(string(b[:]))
+	var decoded [24]byte
+	_, e = hex.Decode(decoded[:], b[:])
 	return string(b[:]), e
 }
 
@@ -71,10 +71,7 @@ func mounted(root *os.Root, location, expected string) bool {
 
 func (s *Server) marker(location string) string {
 	var key string
-	err := s.db.QueryRow("SELECT marker FROM storage_markers WHERE location=?", location).Scan(&key)
-	if err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRow("SELECT marker FROM storage_markers WHERE location=?", location), &key)
 	return key
 }
 

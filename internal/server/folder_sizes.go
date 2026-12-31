@@ -67,11 +67,12 @@ func (s *Server) dropFolderSizes(vid, p string, subtree bool) {
 	if tree := s.sizes.scans[vid]; tree != nil {
 		tree.invalidate(ancestors, p, subtree)
 	}
+	paths := jsonText(ancestors)
 	s.tx(func(t *sql.Tx) {
 		for _, table := range []string{"folder_sizes", "indexed_sizes"} {
 			run(t, `DELETE FROM `+table+` WHERE vid=? AND path IN (
  SELECT value FROM json_each(?) UNION ALL
- SELECT path FROM `+table+` WHERE ? AND vid=? AND path>=? AND path<?)`, vid, jsonText(ancestors), subtree, vid, p+"/", p+"0")
+ SELECT path FROM `+table+` WHERE ? AND vid=? AND path>=? AND path<?)`, vid, paths, subtree, vid, p+"/", p+"0")
 		}
 	})
 }
@@ -97,16 +98,13 @@ func (s *Server) cachedFolderSizes(uid string, v volume, paths []string) map[str
 		}
 	}
 	policy := boundaryKey(boundaries)
-	rows, err := s.db.Query(`WITH requested AS (SELECT value AS path FROM json_each(?))
+	var path, parts string
+	var result cachedSize
+	for row := range s.query(`WITH requested AS (SELECT value AS path FROM json_each(?))
  SELECT path,stamp,parts,measured,0,0,0,NULL FROM indexed_sizes WHERE vid=? AND path IN requested AND (?='' OR policy=?)
  UNION ALL SELECT path,stamp,'',measured,bytes,files,folders,signature FROM folder_sizes
- WHERE vid=? AND path IN requested AND uid=? AND visibility=?`, jsonText(paths), v.ID, policy, policy, v.ID, uid, scope)
-	check(err)
-	defer rows.Close()
-	for rows.Next() {
-		var path, parts string
-		var result cachedSize
-		check(rows.Scan(&path, &result.stamp, &parts, &result.Measured, &result.Bytes, &result.Files, &result.Folders, &result.signature))
+ WHERE vid=? AND path IN requested AND uid=? AND visibility=?`, jsonText(paths), v.ID, policy, policy, v.ID, uid, scope) {
+		check(row.Scan(&path, &result.stamp, &parts, &result.Measured, &result.Bytes, &result.Files, &result.Folders, &result.signature))
 		if !v.permits(path, List) {
 			continue
 		}
@@ -120,7 +118,6 @@ func (s *Server) cachedFolderSizes(uid string, v volume, paths []string) map[str
 		}
 		out[path] = result
 	}
-	check(rows.Err())
 	return out
 }
 
@@ -144,7 +141,7 @@ func (s *Server) annotateFolderSizes(uid string, v volume, items []item) {
 	for i := range items {
 		it := &items[i]
 		if m, ok := totals[it.Path]; ok && it.Dir && it.stamp == m.stamp {
-			it.FolderSize = &m.Bytes
+			it.FolderSize = new(m.Bytes)
 		}
 	}
 }

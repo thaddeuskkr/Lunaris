@@ -1,8 +1,9 @@
-import { fadeIn } from './motion';
+import { fadeIn, useChangeMotion, useTabIndicator } from './motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { History, RotateCcw, Trash2, RefreshCw, Folder, File } from 'lucide-react';
+import { History, RotateCcw, Trash2, RefreshCw, Folder, File, X } from 'lucide-react';
 import { api, bytes, message, params, type Volume } from './api';
 import { Button, Icon, LoadError, Select } from './controls';
+import { watchJob, type Job } from './Jobs';
 import { useConfirmation } from './Confirmation';
 
 type Record = {
@@ -19,6 +20,15 @@ type Record = {
     purge: boolean;
 };
 type HistoryPage = { items: Record[]; before: number | null };
+type HistoryAction = 'restore' | 'purge';
+type Targets = {
+    restore: string[];
+    purge: string[];
+    sample: Pick<Record, 'id' | 'path' | 'size' | 'kind' | 'created'>[];
+    versions: number;
+};
+type Batch = { id: string; total: number; action: HistoryAction; ids?: Set<string> };
+const canSelect = (item: Record) => item.restore || item.purge;
 type HistoryProps = {
     back: ReactNode;
     volumes: Volume[];
@@ -29,13 +39,62 @@ type HistoryProps = {
     query: string;
     choose: (id: string) => void;
     refresh: () => void;
+    jobs: Job[];
+    openJob: (id: string) => void;
 };
 function date(t: number, timeStyle: 'medium' | 'short' = 'short') {
     return new Date(t * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle });
 }
 
-function copyKey(entry: Record) {
+function copyKey(entry: Pick<Record, 'kind' | 'created' | 'path'>) {
     return [entry.kind, entry.created, entry.path].join('/');
+}
+
+function PurgeReview({ review, drive, query }: { review: Targets; drive: string; query: string }) {
+    const { sample: targets, versions } = review;
+    const total = review.purge.length;
+    const deleted = total - versions;
+    const detail = [
+        deleted && (deleted === 1 ? '1 deleted item' : deleted.toLocaleString() + ' deleted items'),
+        versions &&
+            (versions === 1 ? '1 previous version' : versions.toLocaleString() + ' previous versions'),
+    ]
+        .filter(Boolean)
+        .join(' and ');
+    return (
+        <div className="wrap-anywhere">
+            <p>
+                {detail} from{' '}
+                <b>
+                    <bdi>{drive}</bdi>
+                </b>
+                {query && (
+                    <>
+                        {' '}
+                        matching “<bdi>{query}</bdi>”
+                    </>
+                )}
+                .
+            </p>
+            <ul className="history-review">
+                {targets.map((item) => (
+                    <li key={item.id}>
+                        <bdi>{item.path}</bdi>
+                        {targets.some((other) => item !== other && copyKey(item) === copyKey(other)) &&
+                            ' · #' + item.id.slice(0, 8)}
+                        <small>
+                            {item.kind === 'trash' ? 'Deleted ' : 'Replaced '}
+                            {date(item.created, 'medium')} · {bytes(item.size)}
+                        </small>
+                    </li>
+                ))}
+            </ul>
+            {total > targets.length && (
+                <small className="mb-3">And {(total - targets.length).toLocaleString()} more</small>
+            )}
+            <p>Current files will stay in place. This cannot be undone.</p>
+        </div>
+    );
 }
 
 export function DriveHistory({
@@ -48,19 +107,26 @@ export function DriveHistory({
     query,
     choose,
     refresh,
+    jobs,
+    openJob,
 }: HistoryProps) {
     const [page, results] = useState<HistoryPage>(),
         [kind, filter] = useState(''),
         [error, fail] = useState<{ message: string; before?: number; restore?: string }>(),
         [status, notify] = useState(''),
         [loading, fetching] = useState(false),
-        [busy, working] = useState(false);
+        [submitting, working] = useState(false);
+    const [batch, track] = useState<Batch>();
+    const job = batch && jobs.find((j) => j.id === batch.id);
+    const lastRunning = useRef(new Set<string>());
+    const busy = submitting || !!batch;
+    const [snapshot, remember] = useState<Targets>();
     const [selected, select] = useState(() => new Set<string>());
     const [problems, setProblems] = useState(() => new Map<string, string>());
     const { ask, dialog, reviewing } = useConfirmation();
     const request = useRef<AbortController | undefined>(undefined);
     const content = useRef<HTMLDivElement>(null);
-    const pendingFocus = useRef<{ index: number; action: 'restore' | 'purge' | 'more' } | null>(null);
+    const pendingFocus = useRef<{ index: number; action: HistoryAction | 'more' } | null>(null);
     useLayoutEffect(() => {
         const pending = pendingFocus.current;
         if (!pending || reviewing || busy || loading || !content.current) return;
@@ -83,6 +149,21 @@ export function DriveHistory({
         }
         content.current.querySelector<HTMLElement>('[data-history-fallback]')?.focus();
     }, [page, busy, loading, reviewing]);
+    function readPage(id: string, signal: AbortSignal, before?: number) {
+        return api<HistoryPage>(
+            '/history' +
+                params({
+                    volume: id,
+                    path: file ?? '',
+                    q: query.trim(),
+                    kind,
+                    before: before ? String(before) : '',
+                }),
+            undefined,
+            'GET',
+            signal,
+        );
+    }
     async function load(before?: number) {
         if (!volume) return;
         request.current?.abort();
@@ -91,23 +172,17 @@ export function DriveHistory({
         if (before) pendingFocus.current = { index: page?.items.length ?? 0, action: 'more' };
         fetching(true);
         try {
-            const next = await api<HistoryPage>(
-                '/history' +
-                    params({
-                        volume: volume.ID,
-                        path: file ?? '',
-                        q: query.trim(),
-                        kind,
-                        before: before ? String(before) : '',
-                    }),
-                undefined,
-                'GET',
-                c.signal,
+            const next = await readPage(volume.ID, c.signal, before);
+            if (c.signal.aborted) return;
+            if (!before) {
+                select(new Set());
+                remember(undefined);
+                setProblems(new Map());
+                notify('');
+            }
+            results((prev) =>
+                before && prev ? { items: [...prev.items, ...next.items], before: next.before } : next,
             );
-            if (!c.signal.aborted)
-                results((prev) =>
-                    before && prev ? { items: [...prev.items, ...next.items], before: next.before } : next,
-                );
         } catch (e) {
             if (!c.signal.aborted) fail({ message: message(e), before });
         } finally {
@@ -116,6 +191,8 @@ export function DriveHistory({
     }
     useEffect(() => {
         results(undefined);
+        track(undefined);
+        remember(undefined);
         select(new Set());
         setProblems(new Map());
         notify('');
@@ -127,8 +204,41 @@ export function DriveHistory({
             request.current?.abort();
         };
     }, [volume?.ID, volume?.RulesRevision, query, kind, file]);
-    function removed(entry: Record, index: number, action: 'restore' | 'purge') {
+    // An accepted job may still be running when this tab reopens. Refresh
+    // on completion unless a review or an explicit selection is in progress.
+    useEffect(() => {
+        const previous = lastRunning.current;
+        const running = new Set(
+            jobs
+                .filter(
+                    (j) =>
+                        j.historyVolume &&
+                        j.historyVolume === volume?.ID &&
+                        (j.state === 'queued' || j.state === 'running'),
+                )
+                .map((j) => j.id),
+        );
+        lastRunning.current = running;
+        if (
+            !batch &&
+            !submitting &&
+            !loading &&
+            !reviewing &&
+            !selected.size &&
+            [...previous].some((id) => !running.has(id))
+        )
+            void load();
+    }, [jobs, volume?.ID]);
+    function removed(entry: Record, index: number, action: HistoryAction) {
         pendingFocus.current = { index, action };
+        remember(
+            (old) =>
+                old && {
+                    ...old,
+                    restore: old.restore.filter((id) => id !== entry.id),
+                    purge: old.purge.filter((id) => id !== entry.id),
+                },
+        );
         select((old) => {
             const next = new Set(old);
             next.delete(entry.id);
@@ -155,46 +265,182 @@ export function DriveHistory({
             working(false);
         }
     }
-    const restorable = useMemo(() => page?.items.filter((x) => x.restore) ?? [], [page]);
-    async function restoreSelection() {
-        const ids = restorable
-            .filter((x) => selected.has(x.id))
-            .map(({ id, path }) => ({ id, depth: path.split('/').length }))
-            .sort((a, b) => a.depth - b.depth)
-            .map((x) => x.id);
-        if (!ids.length) return;
-        const current = request.current;
-        working(true);
+    const visible = page?.items ?? [];
+    const actionable = useMemo(() => page?.items.filter(canSelect) ?? [], [page]);
+    const hasActions = actionable.length > 0 || !!page?.before;
+    const allIDs = useMemo(() => snapshot && new Set([...snapshot.restore, ...snapshot.purge]), [snapshot]);
+    const allChecked =
+        !!selected.size &&
+        (allIDs ? selected.size === allIDs.size : !page?.before && selected.size === actionable.length);
+    const partial = selected.size > 0 && !allChecked;
+    // A cancellation or partial failure may leave selected IDs on pages
+    // we never fetched. Resolve their rights again before a new action.
+    const missingSelection =
+        !snapshot && selected.size > 0 && selected.size > actionable.filter((x) => selected.has(x.id)).length;
+    function canApply(action: HistoryAction) {
+        if (busy || loading) return false;
+        if (!selected.size) return !!page?.before || actionable.some((item) => item[action]);
+        return (
+            missingSelection ||
+            !!snapshot?.[action].some((id) => selected.has(id)) ||
+            actionable.some((item) => item[action] && selected.has(item.id))
+        );
+    }
+    const filters = useTabIndicator(kind);
+    const count = useChangeMotion<HTMLSpanElement>(selected.size);
+    const allBox = useRef<HTMLInputElement>(null);
+    useLayoutEffect(() => {
+        if (allBox.current) allBox.current.indeterminate = partial;
+    }, [partial, page, loading]);
+
+    // All is resolved in one server snapshot. Only the IDs for offscreen
+    // copies come back, so Load more never has to render a whole drive.
+    async function prepare(action: 'select' | HistoryAction) {
+        const signal = request.current?.signal;
+        if (!volume || !page || !signal || signal.aborted || loading || busy) return;
+        const filter = { volume: volume.ID, all: true, path: file ?? '', q: query.trim(), kind };
         fail(undefined);
         notify('');
-        setProblems(new Map());
+        if (action === 'select' && allChecked) {
+            select(new Set());
+            remember(undefined);
+            return;
+        }
+        if (action === 'select' && !page.before) {
+            select(new Set(actionable.map((x) => x.id)));
+            remember(undefined);
+            return;
+        }
+        fetching(true);
         try {
-            const result = await api<{ id: string; path?: string; error?: string }[]>('/history/restore', {
-                ids,
+            if (action === 'restore' && !missingSelection) {
+                const ids = selected.size
+                    ? (snapshot?.restore ?? actionable.filter((x) => x.restore).map((x) => x.id)).filter(
+                          (id) => selected.has(id),
+                      )
+                    : undefined;
+                await submit(action, ids ? { volume: volume.ID, ids } : filter, signal);
+                return;
+            }
+            const selection =
+                action === 'select' || !selected.size ? filter : { volume: volume.ID, ids: [...selected] };
+            const review = await api<Targets>('/history/selection', selection, 'POST', signal);
+            if (signal.aborted) return;
+            if (action === 'select') {
+                remember(review);
+                select(new Set([...review.restore, ...review.purge]));
+                return;
+            }
+            if (action === 'restore') {
+                if (!review.restore.length) notify('No items can be restored.');
+                else await submit(action, { volume: volume.ID, ids: review.restore }, signal);
+                return;
+            }
+            const total = review.purge.length;
+            if (!total) {
+                notify('No items can be permanently deleted.');
+                return;
+            }
+            ask({
+                title:
+                    'Permanently delete ' +
+                    total.toLocaleString() +
+                    (total === 1 ? ' item?' : '\u00a0items?'),
+                icon: Trash2,
+                action: 'Delete permanently',
+                children: <PurgeReview review={review} drive={volume.Name} query={query.trim()} />,
+                confirm: () => submit(action, { volume: volume.ID, ids: review.purge }, signal),
             });
-            refresh();
-            if (current?.signal.aborted) return;
-            const done = new Set(result.filter((r) => r.path).map((r) => r.id));
-            const issues = new Map(result.filter((r) => r.error).map((r) => [r.id, r.error!]));
-            results((old) => old && { ...old, items: old.items.filter((x) => !done.has(x.id)) });
-            select(new Set(issues.keys()));
-            setProblems(issues);
-            notify(
-                'Restored ' +
-                    done.size +
-                    ' of ' +
-                    ids.length +
-                    ' items.' +
-                    (issues.size ? ' Check the remaining items and try again.' : ''),
-            );
         } catch (e) {
-            if (!current?.signal.aborted) fail({ message: message(e) });
+            if (!signal.aborted) fail({ message: message(e) });
+        } finally {
+            if (!signal.aborted) fetching(false);
+        }
+    }
+
+    async function submit(
+        action: HistoryAction,
+        selection: { volume: string; ids?: string[] },
+        signal: AbortSignal,
+    ) {
+        if (signal.aborted) return;
+        working(true);
+        try {
+            const result = await api<{ id: string; total: number }>('/history/jobs', {
+                ...selection,
+                op: action,
+            });
+            watchJob(result.id);
+            if (signal.aborted) return;
+            setProblems(new Map());
+            track({ ...result, action, ids: selection.ids && new Set(selection.ids) });
         } finally {
             working(false);
         }
     }
+
+    // The worker owns execution even if this page disappears. Reconcile
+    // only this view, preserving the user's position and failed selections.
+    useEffect(() => {
+        const signal = request.current?.signal;
+        if (!job || !batch || !signal || signal.aborted || job.state === 'queued' || job.state === 'running')
+            return;
+        track(undefined);
+        working(true);
+        refresh();
+        async function finish(current: Job, submitted: Batch, signal: AbortSignal) {
+            const { action, ids } = submitted;
+            const outstanding =
+                current.state === 'done'
+                    ? []
+                    : await api<{ id: string; error: string }[]>(
+                          '/jobs/' + current.id + '/history',
+                          undefined,
+                          'GET',
+                          signal,
+                      );
+            if (signal.aborted) return;
+            const remaining = new Set(outstanding.map((x) => x.id));
+            const issues = new Map(outstanding.filter((x) => x.error).map((x) => [x.id, x.error]));
+            const keep = (entry: Record) =>
+                remaining.has(entry.id) || !(ids ? ids.has(entry.id) : entry[action]);
+            const items = visible.filter(keep);
+            for (const id of selected) if (ids && !ids.has(id)) remaining.add(id);
+            if (page?.before && !items.length && volume) {
+                const next = await readPage(volume.ID, signal);
+                if (signal.aborted) return;
+                results(next);
+            } else {
+                results((old) => old && { ...old, items });
+            }
+            remember(undefined);
+            select(remaining);
+            setProblems(issues);
+            pendingFocus.current = { index: 0, action };
+            const verb = action === 'restore' ? 'Restored ' : 'Permanently deleted ';
+            notify(
+                verb +
+                    current.done +
+                    ' of ' +
+                    current.total +
+                    (current.total === 1 ? ' item.' : ' items.') +
+                    (current.state === 'cancelled'
+                        ? ' Job cancelled.'
+                        : current.state === 'failed'
+                          ? ' ' + current.error
+                          : ''),
+            );
+        }
+        void finish(job, batch, signal)
+            .catch((e) => {
+                if (!signal.aborted)
+                    fail({ message: message(e) + ' Refresh history to see the latest results.' });
+            })
+            .finally(() => working(false));
+    }, [job, batch]);
+
     const counts = new Map<string, number>();
-    for (const item of page?.items ?? []) counts.set(copyKey(item), (counts.get(copyKey(item)) ?? 0) + 1);
+    for (const item of visible) counts.set(copyKey(item), (counts.get(copyKey(item)) ?? 0) + 1);
     return (
         <div ref={fadeIn} className="admin-page" tabIndex={-1}>
             <div className="admin-content drive-history" ref={content}>
@@ -207,7 +453,7 @@ export function DriveHistory({
                     </div>
                     <div className="history-tools flex gap-2 items-center min-w-0">
                         {file && volume ? (
-                            <Button tone="secondary" onClick={() => choose(volume.ID)} disabled={busy}>
+                            <Button tone="secondary" onClick={() => choose(volume.ID)} disabled={submitting}>
                                 <History />
                                 All history
                             </Button>
@@ -216,7 +462,7 @@ export function DriveHistory({
                                 aria-label="History drive"
                                 value={volume?.ID ?? ''}
                                 onChange={(e) => choose(e.target.value)}
-                                disabled={busy}
+                                disabled={submitting}
                             >
                                 {!volume && (
                                     <option value="" disabled>
@@ -234,78 +480,139 @@ export function DriveHistory({
                             <Icon
                                 label="Refresh history"
                                 icon={RefreshCw}
-                                disabled={loading || busy}
-                                onClick={() => load()}
+                                disabled={loading || submitting}
+                                onClick={() => {
+                                    track(undefined);
+                                    void load();
+                                }}
                             />
                         )}
                     </div>
                 </div>
                 {volume ? (
                     <>
-                        <div className="between gap-3 flex-wrap my-4">
-                            <p className="muted min-w-0 wrap-anywhere">
-                                <bdi id="history-drive">{volume.Name}</bdi>
-                                {file ? (
-                                    <>
-                                        {' '}
-                                        / <bdi>{file}</bdi>
-                                    </>
-                                ) : volume.Retention ? (
-                                    ' · Kept for ' + volume.Retention + ' days'
-                                ) : (
-                                    ' · Retention off'
-                                )}
-                            </p>
+                        <p className="history-context muted wrap-anywhere">
+                            <bdi id="history-drive">{volume.Name}</bdi>
+                            {file ? (
+                                <>
+                                    {' '}
+                                    / <bdi>{file}</bdi>
+                                </>
+                            ) : volume.Retention ? (
+                                ' · Kept for ' +
+                                volume.Retention +
+                                (volume.Retention === 1 ? ' day' : ' days')
+                            ) : (
+                                ' · Retention off'
+                            )}
+                        </p>
+                        <div className="history-bar">
                             {!file && (
-                                <div className="flex flex-wrap gap-1" role="group" aria-label="History type">
+                                <div
+                                    className="transfer-views history-filters"
+                                    role="group"
+                                    aria-label="History type"
+                                    ref={filters}
+                                >
                                     {Object.entries({ '': 'All', trash: 'Trash', version: 'Versions' }).map(
                                         ([value, label]) => (
-                                            <Button
+                                            <button
                                                 key={value}
-                                                compact
-                                                tone="quiet"
+                                                type="button"
                                                 aria-pressed={kind === value}
-                                                disabled={busy}
+                                                disabled={submitting}
                                                 onClick={() => filter(value)}
                                             >
                                                 {label}
-                                            </Button>
+                                            </button>
                                         ),
                                     )}
+                                </div>
+                            )}
+                            {hasActions && (
+                                <div className="history-actions" role="group" aria-label="History actions">
+                                    <Button
+                                        compact
+                                        tone="secondary"
+                                        disabled={!canApply('restore')}
+                                        onClick={() => prepare('restore')}
+                                    >
+                                        <RotateCcw />
+                                        {partial ? 'Restore' : 'Restore all'}
+                                    </Button>
+                                    <Button
+                                        compact
+                                        tone="secondary"
+                                        className="destructive"
+                                        disabled={!canApply('purge')}
+                                        onClick={() => prepare('purge')}
+                                    >
+                                        <Trash2 />
+                                        {partial ? 'Delete' : 'Delete all'}
+                                    </Button>
+                                </div>
+                            )}
+                            {!!page?.items.length && (
+                                <div className="history-columns">
+                                    <div className="history-check">
+                                        {hasActions && (
+                                            <input
+                                                type="checkbox"
+                                                id="history-select-all"
+                                                ref={allBox}
+                                                aria-label={allChecked ? 'Clear selection' : 'Select all'}
+                                                title={allChecked ? 'Clear selection' : 'Select all'}
+                                                checked={allChecked}
+                                                disabled={busy || loading}
+                                                onChange={() => prepare('select')}
+                                            />
+                                        )}
+                                    </div>
+                                    <div className="history-data">
+                                        {selected.size ? (
+                                            <button
+                                                type="button"
+                                                className="history-count"
+                                                aria-label="Clear selection"
+                                                disabled={busy || loading}
+                                                onClick={() => select(new Set())}
+                                            >
+                                                <span ref={count} aria-live="polite">
+                                                    {selected.size} selected
+                                                </span>
+                                                <X />
+                                            </button>
+                                        ) : (
+                                            <>
+                                                <span>Name</span>
+                                                {hasActions && (
+                                                    <label htmlFor="history-select-all">Select all</label>
+                                                )}
+                                            </>
+                                        )}
+                                        <span>Activity</span>
+                                        <span>Size</span>
+                                        <span>Expires</span>
+                                    </div>
                                 </div>
                             )}
                         </div>
                         {error && !error.restore && !error.before && (
                             <LoadError retry={() => load()}>{error.message}</LoadError>
                         )}
-                        {(restorable.length > 1 || selected.size > 0) && (
-                            <div className="flex gap-2 items-center flex-wrap my-2">
-                                <Button
-                                    tone="quiet"
-                                    disabled={busy || loading}
-                                    onClick={() =>
-                                        select(
-                                            selected.size
-                                                ? new Set()
-                                                : new Set(restorable.slice(0, 500).map((x) => x.id)),
-                                        )
-                                    }
-                                >
-                                    {selected.size
-                                        ? 'Clear selection'
-                                        : restorable.length > 500
-                                          ? 'Select first 500'
-                                          : 'Select all'}
+                        {batch && (
+                            <div className="flex flex-wrap items-center gap-2 my-3">
+                                <span role="status" className="tabular-nums">
+                                    {job?.state === 'running'
+                                        ? batch.action === 'restore'
+                                            ? 'Restoring'
+                                            : 'Deleting'
+                                        : 'Queued'}{' '}
+                                    · {(job?.done ?? 0).toLocaleString()} of {batch.total.toLocaleString()}
+                                </span>
+                                <Button tone="secondary" compact onClick={() => openJob(batch.id)}>
+                                    View in Transfers
                                 </Button>
-                                {selected.size > 0 && (
-                                    <Button
-                                        tone="secondary"
-                                        disabled={busy || loading}
-                                        onClick={restoreSelection}
-                                    >
-                                        Restore selected ({selected.size})
-                                    </Button>
-                                )}
                             </div>
                         )}
                         {status && (
@@ -325,7 +632,7 @@ export function DriveHistory({
                                         : 'No deleted items or previous versions.'}
                             </h2>
                         )}
-                        {page?.items.map((entry, index) => {
+                        {visible.map((entry, index) => {
                             const description = 'history-item-' + entry.id;
                             const actor = entry.guest ? 'Guest' : entry.name || 'Former user';
                             const when =
@@ -336,69 +643,69 @@ export function DriveHistory({
                                 (counts.get(copyKey(entry)) ?? 0) > 1 ? ' · #' + entry.id.slice(0, 8) : '';
                             return (
                                 <div
-                                    className="line flex-wrap"
+                                    className="history-row"
+                                    data-selected={selected.has(entry.id) || undefined}
                                     key={entry.id}
                                     data-history-row=""
                                     tabIndex={-1}
                                 >
-                                    {entry.restore && (restorable.length > 1 || selected.size > 0) ? (
-                                        <input
-                                            type="checkbox"
-                                            aria-label={'Select ' + entry.path + ' · ' + when + reference}
-                                            checked={selected.has(entry.id)}
-                                            disabled={
-                                                busy ||
-                                                loading ||
-                                                (selected.size >= 500 && !selected.has(entry.id))
-                                            }
-                                            onChange={(e) => {
-                                                const next = new Set(selected);
-                                                if (e.target.checked) next.add(entry.id);
-                                                else next.delete(entry.id);
-                                                select(next);
-                                            }}
-                                        />
-                                    ) : entry.dir ? (
-                                        <Folder />
-                                    ) : (
-                                        <File />
-                                    )}
-                                    <div
-                                        id={description}
-                                        className="flex-1 min-w-[min(calc(100%-3rem),15rem)] wrap-anywhere"
-                                    >
-                                        <bdi className="wrap-anywhere">{entry.path}</bdi>
+                                    <div className="history-check">
+                                        {canSelect(entry) ? (
+                                            <input
+                                                type="checkbox"
+                                                aria-label={'Select ' + entry.path + ' · ' + when + reference}
+                                                checked={selected.has(entry.id)}
+                                                disabled={busy || loading}
+                                                onChange={(e) => {
+                                                    const next = new Set(selected);
+                                                    if (e.target.checked) next.add(entry.id);
+                                                    else next.delete(entry.id);
+                                                    select(next);
+                                                }}
+                                            />
+                                        ) : entry.dir ? (
+                                            <Folder />
+                                        ) : (
+                                            <File />
+                                        )}
+                                    </div>
+                                    <div id={description} className="history-data">
+                                        <div className="history-path">
+                                            <bdi>{entry.path}</bdi>
+                                            {reference && (
+                                                <span className="muted whitespace-nowrap">{reference}</span>
+                                            )}
+                                        </div>
+                                        <div className="history-activity">
+                                            <span>{when}</span>
+                                            <small>
+                                                <bdi>{actor}</bdi>
+                                            </small>
+                                        </div>
+                                        <span className="history-size">{size}</span>
+                                        <span className="history-expiry">
+                                            <span>Expires </span>
+                                            {date(entry.expires)}
+                                        </span>
                                         {problems.has(entry.id) && (
                                             <p role="alert">{problems.get(entry.id)}</p>
                                         )}
-                                        {reference && (
-                                            <span className="muted whitespace-nowrap">{reference}</span>
-                                        )}
-                                        <small>
-                                            {when} · <bdi>{actor}</bdi>
-                                        </small>
-                                        <small>
-                                            {size} · Expires {date(entry.expires)}
-                                        </small>
                                         {error?.restore === entry.id && (
                                             <small role="alert">
                                                 Could not restore this item. {error.message}
                                             </small>
                                         )}
                                     </div>
-                                    <div className="flex gap-2 items-center ml-auto">
+                                    <div className="history-row-actions">
                                         {entry.restore && (
-                                            <Button
+                                            <Icon
+                                                icon={RotateCcw}
+                                                label={error?.restore === entry.id ? 'Try again' : 'Restore'}
                                                 disabled={busy || loading}
                                                 data-action="restore"
                                                 aria-describedby={'history-drive ' + description}
-                                                compact
-                                                tone="secondary"
                                                 onClick={() => restore(entry, index)}
-                                            >
-                                                <RotateCcw />
-                                                {error?.restore === entry.id ? 'Try again' : 'Restore'}
-                                            </Button>
+                                            />
                                         )}
                                         {entry.purge && (
                                             <Icon
@@ -450,7 +757,7 @@ export function DriveHistory({
                                 {error.message}
                             </p>
                         )}
-                        {page?.before && (
+                        {!!page?.before && (
                             <Button
                                 tone="secondary"
                                 className="mt-4"

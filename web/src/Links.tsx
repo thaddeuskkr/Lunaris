@@ -67,6 +67,8 @@ export type LinkAccess = {
     failed?: boolean;
 };
 type AccessMap = Record<string, LinkAccess | undefined>;
+const noLinks: LinkAccess = { direct: 0, inherited: 0, permissions: 0 };
+const checkFailed: LinkAccess = { ...noLinks, failed: true };
 
 export function useLinkStatus(volume: string, items: Item[], path: string, paused: boolean) {
     const [snapshot, set] = useState<{ volume: string; path: string; items: Item[]; results: AccessMap }>();
@@ -84,22 +86,23 @@ export function useLinkStatus(volume: string, items: Item[], path: string, pause
                 snapshot.items.length > 0 &&
                 snapshot.items.length < items.length &&
                 snapshot.items.every((row, i) => row === items[i]);
-            if (appended) Object.assign(results, snapshot.results);
-            const names = [path, ...items.map((item) => item.Path)].filter(
-                (name) => !results[name] || results[name]?.failed,
-            );
+            const names: string[] = [];
+            function include(name: string) {
+                const known = appended && snapshot.results[name];
+                if (known && !known.failed) results[name] = known;
+                else names.push(name);
+            }
+            include(path);
+            for (const item of items) include(item.Path);
             for (let i = 0; i < names.length; i += 201) {
                 const paths = names.slice(i, i + 201);
                 try {
                     const page = await api<AccessMap>('/shares/status', { volume, paths }, 'POST', signal);
                     for (const name of paths)
-                        results[name] = Object.hasOwn(page, name)
-                            ? page[name]
-                            : { direct: 0, inherited: 0, permissions: 0 };
+                        results[name] = Object.hasOwn(page, name) ? page[name] : noLinks;
                 } catch {
                     if (signal.aborted) return;
-                    for (const name of paths)
-                        results[name] = { failed: true, direct: 0, inherited: 0, permissions: 0 };
+                    for (const name of paths) results[name] = checkFailed;
                 }
                 if (signal.aborted) return;
             }

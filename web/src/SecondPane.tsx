@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import {
     api,
+    compactPage,
     parentPath,
     join,
     params,
@@ -38,7 +39,8 @@ import {
     FileRows,
     useSortedListing,
     SelectionBar,
-    nameHints,
+    SelectionCount,
+    useListingHints,
     navigateFiles,
     useStackedGridRow,
 } from './FileViews';
@@ -80,7 +82,7 @@ export async function readPages(
         if (signal.aborted) return;
         if (!after && n === 1) firstPage?.(page);
         if (cursor && cursor === page.cursor) throw Error('The folder changed. Refresh to load more.');
-        rows.push(...page.items);
+        rows.push(...compactPage(page.items));
         cursor = page.cursor;
         if (!cursor || n === pages) return { page, rows, count: n };
     }
@@ -280,7 +282,7 @@ export function SecondPane({
     const items = page?.items ?? empty;
     useStackedGridRow(listing, stacked && grid, items);
     const access = useLinkStatus(id, items, path, false);
-    const hints = useMemo(() => nameHints(items.map((f) => f.Name)), [items]);
+    const hints = useListingHints(items);
     const selected = useMemo(() => itemIDs(chosen), [chosen]);
     const mask = useMemo(() => commonRights(chosen, rights), [chosen, rights]);
     const read = !!(mask & 2),
@@ -934,7 +936,7 @@ export function SecondPane({
                                 select([]);
                             }}
                         />
-                        <span>{chosen.length} selected</span>
+                        <SelectionCount count={chosen.length} />
                         {read && <Icon icon={Download} label="Download" onClick={() => download(chosen)} />}
                         {read && <Icon icon={Copy} label="Copy" onClick={() => hold('copy')} />}
                         {move && <Icon icon={Scissors} label="Cut" onClick={() => hold('move')} />}

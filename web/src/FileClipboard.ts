@@ -71,10 +71,9 @@ export function useFileClipboard(user: string, refresh: () => void) {
         display(next);
         channel.current?.postMessage(current.current);
     }
-    function finish(used: string[]) {
-        // A completed paste should never clear a newer Copy command.
+    function consume(used: string[]) {
+        // An accepted paste should never clear a newer Copy command.
         if (current.current.clip?.paths === used) set();
-        channel.current?.postMessage('changed');
     }
-    return { clip, copy: set, finish };
+    return { clip, copy: set, consume, changed: () => channel.current?.postMessage('changed') };
 }

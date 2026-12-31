@@ -39,7 +39,6 @@ export function ArchivePreview({
     changed: () => void;
     download: () => void;
 }) {
-    const [background, runLater] = useState(false);
     const [queued, submitted] = useState(false);
     const [info, setInfo] = useState<Manifest>(),
         [error, fail] = useState(''),
@@ -110,17 +109,24 @@ export function ArchivePreview({
                 entries: [...selected],
                 shared: info.shared,
             };
-            if (background) {
-                await queueJob({ file: file.ID, extract });
-                submitted(true);
-                return;
-            }
-            const { path } = await api<{ path: string }>(base + '/extract', extract);
-            finish(path);
-            changed();
+            await queueJob(
+                { file: file.ID, extract },
+                {
+                    pending: () => submitted(true),
+                    finished: (job) => {
+                        submitted(false);
+                        if (job.state === 'done' && job.target) {
+                            finish(job.target);
+                            changed();
+                        } else {
+                            fail(job.error || 'Extraction cancelled.');
+                        }
+                        wait(false);
+                    },
+                },
+            );
         } catch (e) {
             fail(message(e));
-        } finally {
             wait(false);
         }
     }
@@ -200,14 +206,6 @@ export function ArchivePreview({
                             disabled={busy}
                             onChange={(e) => rename(e.target.value)}
                         />
-                    </label>
-                    <label className="flex items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={background}
-                            onChange={(e) => runLater(e.target.checked)}
-                        />
-                        Run in background
                     </label>
                     {info.shared && (
                         <p className="review-warning">

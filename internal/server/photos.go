@@ -36,11 +36,11 @@ const rawExtensions = ".dng .nef .cr2 .cr3 .arw .raf .rw2 .orf .pef .srw .raw .n
 // Only fixed extension names from the server go into this partial index.
 const stemExpression = "substr(location,1,length(location)-length(ext))"
 
-var rawSuffixes = strings.Fields(rawExtensions)
+var rawSuffixes = stringSet(strings.Fields(rawExtensions))
 var pairableFiles = "dir=0 AND lower(ext) IN ('.jpeg','.jpg','" + strings.ReplaceAll(rawExtensions, " ", "','") + "')"
 
 func isRaw(name string) bool {
-	return slices.Contains(rawSuffixes, strings.ToLower(path.Ext(name)))
+	return rawSuffixes[strings.ToLower(path.Ext(name))]
 }
 
 func (s *Server) photoIndex() {
@@ -56,7 +56,7 @@ func (s *Server) photoIndex() {
 
 func photoStem(n string) string {
 	ext := path.Ext(n)
-	if len(n) == len(ext) || !(strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg") || isRaw(n)) {
+	if len(n) == len(ext) || !(strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg") || rawSuffixes[strings.ToLower(ext)]) {
 		return ""
 	}
 	return foldPath(n[:len(n)-len(ext)])
@@ -265,20 +265,18 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		}
 	}
 	records := make(map[string]photoRecord, len(paths))
-	rows, e := s.db.QueryContext(ctx, `SELECT p.key,coalesce(a.flag,''),coalesce(a.colour,''),coalesce(b.tags,'[]'),
+	var p, custom, embedded string
+	var rec photoRecord
+	for row := range s.queryContext(ctx, `SELECT p.key,coalesce(a.flag,''),coalesce(a.colour,''),coalesce(b.tags,'[]'),
  coalesce(json_extract(nullif(i.metadata,''),'$.captured'),''),coalesce(json_extract(nullif(i.metadata,''),'$.keywords'),'[]')
  FROM json_each(?) p
  LEFT JOIN files f ON f.vid=? AND f.path=p.key
  LEFT JOIN photo_marks a ON a.fid=f.id AND a.scope=?
  LEFT JOIN photo_marks b ON b.fid=f.id AND b.scope=?
  LEFT JOIN file_index i ON p.value<>'' AND i.vid=? AND i.path=p.key AND i.stamp=p.value AND i.suspect=0`,
-		jsonText(paths), v.ID, photoScope(v.rules.SharePhotoFlags, uid), photoScope(v.rules.SharePhotoTags, uid), v.ID)
-	check(e)
-	defer rows.Close()
-	for rows.Next() {
-		var p, custom, embedded string
-		var rec photoRecord
-		check(rows.Scan(&p, &rec.flag, &rec.colour, &custom, &rec.captured, &embedded))
+		jsonText(paths), v.ID, photoScope(v.rules.SharePhotoFlags, uid), photoScope(v.rules.SharePhotoTags, uid), v.ID) {
+		rec = photoRecord{}
+		check(row.Scan(&p, &rec.flag, &rec.colour, &custom, &rec.captured, &embedded))
 		if custom != "[]" {
 			check(json.Unmarshal([]byte(custom), &rec.tags))
 		}
@@ -287,7 +285,6 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		}
 		records[p] = rec
 	}
-	check(rows.Err())
 	for i := range items {
 		it := &items[i]
 		rec := records[it.Path]

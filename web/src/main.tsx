@@ -10,14 +10,18 @@ import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react
 import { Eye, EyeOff, ArrowRight, LockKeyhole, UserRound } from 'lucide-react';
 import { Themes, fontFamily } from './ui';
 import { api, ApiError, type Profile, type Item, message, base } from './api';
-import Browser from './Browser';
-import { PublicLink, DownloadLink, LinkNotice } from './Links';
+import { lazyPage } from './LazyPage';
 import { engine } from './engine';
-import { Setup } from './Settings';
 import '@fontsource-variable/dm-sans/wght.css';
 import '@fontsource-variable/fraunces/wght.css';
 import '@fontsource-variable/inter/index.css';
 import './style.css';
+
+const Browser = lazyPage(async () => (await import('./Browser')).default);
+const Setup = lazyPage(async () => (await import('./Settings')).Setup);
+const PublicLink = lazyPage(async () => (await import('./Links')).PublicLink);
+const DownloadLink = lazyPage(async () => (await import('./Links')).DownloadLink);
+const LinkNotice = lazyPage(async () => (await import('./Links')).LinkNotice);
 
 function Login({
     initialName,

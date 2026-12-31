@@ -17,7 +17,7 @@ Lunaris accepts up to 5,000 selected paths per request. A single archive can con
 
 ## Prepared archives
 
-Choose **Download archive → Prepare resumable ZIP** for a download that can survive a dropped connection. Open **Transfers → Server jobs** to download the result. Browser download managers and HTTP clients can resume using the original URL and ETag for 24 hours after completion, including after a server restart. Removing the prepared archive deletes its temporary copy. It does not change the originals.
+Choose **Download archive → Prepare resumable ZIP** for a download that can survive a dropped connection. Open **Transfers → History** to download the result. Browser download managers and HTTP clients can resume using the original URL and ETag for 24 hours after completion, including after a server restart. Removing the prepared archive deletes its temporary copy. It does not change the originals.
 
 The worker needs free space for the complete archive and a file manifest in `prepared/` under `LUNARIS_DATA_DIR`. Keep the data directory private. These temporary copies consume server disk space outside account quotas. The worker checks free space every 8 MiB and stops below a 512 MiB reserve. Expired and interrupted files are cleaned up by the queue worker. Each request rechecks the owner, current permissions and all archived entries. After a file changes or a folder becomes inaccessible, prepare a fresh archive.
 

@@ -16,9 +16,7 @@ func (s *Server) pruneRoutes() {
 		require(in.Path != "" && in.ID != "" && in.Version != "", 400, "Select a versioned item")
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		current := s.current(r)
-		require(current.ID == u.ID, 401, "Session expired")
-		current.home = u.home
+		current := s.revalidate(r, u)
 		v := s.access(current, in.Volume, List|Read|Delete)
 		var id string
 		check(s.db.QueryRow("SELECT id FROM files WHERE vid=? AND path=?", v.ID, in.Path).Scan(&id))

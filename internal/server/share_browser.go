@@ -192,12 +192,7 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 			})
 			respond(w, object{"tracks": tracks, "skipped": skipped})
 		case "entries":
-			select {
-			case s.compressors <- struct{}{}:
-				defer func() { <-s.compressors }()
-			default:
-				fail(503, "Archive processing is busy. Retry shortly.")
-			}
+			defer s.reserveCompressor("Archive processing is busy. Retry shortly.")()
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 			defer cancel()
 			f, e := v.Root.Open(p)

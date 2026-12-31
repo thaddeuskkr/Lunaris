@@ -47,11 +47,11 @@ func (s *Server) incomingRoutes() {
 }
 
 func (s *Server) liveSource(uid, vid, p string) bool {
-	rows := s.rows("SELECT admin FROM users WHERE id=? AND disabled=0 AND (?=0 OR subject IS NOT NULL)", uid, s.settings.Load().OIDC.Only)
-	if len(rows) == 0 {
+	var admin int64
+	if !scanOptional(s.db.QueryRow("SELECT admin FROM users WHERE id=? AND disabled=0 AND (?=0 OR subject IS NOT NULL)", uid, s.settings.Load().OIDC.Only), &admin) {
 		return false
 	}
-	for _, v := range s.volumes(user{ID: uid, Admin: rows[0]["admin"].(int64) != 0}) {
+	for _, v := range s.volumes(user{ID: uid, Admin: admin != 0}) {
 		if v.ID == vid && v.Live && v.permits(p, Write) {
 			return true
 		}
@@ -150,7 +150,9 @@ func (s *Server) liveDownload(w http.ResponseWriter, r *http.Request, u user) {
 		_, e := file.ReadAt(b, int64(n)*j.Chunk)
 		check(e)
 		sum := sha256.Sum256(b)
-		require(hex.EncodeToString(sum[:]) == hashes[n*64:n*64+64], 409, "Transfer changed")
+		var encoded [2 * sha256.Size]byte
+		hex.Encode(encoded[:], sum[:])
+		require(string(encoded[:]) == hashes[n*64:n*64+64], 409, "Transfer changed")
 		_ = controller.SetWriteDeadline(time.Now().Add(2 * time.Minute))
 		sent = true
 		_, e = w.Write(b)

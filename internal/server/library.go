@@ -111,10 +111,7 @@ func (s *Server) libraryRoutes() {
 		respond(w, true)
 	})
 	s.storageRoute("GET /api/v1/collections", func(w http.ResponseWriter, r *http.Request, u user) {
-		drives := map[string]volume{}
-		for _, v := range s.volumes(u) {
-			drives[v.ID] = v
-		}
+		drives := s.volumesByID(u)
 		entries := []object{}
 		for _, row := range s.rows(`SELECT c.id,c.name,c.vid AS volume,c.search,coalesce(f.path,'') AS path
     FROM collections c LEFT JOIN files f ON c.folder=f.id WHERE c.uid=? ORDER BY c.name`, u.ID) {

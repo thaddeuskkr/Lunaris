@@ -139,6 +139,7 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     const item = reader.locator('.received-item');
     await item.getByText('Deliverables').waitFor();
     assert.equal(await item.count(), 1);
+    assert.equal(await item.locator('span.avatar').innerText(), 'A');
     await shot(reader, 'inbox-mobile');
     const href = await item.getAttribute('href');
     await item.click();
@@ -175,6 +176,7 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await shot(reader, 'file-mobile');
     await p.goto(url + '/settings/sharing');
     await button('Remove access for reader').waitFor();
+    assert.equal(await p.locator('.sent-shares span.avatar').innerText(), 'R');
     await shot(p, 'sent-mobile');
     await remove();
     assert.equal((await api('direct-shares?sent=1')).length, 0);
@@ -200,7 +202,39 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     const sent = await api('direct-shares?sent=1');
     assert.equal(sent.length, 4);
     assert.equal(new Set(sent.map((row) => row.recipient)).size, 2);
-    await reader.goto(url + '/shared');
+    // Local users have no provider photos. Supply one for each side of the share.
+    await reader.setViewportSize(desktop);
+    for (const [page, path, heading, name] of [
+        [p, '/settings/sharing', 'Shared with', 'reader'],
+        [reader, '/shared', 'Shared by', 'admin'],
+    ]) {
+        await page.route(
+            (u) => u.pathname === '/api/v1/direct-shares' && u.searchParams.get('pictures') === '1',
+            async (route) => {
+                const response = await route.fetch();
+                const rows = await response.json();
+                for (const row of rows) {
+                    row.person.picture = row.person.name === name ? '/moon.svg' : '/missing.png';
+                    if (row.location) row.location = 'Long folder name/'.repeat(5) + row.location;
+                }
+                await route.fulfill({ response, json: rows });
+            },
+        );
+        await page.goto(url + path);
+        const column = page.locator('.share-columns').getByText(heading, { exact: true });
+        await column.waitFor();
+        const avatar = page.locator('.share-account img.avatar[src="/moon.svg"]').first();
+        await avatar.evaluate((img) => img.decode());
+        assert.equal(await avatar.getAttribute('referrerpolicy'), 'no-referrer');
+        assert(Math.abs((await avatar.boundingBox()).x - (await column.boundingBox()).x) < 1);
+    }
+    await p.locator('.share-account').filter({ hasText: 'reader2' }).first().locator('span.avatar').waitFor();
+    assert(
+        await p
+            .locator('.sent-shares .share-location')
+            .first()
+            .evaluate((el) => el.scrollWidth <= el.clientWidth),
+    );
     await item.getByText('Summary.txt').waitFor();
     assert.equal(await item.count(), 2);
     await reader.getByLabel('Search shared items', { exact: true }).fill('Report');

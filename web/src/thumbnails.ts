@@ -5,17 +5,26 @@ function thumbnailQueue(root: Element) {
     const waiting = new Set<HTMLImageElement>();
     const active = new Set<HTMLImageElement>();
     function fill() {
-        if (!waiting.size || active.size >= limit) return;
-        const viewport = root.getBoundingClientRect();
-        const visible: HTMLImageElement[] = [];
-        const nearby: HTMLImageElement[] = [];
-        for (const image of waiting) {
-            const rect = image.getBoundingClientRect();
-            (rect.bottom > viewport.top && rect.top < viewport.bottom ? visible : nearby).push(image);
+        const slots = limit - active.size;
+        if (!waiting.size || !slots) return;
+        const next: HTMLImageElement[] = [];
+        // Only read layout when there are more candidates than free slots.
+        if (waiting.size > slots) {
+            const viewport = root.getBoundingClientRect();
+            for (const image of waiting) {
+                const rect = image.getBoundingClientRect();
+                if (rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue;
+                next.push(image);
+                waiting.delete(image);
+                if (next.length === slots) break;
+            }
         }
-        for (const image of [...visible, ...nearby]) {
-            if (active.size >= limit) break;
+        for (const image of waiting) {
+            if (next.length === slots) break;
+            next.push(image);
             waiting.delete(image);
+        }
+        for (const image of next) {
             active.add(image);
             image.src = image.dataset.src!;
         }
@@ -43,7 +52,7 @@ function thumbnailQueue(root: Element) {
             waiting.delete(image);
             image.removeEventListener('load', finish);
             image.removeEventListener('error', finish);
-            if (active.delete(image)) queueMicrotask(fill);
+            if (active.delete(image) && waiting.size) queueMicrotask(fill);
         }
         function finish() {
             if (image.hasAttribute('src')) remove();
@@ -51,7 +60,10 @@ function thumbnailQueue(root: Element) {
         image.addEventListener('load', finish);
         image.addEventListener('error', finish);
         observer.observe(image);
-        return remove;
+        return () => {
+            if (active.has(image)) image.removeAttribute('src');
+            remove();
+        };
     };
 }
 

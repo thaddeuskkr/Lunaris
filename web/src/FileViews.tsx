@@ -1,10 +1,10 @@
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { usePresence } from './Reveal';
 import { DialogLayer, useLayerSession } from './DialogLayer';
-import { arrive, fadeIn, useListingMotion, useChangeMotion, preference } from './motion';
+import { arrive, fadeIn, play, useListingMotion, useChangeMotion, preference } from './motion';
 import { WindowedRows, focusRow, recordFolderSize, refreshSizeOrder, useItemSize } from './Listing';
 import { FileLabel, type NameHint } from './FileLabel';
-export { FileLabel, nameHints } from './FileLabel';
+export { FileLabel, useListingHints, nameHints } from './FileLabel';
 import {
     isValidElement,
     type KeyboardEvent,
@@ -53,6 +53,30 @@ import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo,
 import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
 import { ArchivePreview, archiveType } from './ArchivePreview';
 import { TextPreview } from './TextPreview';
+
+export function SelectionCount({ count }: { count: number }) {
+    const number = useRef<HTMLSpanElement>(null);
+    const previous = useRef(count);
+    useLayoutEffect(() => {
+        if (number.current && count !== previous.current) {
+            const offset = count > previous.current ? '0.22em' : '-0.22em';
+            void play(
+                number.current,
+                { transform: [`translateY(${offset})`, 'none'], opacity: ['0.64', '1'] },
+                0.15,
+            );
+        }
+        previous.current = count;
+    }, [count]);
+    return (
+        <span>
+            <span ref={number} className="inline-block tabular-nums">
+                {count}
+            </span>{' '}
+            selected
+        </span>
+    );
+}
 
 // A floating toolbar must leave enough scroll range to uncover the last item.
 export function SelectionBar({ children, ...attributes }: ComponentProps<'div'>) {
@@ -115,12 +139,15 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     const keys = ['Home', 'End', 'ArrowDown', 'ArrowUp'];
     if (grid) keys.push('ArrowLeft', 'ArrowRight');
     if (!keys.includes(e.key)) return;
-    const rows = Array.from(listing.querySelectorAll<HTMLElement>('.entry'));
-    if (!rows.length) return;
-    const count = Number(listing.dataset.loaded) || rows.length;
-    const index = entry?.hasAttribute('data-file-index')
-        ? Number(entry.getAttribute('data-file-index'))
-        : rows.findIndex((row) => row === entry);
+    // Paged folders already carry absolute indices. Only the saved view needs a DOM lookup.
+    const rows = listing.dataset.loaded ? undefined : Array.from(listing.querySelectorAll('.entry'));
+    const count = rows?.length ?? Number(listing.dataset.loaded);
+    if (!count) return;
+    const index = rows
+        ? entry
+            ? rows.indexOf(entry)
+            : -1
+        : Number(entry?.getAttribute('data-file-index') ?? -1);
     const columns =
         grid && (e.key === 'ArrowDown' || e.key === 'ArrowUp')
             ? getComputedStyle(listing).gridTemplateColumns.split(' ').length
@@ -144,8 +171,8 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
             ? '.saved-star'
             : '.filename';
     e.preventDefault();
-    if (listing.dataset.loaded) focusRow(listing, at, control);
-    else rows[at]?.querySelector<HTMLElement>(control)?.focus();
+    if (rows) rows[at]?.querySelector<HTMLElement>(control)?.focus();
+    else focusRow(listing, at, control);
 }
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });

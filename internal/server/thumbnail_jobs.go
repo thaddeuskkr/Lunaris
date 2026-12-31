@@ -59,28 +59,24 @@ func (s *Server) thumbnailJob(w http.ResponseWriter, r *http.Request, u user) {
 	respond(w, status)
 }
 
+// These channels hold at most one request.
+func discardPending[T any](ch <-chan T) {
+	select {
+	case <-ch:
+	default:
+	}
+}
+
 // Called with mu held. A stale worker can finish decoding but never publish.
 func (c *thumbnailCache) stopScan() {
 	c.generation.Add(1)
 	if c.stopPass != nil {
 		c.stopPass()
 	}
-	select {
-	case <-c.manual:
-	default:
-	}
-	select {
-	case <-c.priority:
-	default:
-	}
-	select {
-	case <-c.scan:
-	default:
-	}
-	select {
-	case <-c.rescan:
-	default:
-	}
+	discardPending(c.manual)
+	discardPending(c.priority)
+	discardPending(c.scan)
+	discardPending(c.rescan)
 	if c.progress.State == "running" {
 		c.progress.State = "stopped"
 		c.progress.Finished = now()

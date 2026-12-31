@@ -14,14 +14,15 @@ import (
 // inside the playlist's drive only. Never follow a link or request a URL.
 func localTrack(folder, line string) string {
 	line = strings.ReplaceAll(line, "\\", "/")
-	if line == "" || strings.HasPrefix(line, "/") || strings.Contains(strings.SplitN(line, "/", 2)[0], ":") || mediaType(line) != "audio" {
+	first, _, _ := strings.Cut(line, "/")
+	if first == "" || strings.Contains(first, ":") || mediaType(line) != "audio" {
 		return ""
 	}
 	p := path.Join(folder, line)
 	if len(p) > 4096 || p == ".." || strings.HasPrefix(p, "../") {
 		return ""
 	}
-	for _, part := range strings.Split(p, "/") {
+	for part := range strings.SplitSeq(p, "/") {
 		if !safeName(part) {
 			return ""
 		}

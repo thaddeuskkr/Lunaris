@@ -78,11 +78,9 @@ func (s *Server) canTransfer(owner user, v volume, p string, dir bool) bool {
 		return false
 	}
 	var uid string
-	err := s.db.QueryRow("SELECT o.uid FROM ownership o JOIN files f ON f.id=o.fid WHERE f.vid=? AND f.path=?", v.ID, p).Scan(&uid)
-	if err == sql.ErrNoRows {
+	if !scanOptional(s.db.QueryRow("SELECT o.uid FROM ownership o JOIN files f ON f.id=o.fid WHERE f.vid=? AND f.path=?", v.ID, p), &uid) {
 		return owner.Admin
 	}
-	check(err)
 	return uid == owner.ID
 }
 func (s *Server) transferDirect(w http.ResponseWriter, r *http.Request, u user) {

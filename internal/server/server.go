@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -11,6 +12,7 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"iter"
 	"log"
 	"net/http"
 	"net/url"
@@ -56,6 +58,8 @@ type Server struct {
 	approved                   map[string]int64
 	quotaInterval              time.Duration
 	driveTotals, accountTotals map[string]quotaSnapshot
+	staging                    map[string]*resumableCopy // active local copies, protected by mu
+	retiring                   sync.Map                  // moveSource -> struct{}, also read by live usage
 	stop                       chan struct{}
 	wg                         sync.WaitGroup
 	attempts                   sync.Map
@@ -88,8 +92,27 @@ func check(err error) {
 		panic(err)
 	}
 }
+
+// Use checked only where an error should propagate straight to check.
+func checked[T any](value T, err error) T {
+	check(err)
+	return value
+}
+
 func token() string          { return hex.EncodeToString(randBytes(24)) }
 func randBytes(n int) []byte { p := make([]byte, n); _, err := rand.Read(p); check(err); return p }
+
+// IDs and fingerprints accept either case. Upload manifests separately
+// require lowercase digests because they are compared as literal strings.
+func validHex(value string, size int) bool {
+	var buf [sha256.Size]byte
+	if size > len(buf) || len(value) != hex.EncodedLen(size) {
+		return false
+	}
+	_, err := hex.Decode(buf[:], []byte(value))
+	return err == nil
+}
+
 func digest(str string) string {
 	sum := sha256.Sum256([]byte(str))
 	return hex.EncodeToString(sum[:])
@@ -116,22 +139,23 @@ type executor interface {
 }
 
 func run(db executor, q string, args ...any) sql.Result {
-	res, err := db.Exec(q, args...)
-	check(err)
-	return res
+	return checked(db.Exec(q, args...))
 }
+func rowsAffected(result sql.Result) int64 {
+	return checked(result.RowsAffected())
+}
+
 func (s *Server) tx(fn func(*sql.Tx)) {
-	t, err := s.db.Begin()
-	check(err)
+	t := checked(s.db.Begin())
 	defer t.Rollback()
 	fn(t)
 	check(t.Commit())
 }
 
-// Use a single-column query when only the presence of a row matters.
-func (s *Server) exists(query string, args ...any) bool {
-	var value any
-	err := s.db.QueryRow(query, args...).Scan(&value)
+// An optional row leaves the destinations untouched when absent. All
+// other errors, including malformed stored values, follow the usual path.
+func scanOptional(row *sql.Row, dest ...any) bool {
+	err := row.Scan(dest...)
 	if err == sql.ErrNoRows {
 		return false
 	}
@@ -139,35 +163,60 @@ func (s *Server) exists(query string, args ...any) bool {
 	return true
 }
 
+// Use a single-column query when only the presence of a row matters.
+func (s *Server) exists(query string, args ...any) bool {
+	var value any
+	return scanOptional(s.db.QueryRow(query, args...), &value)
+}
+
+func stringSet(values []string) map[string]bool {
+	set := make(map[string]bool, len(values))
+	for _, value := range values {
+		set[value] = true
+	}
+	return set
+}
+
 // Bind JSON as text for SQLite's JSON functions and stored settings.
 func jsonText(value any) string {
-	data, err := json.Marshal(value)
-	check(err)
-	return string(data)
+	return string(checked(json.Marshal(value)))
+}
+
+func (s *Server) query(q string, args ...any) iter.Seq[*sql.Rows] {
+	return s.queryContext(context.Background(), q, args...)
+}
+
+// Close the cursor on exhaustion, early return or a failed scan. Finish
+// iterating before starting a nested query.
+func (s *Server) queryContext(ctx context.Context, q string, args ...any) iter.Seq[*sql.Rows] {
+	return func(yield func(*sql.Rows) bool) {
+		rows := checked(s.db.QueryContext(ctx, q, args...))
+		defer rows.Close()
+		for rows.Next() {
+			if !yield(rows) {
+				return
+			}
+		}
+		check(rows.Err())
+	}
 }
 
 // Read a single text column without building a map for every ID or path.
 // Close the result before callers start changing the selected rows.
 func (s *Server) textColumn(query string, args ...any) []string {
-	rows, err := s.db.Query(query, args...)
-	check(err)
-	defer rows.Close()
 	var values []string
 	var value string
-	for rows.Next() {
-		check(rows.Scan(&value))
+	for row := range s.query(query, args...) {
+		check(row.Scan(&value))
 		values = append(values, value)
 	}
-	check(rows.Err())
 	return values
 }
 
 func (s *Server) rows(q string, args ...any) []object {
-	rows, err := s.db.Query(q, args...)
-	check(err)
+	rows := checked(s.db.Query(q, args...))
 	defer rows.Close()
-	keys, err := rows.Columns()
-	check(err)
+	keys := checked(rows.Columns())
 	out := []object{}
 	// Scan destinations are reusable. Each output map stores the values, not pointers.
 	vals := make([]any, len(keys))
@@ -278,8 +327,10 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	run(s.db, `INSERT OR IGNORE INTO upload_activity(id,touched)
  SELECT id,? FROM uploads WHERE state IN ('active','publishing') AND policy NOT IN ('guest','extract')
  AND NOT EXISTS (SELECT 1 FROM transient_uploads WHERE id=uploads.id)`, now())
-	// Abandon interrupted single-request PUTs. Chunked guest uploads use active jobs.
-	run(s.db, "UPDATE uploads SET state='abandoned' WHERE state='guest'")
+	// A server copy keeps its reservation until its owning job resumes or
+	// terminates. Other single-request writes cannot survive a disconnect.
+	run(s.db, `UPDATE uploads SET state='abandoned' WHERE state='guest'
+ AND NOT EXISTS (SELECT 1 FROM job_copies WHERE id=uploads.id AND job IS NOT NULL)`)
 	// Retire personal styling on upgrade. Keep the account's colour mode and transfer settings.
 	run(s.db, "DELETE FROM preferences WHERE kind='appearance'")
 	s.importOwnership()
@@ -334,9 +385,7 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 	s.startIndex()
 	s.startTasks()
 	s.startProtocols()
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		for {
 			s.sweep()
 			select {
@@ -345,7 +394,7 @@ func openServer(ui fs.FS, prepare bool) (s *Server, err error) {
 			case <-time.After(time.Minute):
 			}
 		}
-	}()
+	})
 	s.portable = os.Getenv("LUNARIS_PORTABLE_IDENTITIES") == "1"
 	return s, nil
 }

@@ -97,3 +97,36 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
     await guest.locator('.guest-page').waitFor();
     assert(await guest.locator('.startup').isHidden());
 });
+
+await exercise('deferred-pages', async ({ p, url, vid, api, makePage }) => {
+    const login = await makePage();
+    await login.goto(url);
+    await login.locator('.login-card').waitFor();
+    const pages = await login.evaluate(() =>
+        performance
+            .getEntriesByType('resource')
+            .map((entry) => entry.name)
+            .filter((name) => /\/assets\/(Browser|Panels|Settings|Links)-.*\.js$/.test(name)),
+    );
+    assert.deepEqual(pages, []);
+    await login.close();
+
+    await api('files', { volume: vid, op: 'mkdir', paths: ['Album'] });
+    const listings = [];
+    p.on('request', (request) => {
+        const { pathname, searchParams } = new URL(request.url());
+        if (pathname === '/api/v1/files' && searchParams.has('watch')) listings.push(request.url());
+    });
+    // A stale bundle can lose a lazy chunk during deployment.
+    await p.route('**/assets/Panels-*.js', (route) => route.abort());
+    await p.goto(url + '/admin');
+    const reload = p.getByRole('button', { name: 'Reload page' });
+    await reload.waitFor();
+    await p.unroute('**/assets/Panels-*.js');
+    await reload.press('Enter');
+    await p.getByRole('button', { name: 'Add user' }).waitFor();
+    assert.deepEqual(listings, []);
+    await p.getByLabel('Back to files', { exact: true }).press('Enter');
+    await p.locator('.listing').getByText('Album', { exact: true }).waitFor();
+    assert.equal(listings.length, 1);
+});

@@ -85,7 +85,8 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 3.75rem;
 }
-.transfer-row:focus {
+.transfer-row:focus,
+.job-row:focus {
     outline: 2px solid var(--link);
     outline-offset: 2px;
     border-radius: 0.55rem;
@@ -233,11 +234,19 @@
     margin-top: 1.25rem;
 }
 .server-jobs .job-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(9.75rem, auto);
     padding-block: 0.625rem;
 }
 .job-row .transfer-issue {
     grid-column: 1 / -1;
+}
+.job-row .transfer-status progress {
+    display: block;
+    margin-block: 0.35rem;
+}
+.job-row .transfer-status small {
+    display: block;
+    color: var(--muted);
 }
 .job-row strong {
     white-space: normal;

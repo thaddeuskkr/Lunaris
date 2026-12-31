@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"container/list"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -70,16 +69,17 @@ func (s *Server) mediaRoutes() {
 }
 
 func mediaType(name string) string {
-	if isRaw(name) {
-		return "image"
-	}
-	switch strings.ToLower(path.Ext(name)) {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
 	case ".jpeg", ".jpg", ".png", ".gif", ".webp", ".avif", ".tif", ".tiff", ".heic", ".heif":
 		return "image"
 	case ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpg", ".mpeg", ".wmv", ".m2ts", ".mts":
 		return "video"
 	case ".wav", ".mp3", ".flac", ".m4a", ".ogg", ".opus", ".aac", ".wma", ".aiff", ".aif":
 		return "audio"
+	}
+	if rawSuffixes[ext] {
+		return "image"
 	}
 	return ""
 }
@@ -236,8 +236,7 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume
 	defer f.Close()
 	before := mediaIdentity(st)
 	verify := func() {
-		current, err := f.Stat()
-		check(err)
+		current := checked(f.Stat())
 		require(mediaIdentity(current) == before, 409, "File changed, try again")
 	}
 	verify()
@@ -313,13 +312,15 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume
 	http.ServeContent(w, r, "", st.ModTime(), bytes.NewReader(data))
 }
 
-func (s *Server) mediaInfo(ctx context.Context, v volume, p string, f *os.File, st fs.FileInfo) []byte {
+func (s *Server) indexedMetadata(ctx context.Context, vid, p string, st fs.FileInfo) string {
 	var meta string
-	err := s.db.QueryRowContext(ctx, `SELECT metadata FROM file_index
-		WHERE vid=? AND path=? AND stamp=? AND suspect=0`, v.ID, p, stamp(st)).Scan(&meta)
-	if err != nil && err != sql.ErrNoRows {
-		check(err)
-	}
+	scanOptional(s.db.QueryRowContext(ctx, `SELECT metadata FROM file_index
+		WHERE vid=? AND path=? AND stamp=? AND suspect=0`, vid, p, stamp(st)), &meta)
+	return meta
+}
+
+func (s *Server) mediaInfo(ctx context.Context, v volume, p string, f *os.File, st fs.FileInfo) []byte {
+	meta := s.indexedMetadata(ctx, v.ID, p, st)
 	if meta == "" {
 		meta, _ = s.indexMedia(ctx, f, p)
 	}
@@ -330,7 +331,5 @@ func (s *Server) mediaInfo(ctx context.Context, v volume, p string, f *os.File, 
 		_, wav := waveHeader(f)
 		result["waveform"] = s.media.ffmpeg != "" || wav
 	}
-	data, e := json.Marshal(result)
-	check(e)
-	return data
+	return checked(json.Marshal(result))
 }

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import {
     api,
+    compactPage,
     base,
     download,
     markings,
@@ -53,9 +54,10 @@ import {
     FileCells,
     FileRows,
     Inspector,
-    nameHints,
+    useListingHints,
     navigateFiles,
     SelectionBar,
+    SelectionCount,
     useSortedListing,
     Viewer,
     ViewerLayer,
@@ -91,6 +93,7 @@ type Listing = Pick<Page, 'items' | 'cursor' | 'total'> & {
     review: boolean;
 };
 type Position = { folder: string; file?: string };
+const empty: Item[] = [];
 const directory = (folder = '') => ({ folder });
 const direct = { view: 1, edit: 2, move: 4, delete: 8, share: 16, upload: 32 };
 
@@ -200,17 +203,19 @@ function SharedFiles({
     const browsing = useBrowsing(profile.user.ID, 'shared', profile.browsing, read);
     const { grid, desc, columns, density } = browsing;
     const sort = browsing.sort === 'captured' ? 'modified' : browsing.sort;
-    const items = page?.items ?? [];
-    const selected = useMemo(() => {
-        const paths = new Set(chosen);
-        return items.filter((it) => paths.has(it.Path));
-    }, [page, chosen]);
-    const files = useMemo(() => items.filter((it) => !it.Dir), [page]);
-    const hints = useMemo(() => nameHints(items.map((it) => it.Name)), [page]);
-    const preview =
-        files.find((it) => it.Path === file) ||
-        (page?.folder === false && (info.folder || file !== undefined) ? files[0] : undefined);
-    const index = preview ? files.indexOf(preview) : -1;
+    const items = page?.items ?? empty;
+    const chosenPaths = useMemo(() => new Set(chosen), [chosen]);
+    const selected = useMemo(
+        () => (chosenPaths.size ? items.filter((it) => chosenPaths.has(it.Path)) : empty),
+        [items, chosenPaths],
+    );
+    const fallback = page?.folder === false && (info.folder || file !== undefined);
+    const previewing = file !== undefined || fallback;
+    const files = useMemo(() => (previewing ? items.filter((it) => !it.Dir) : empty), [items, previewing]);
+    const hints = useListingHints(items);
+    const match = file === undefined ? -1 : files.findIndex((it) => it.Path === file);
+    const index = match < 0 && fallback && files.length ? 0 : match;
+    const preview = files[index];
     const folder = info.folder && page?.folder !== false;
     const rights = page?.rights ?? info.rights ?? info.permissions;
     const upload = folder && !!(rights & (account ? direct.upload : guest.write));
@@ -335,7 +340,7 @@ function SharedFiles({
             const result = await api<Listing>(url, undefined, 'GET', signal);
             if (signal.aborted) return;
             const shared = { apiPath, download: get, review: result.review };
-            const next = result.items.map((it) => scopedFile(it, shared));
+            const next = compactPage(result.items).map((it) => scopedFile(it, shared));
             setPage((old) => ({ ...result, path, items: cursor && old ? [...old.items, ...next] : next }));
             if (advance && from === location.href) {
                 const first = next.find((it) => !it.Dir);
@@ -987,7 +992,7 @@ function SharedFiles({
                                             key={it.ID}
                                             data-file-index={i}
                                             className={
-                                                'row entry ' + (chosen.includes(it.Path) ? 'chosen' : '')
+                                                'row entry ' + (chosenPaths.has(it.Path) ? 'chosen' : '')
                                             }
                                             onClick={(e) => {
                                                 if (
@@ -1011,7 +1016,7 @@ function SharedFiles({
                                         >
                                             <input
                                                 type="checkbox"
-                                                checked={chosen.includes(it.Path)}
+                                                checked={chosenPaths.has(it.Path)}
                                                 aria-label={'Select ' + (term ? it.Path : it.Name)}
                                                 onClick={(e) => e.stopPropagation()}
                                                 onChange={(e) =>
@@ -1064,7 +1069,7 @@ function SharedFiles({
                                     <>
                                         <Icon icon={X} label="Clear selection" onClick={() => select([])} />
                                         <div className="selection-count" role="status">
-                                            {selected.length} selected
+                                            <SelectionCount count={selected.length} />
                                         </div>
                                         <div className="shared-selection-actions">
                                             <Icon label="Details" icon={Info} onClick={() => inspect(true)} />

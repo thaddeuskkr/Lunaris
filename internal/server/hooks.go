@@ -51,9 +51,7 @@ func (s *Server) startEventHook() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &eventHook{executable: file, info: info, queue: make(chan fileEvent, 128), cancel: cancel}
 	s.events = h
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -70,7 +68,7 @@ func (s *Server) startEventHook() {
 				}
 			}
 		}
-	}()
+	})
 }
 
 // Best effort only. Never wait on an external program under a storage lock.
@@ -82,7 +80,7 @@ func (s *Server) emitEvent(v volume, actor, op, p, dest string) {
 		if name == "" {
 			continue
 		}
-		for _, part := range strings.Split(name, "/") {
+		for part := range strings.SplitSeq(name, "/") {
 			if !safeName(part) {
 				return
 			}

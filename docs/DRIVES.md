@@ -63,6 +63,12 @@ When you move a hard-linked file or a folder containing one to Trash, Lunaris sn
 
 Open **Trash and versions** in the sidebar to search a drive’s retained paths and filter deleted items or versions. Use **File history** in a file’s menu to narrow the page to its path. On shared drives, entries are visible to the person who made the change and administrators, subject to current List and Read access. Guest changes are visible to administrators. Only the owner sees their private drive’s history.
 
+Use **Restore all** or **Delete all** to act on eligible copies in the current view, including results beyond **Load more**. The checkbox above the list selects all of them. If you select only some rows, **Restore** and **Delete** act on those rows. Review the count and drive before confirming permanent deletion. New copies created after the review are excluded.
+
+The toolbar queues one server job for up to 100,000 copies. Narrow the search for larger sets. Once the job is queued, you can close the tab. **Transfers → Active** shows item progress and failed jobs. **History** shows completed and cancelled jobs. The individual icons on each row still act immediately on that copy.
+
+If the server restarts, the same job resumes automatically. Lunaris remembers the exact copies you selected, even when you chose **Delete all**. Completed items are skipped and later deletions stay in Trash. If a copy or destination changed and Lunaris cannot verify the result, the item stays unresolved for review. **Retry** processes only outstanding copies. When the original page stays open, failed items remain selected with an explanation. Cancelling stops at an item boundary, leaves completed changes in place and prevents automatic resume.
+
 - **Restore** requires Write. If a restore fails, **Try again** on that row retries the same item. The original parent must exist. A file restored to an occupied path gets a new name. A folder requires its original name to be free. Restore creates fresh file identities, so previous public links stay invalid.
 - **Delete permanently** requires Delete and asks for confirmation. Expired entries are cleaned up periodically while storage is available.
 - Retained contents occupy space under a reserved hidden directory on the source drive. They still count toward logical quotas. Include the full drive and database in backups. Restore or purge retained entries before detaching the drive.

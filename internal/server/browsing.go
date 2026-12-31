@@ -66,7 +66,7 @@ func (s *Server) listingOptions(r *http.Request, q url.Values, u user, v volume,
 	}
 	if d.Extensions != "" {
 		f.extensions = make(map[string]bool)
-		for _, part := range strings.Split(d.Extensions, ",") {
+		for part := range strings.SplitSeq(d.Extensions, ",") {
 			ext := strings.TrimPrefix(strings.TrimSpace(part), ".")
 			f.extensions["."+strings.ToLower(ext)] = true
 		}

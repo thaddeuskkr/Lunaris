@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"image"
@@ -20,8 +19,8 @@ func (m *mediaService) histogram(ctx context.Context, in photoInput) []byte {
 	f, size := in.f, in.size
 	var src image.Image
 	if size > 0 && size <= 64<<20 {
-		head, _ := io.ReadAll(io.NewSectionReader(f, 0, min(512<<10, size)))
-		if _, _, err := image.DecodeConfig(bytes.NewReader(head)); err == nil {
+		head := io.NewSectionReader(f, 0, min(photoHeaderSize, size))
+		if _, _, err := image.DecodeConfig(head); err == nil {
 			data := make([]byte, size)
 			if _, err = f.ReadAt(data, 0); err == nil {
 				src = decodePhoto(data)
@@ -67,7 +66,5 @@ func (m *mediaService) histogram(ctx context.Context, in photoInput) []byte {
 	if h.Pixels == 0 {
 		return nil
 	}
-	encoded, err := json.Marshal(h)
-	check(err)
-	return encoded
+	return checked(json.Marshal(h))
 }

@@ -69,8 +69,8 @@ func (s *Server) applyRules(volumes []volume, u user) {
 	}
 	principals := map[string]bool{u.ID: true}
 	if !u.Admin {
-		for _, m := range s.rows("SELECT gid FROM members WHERE uid=?", u.ID) {
-			principals[m["gid"].(string)] = true
+		for _, gid := range s.textColumn("SELECT gid FROM members WHERE uid=?", u.ID) {
+			principals[gid] = true
 		}
 	}
 	for _, row := range rules {
@@ -105,6 +105,10 @@ func (r folderRule) covers(folded string) bool {
 	return withinPath(r.Path, folded)
 }
 
+func hiddenPath(p string) bool {
+	return strings.HasPrefix(p, ".") || strings.Contains(p, "/.")
+}
+
 func (v volume) rightsAt(p string) int {
 	rights := v.Rights
 	if !v.hide && len(v.restricted) == 0 {
@@ -113,7 +117,7 @@ func (v volume) rightsAt(p string) int {
 	if v.prefix != "" {
 		p = path.Join(v.prefix, p)
 	}
-	if v.hide && (strings.HasPrefix(p, ".") || strings.Contains(p, "/.")) {
+	if v.hide && hiddenPath(p) {
 		return 0
 	}
 	if len(v.restricted) > 0 {
@@ -273,11 +277,8 @@ func (s *Server) validateRules(v volume, in driveRules) {
 	for i, rule := range in.Folders {
 		ids[i] = rule.Principal
 	}
-	known := make(map[string]bool, len(ids))
-	for _, id := range s.textColumn(`WITH requested(id) AS (SELECT value FROM json_each(?))
- SELECT id FROM users WHERE id IN requested UNION SELECT id FROM groups WHERE id IN requested`, jsonText(ids)) {
-		known[id] = true
-	}
+	known := stringSet(s.textColumn(`WITH requested(id) AS (SELECT value FROM json_each(?))
+ SELECT id FROM users WHERE id IN requested UNION SELECT id FROM groups WHERE id IN requested`, jsonText(ids)))
 	for _, rule := range in.Folders {
 		valid(rule.Path)
 		require(!v.Personal && rule.Path != "" && rule.Rights >= 0 && rule.Rights <= All, 400, "Invalid folder restriction")
@@ -304,6 +305,10 @@ func (s *Server) admitUpload(ctx context.Context, u user, v volume, size int64, 
 // The caller holds mu through the subsequent reservation. Count admissions
 // even after cancellation so repeated aborted jobs cannot evade the limit.
 func (s *Server) admitGrowth(ctx context.Context, u user, v volume, size int64, except string) {
+	s.admitAllocated(ctx, u, v, size, except, -1, moveCredit{})
+}
+
+func (s *Server) admitAllocated(ctx context.Context, u user, v volume, size int64, except string, allocated int64, credit moveCredit) {
 	logicalSize := size
 	r := v.rules
 	require(size >= 0 && (r.MaxSize == 0 || size <= r.MaxSize), 413, "Maximum upload size exceeded")
@@ -313,16 +318,15 @@ func (s *Server) admitGrowth(ctx context.Context, u user, v volume, size int64, 
 		require((r.HourFiles == 0 || count < r.HourFiles) && (r.HourBytes == 0 || size <= r.HourBytes-bytes), 429, "Hourly upload limit reached")
 	}
 	if r.Free > 0 {
-		dir, e := v.Root.Open(".")
-		check(e)
+		dir := checked(v.Root.Open("."))
 		defer dir.Close()
+		pending := s.pendingDiskBytes(v.ID, except)
 		var st syscall.Statfs_t
 		check(syscall.Fstatfs(int(dir.Fd()), &st))
 		free := int64(st.Bavail) * int64(st.Bsize)
-		var pending int64
-		check(s.db.QueryRow(`SELECT coalesce(sum(size-coalesce((SELECT sum(min(chunk,size-n*chunk)) FROM parts p WHERE p.id=j.id),0)),0)
-  FROM uploads j WHERE vid=? AND id<>? AND state IN ('active','guest')`, v.ID, except).Scan(&pending))
-		if except != "" {
+		if allocated >= 0 {
+			size = max(0, size-allocated)
+		} else if except != "" {
 			if file, e := v.Root.Lstat(job{ID: except}.part()); e == nil && file.IsDir() {
 				// Extraction staging has already allocated all selected files.
 				size = 0
@@ -332,7 +336,22 @@ func (s *Server) admitGrowth(ctx context.Context, u user, v volume, size int64, 
 		}
 		require(free >= r.Free && size <= free-r.Free-pending, 507, "Drive free-space reserve reached")
 	}
-	s.quota(ctx, u, v, logicalSize, except)
+	s.quota(ctx, u, v, logicalSize, except, credit)
+}
+
+// Sample progress before free space. A concurrent copy's already written
+// blocks reduce filesystem availability and must not be reserved again.
+// Unlike uploads, local copies have no rows in parts.
+func (s *Server) pendingDiskBytes(vid, except string) int64 {
+	var pending int64
+	check(s.db.QueryRow(`SELECT coalesce(sum(size-coalesce((SELECT sum(min(chunk,size-n*chunk)) FROM parts p WHERE p.id=j.id),0)),0)
+ FROM uploads j WHERE vid=? AND id<>? AND state IN ('active','guest')`, vid, except).Scan(&pending))
+	for id, c := range s.staging {
+		if id != except && c.volume == vid {
+			pending -= c.staged.Load()
+		}
+	}
+	return max(0, pending)
 }
 
 func (v volume) organized(p string, at int64) string {

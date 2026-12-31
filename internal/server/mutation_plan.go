@@ -52,6 +52,9 @@ func operationRights(op operation) (int, bool) {
 }
 
 func destinationFor(op operation, p string) string {
+	if op.restore != "" {
+		return op.restore
+	}
 	if op.Op == "rename" {
 		require(safeName(op.Name), 400, "Invalid name")
 		return path.Join(parent(p), op.Name)
@@ -71,30 +74,42 @@ type linkLocations struct {
 
 func (s *Server) linkLocations(vid string) linkLocations {
 	result := linkLocations{map[string]bool{}, map[string]bool{}, map[string]bool{}}
-	for _, row := range s.rows(`SELECT f.path,l.identity,g.rights,1 AS public FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON l.id=g.share
+	var p, identity string
+	var rights int
+	var public bool
+	for row := range s.query(`SELECT f.path,l.identity,g.rights,1 AS public FROM shares l JOIN files f ON l.fid=f.id JOIN share_permissions g ON l.id=g.share
  WHERE f.vid=? AND (l.expires=0 OR l.expires>?) UNION ALL
  SELECT f.path,m.identity,g.rights,1 FROM share_items m JOIN files f ON m.fid=f.id JOIN shares l ON l.id=m.share JOIN share_permissions g ON l.id=g.share
  WHERE f.vid=? AND (l.expires=0 OR l.expires>?) UNION ALL
  SELECT DISTINCT f.path,d.identity,?,0 FROM direct_shares d JOIN files f ON f.id=d.fid WHERE f.vid=?`, vid, now(), vid, now(), guestRead|guestGet, vid) {
-		p := row["path"].(string)
-		if strings.HasPrefix(row["identity"].(string), "dir:") && row["rights"].(int64) != guestWrite {
+		check(row.Scan(&p, &identity, &rights, &public))
+		if strings.HasPrefix(identity, "dir:") && rights != guestWrite {
 			result.folders[p] = true
-			if row["public"].(int64) != 0 {
+			if public {
 				result.public[p] = true
 			}
 		}
-		for ; p != ""; p = parent(p) {
-			result.linked[p] = true
-		}
+		markAncestors(result.linked, p)
 	}
 	return result
 }
 func (l linkLocations) contains(p string) bool {
 	return insideFolder(l.folders, p)
 }
+
+// Paths are validated before indexing. Shared prefixes only need marking once.
+func markAncestors(paths map[string]bool, p string) {
+	for ; p != "" && !paths[p]; p = parent(p) {
+		paths[p] = true
+	}
+}
+
 func insideFolder(folders map[string]bool, p string) bool {
-	for ; p != ""; p = parent(p) {
-		if folders[p] {
+	if len(folders) == 0 {
+		return false
+	}
+	for prefix := range pathComponents(p) {
+		if prefix != "" && folders[prefix] {
 			return true
 		}
 	}
@@ -104,8 +119,8 @@ func insideFolder(folders map[string]bool, p string) bool {
 func (s *Server) planFiles(w http.ResponseWriter, r *http.Request, u user) {
 	op := readOp(r)
 	rights, cross := operationRights(op)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	// A preview is optimistic. Submission and publication recheck the
+	// selection, so a long writer need not hold up an unrelated review.
 	v := s.access(u, op.Volume, rights)
 	to := v
 	if cross {
@@ -121,11 +136,9 @@ func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op oper
 	check(encode.Encode([]any{u.ID, v.ID, to.ID, op.Op, op.To, op.Name, op.NewFolder, op.Paths, v.RulesRevision, to.RulesRevision}))
 	sourceLinks := s.linkLocations(v.ID)
 	targetLinks := sourceLinks
-	if to.ID != v.ID {
-		targetLinks = s.linkLocations(to.ID)
-	}
 	var exposed, public, revoked, leave, changed bool
 	if to.ID != v.ID {
+		targetLinks = s.linkLocations(to.ID)
 		// Identical drive grants with no path rules don't change the audience.
 		changed = to.Personal != v.Personal || len(v.rules.Folders)+len(to.rules.Folders) > 0 || v.rules.HideHidden != to.rules.HideHidden ||
 			s.exists(`SELECT principal FROM grants WHERE vid IN (?,?) GROUP BY principal HAVING count(*)<>2 OR min(rights)<>max(rights) LIMIT 1`, v.ID, to.ID)
@@ -199,16 +212,17 @@ func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op oper
 }
 
 func accessChanges(v volume, src, dst string) bool {
-	if v.rules.HideHidden && strings.Contains("/"+src, "/.") != strings.Contains("/"+dst, "/.") {
+	if v.rules.HideHidden && hiddenPath(src) != hiddenPath(dst) {
 		return true
 	}
 	if len(v.rules.Folders) == 0 {
 		return false
 	}
 	from, to := foldPath(src), foldPath(dst)
+	fromPrefix, toPrefix := from+"/", to+"/"
 	for _, rule := range v.rules.Folders {
 		rule.Path = foldPath(rule.Path)
-		if rule.covers(from) != rule.covers(to) || strings.HasPrefix(rule.Path, from+"/") || strings.HasPrefix(rule.Path, to+"/") {
+		if rule.covers(from) != rule.covers(to) || strings.HasPrefix(rule.Path, fromPrefix) || strings.HasPrefix(rule.Path, toPrefix) {
 			return true
 		}
 	}
@@ -231,6 +245,8 @@ func nextFreeName(v volume, p string) string {
 // Stage and verify copies first. Only an explicitly confirmed regular file
 // with the reviewed identity can be replaced. Never merge a folder implicitly.
 func (s *Server) replaceItem(ctx context.Context, u user, from, to volume, p, dst, identity string, move bool) {
+	s.guardPaths(ctx, from, p)
+	s.guardPaths(ctx, to, dst)
 	require(to.permits(dst, List|Read|Write|Delete), 403, "Replacement needs Delete access")
 	src, old := from.inspect(p, false), to.inspect(dst, false)
 	require(src.Mode().IsRegular() && old.Mode().IsRegular() && linkIdentity(old) == identity, 409, "Destination changed")
@@ -240,6 +256,10 @@ func (s *Server) replaceItem(ctx context.Context, u user, from, to volume, p, ds
 	}
 	job := token()
 	if to.Retention > 0 {
+		if fileWork(ctx) != nil {
+			s.pinSnapshot(job)
+			defer delete(s.tasks.snapshots, job)
+		}
 		s.retainVersion(ctx, to, dst, old, u.ID, job)
 		defer s.discardUnpublished(to, job)
 	}
@@ -247,16 +267,13 @@ func (s *Server) replaceItem(ctx context.Context, u user, from, to volume, p, ds
 	defer s.resolveReplacement(to, job)
 	if from.ID == to.ID && move {
 		require(linkIdentity(from.inspect(p, false)) == linkIdentity(src), 409, "Source changed")
-		s.recordReplacement(to, publication, p, dst, src, u.ID, true)
+		fileWork(ctx).beginPublish(ctx)
+		recordReplacement(s.db, to, publication, p, dst, src, u.ID, true)
 		s.moveEntry(to, p, dst, publication)
 		s.emitEvent(to, u.ID, "move", p, dst)
 		return
 	}
-	s.copyTree(ctx, u, from, to, p, dst, src, move, publication)
-	s.emitEvent(to, u.ID, "copy", dst, "")
-	if move {
-		s.mutateOne(ctx, u, from, "delete", p, "", false)
-	}
+	s.transferTree(ctx, u, from, to, p, dst, src, move, publication)
 }
 
 type replacement struct{ job, identity string }
@@ -270,4 +287,16 @@ func publishEntry(t *sql.Tx, v volume, src, dst string, replace *replacement) {
 	check(v.Root.Rename(src, dst))
 	syncParents(v, src, dst)
 	finishReplacement(t, v.ID, dst, replace.job)
+}
+
+func (plan mutationPlan) resolve(op operation) (map[int]string, map[int]fileConflict) {
+	require(plan.Proof == op.Proof, 409, "Files or sharing changed. Review the operation again.")
+	require(len(op.Decisions) == len(plan.Conflicts), 400, "Review every conflict")
+	choices, conflicts := make(map[int]string, len(plan.Conflicts)), make(map[int]fileConflict, len(plan.Conflicts))
+	for i, c := range plan.Conflicts {
+		value := op.Decisions[i]
+		require(value == "keep" || value == "skip" || value == "replace" && c.Replace, 400, "Invalid conflict choice")
+		choices[c.Index], conflicts[c.Index] = value, c
+	}
+	return choices, conflicts
 }

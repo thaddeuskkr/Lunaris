@@ -1,4 +1,5 @@
 import {
+    memo,
     useCallback,
     useSyncExternalStore,
     useLayoutEffect,
@@ -21,6 +22,21 @@ function layout(el: HTMLElement) {
     return { cols, gap, stride };
 }
 
+type RenderRow = (item: Item, index: number) => ReactNode;
+
+// Scrolling reuses overlapping rows. Parent updates still supply fresh handlers.
+const WindowRow = memo(function WindowRow({
+    item,
+    index,
+    render,
+}: {
+    item: Item;
+    index: number;
+    render: RenderRow;
+}) {
+    return render(item, index);
+});
+
 // Keep the underlying paging and selection model intact. The spacers occupy
 // complete grid rows, including their internal gaps. Freeze the window during
 // inline edits so scrolling never unmounts the active input.
@@ -34,12 +50,13 @@ export function WindowedRows({
 }: {
     root: Root;
     items: Item[];
-    children: (item: Item, index: number) => ReactNode;
+    children: RenderRow;
     windowed: boolean;
     freeze: boolean;
     hidden: boolean;
 }) {
-    const [view, set] = useState({ start: 0, end: 80, cols: 1, gap: 0, stride: 56 });
+    const [view, set] = useState({ start: 0, end: 1, cols: 1, gap: 0, stride: 56 });
+    const trackRow = useRef<() => void>(undefined);
     const afterLayout = useRef<() => void>(undefined);
     useLayoutEffect(() => {
         afterLayout.current?.();
@@ -48,15 +65,26 @@ export function WindowedRows({
     useLayoutEffect(() => {
         const el = root.current;
         if (!el || !windowed || hidden || freeze) return;
-        function update() {
-            if (!el?.clientHeight) return;
-            const { cols, gap, stride } = layout(el);
-            if (!stride) return;
-            const rows = Math.ceil(el.clientHeight / stride);
-            const top = Math.min(Math.floor(el.scrollTop / stride), Math.ceil(items.length / cols));
-            const pad = Math.max(rows, 4);
-            const start = Math.max(0, top - pad) * cols,
-                end = (top + rows + pad + 1) * cols;
+        // Scroll only changes the first visible row. Measure styles on resize
+        // and grid transitions, not for every pixel of touch scrolling.
+        let geometry: ReturnType<typeof layout>;
+        let rows = 0;
+        let firstRow = -1;
+        const update = () => {
+            if (!rows) return;
+            const { cols, gap, stride } = geometry;
+            // Safari's elastic scrolling can report offsets beyond either end.
+            const last = Math.max(0, Math.ceil(items.length / cols) - rows);
+            const top = Math.max(0, Math.min(Math.floor(el.scrollTop / stride), last));
+            // Shift in small groups so a flick can advance several rows before
+            // React needs to mount more tiles. Keep a buffer in both directions.
+            const step = Math.max(2, Math.ceil(rows / 3));
+            const anchor = Math.round(top / step) * step;
+            if (anchor === firstRow) return;
+            firstRow = anchor;
+            const pad = step * 2;
+            const start = Math.max(0, anchor - pad) * cols,
+                end = (anchor + rows + pad + 1) * cols;
             set((old) =>
                 old.start === start &&
                 old.end === end &&
@@ -66,30 +94,54 @@ export function WindowedRows({
                     ? old
                     : { start, end, cols, stride, gap },
             );
-        }
-        update();
+        };
+        const measure = () => {
+            geometry = layout(el);
+            rows = geometry.stride ? Math.ceil(el.clientHeight / geometry.stride) : 0;
+            firstRow = -1;
+            update();
+        };
+        measure();
         // Commit the new spacers before measuring tile destinations. Waiting
         // for ResizeObserver here would paint a frame with the old rows.
         gridWindows.set(el, (columns, ready) => {
             if (columns === view.cols) return ready();
             afterLayout.current = ready;
-            update();
+            measure();
         });
-        const observer = new ResizeObserver(update);
+        const observer = new ResizeObserver(measure);
         observer.observe(el);
-        const first = el.querySelector('[data-file-index]');
-        if (first) observer.observe(first);
+        // Keep the pane observer and scroll listener across window shifts.
+        let sample: Element | null;
+        trackRow.current = () => {
+            if (sample?.isConnected) return;
+            if (sample) observer.unobserve(sample);
+            sample = el.querySelector('[data-file-index]');
+            if (sample) observer.observe(sample);
+        };
         el.addEventListener('scroll', update, { passive: true });
         return () => {
             gridWindows.delete(el);
+            trackRow.current = undefined;
             observer.disconnect();
             el.removeEventListener('scroll', update);
         };
-    }, [root, windowed, freeze, hidden, items.length, view.start, view.cols]);
+    }, [root, windowed, freeze, hidden, items.length, view.cols]);
+    useLayoutEffect(() => {
+        trackRow.current?.();
+    });
     if (!windowed) return items.map(children);
     const { cols, stride, gap } = view;
-    const start = view.start >= items.length ? 0 : view.start;
-    const end = Math.min(items.length, start ? view.end : Math.max(view.end, 80));
+    // A refresh can shrink the folder past this window. Keep the last rows
+    // mounted as the browser clamps the scroll offset, including a partial row.
+    const lastWindow = Math.ceil(items.length / cols) * cols - (view.end - view.start);
+    const start = view.start >= items.length ? Math.max(0, lastWindow) : view.start;
+    const end = Math.min(items.length, view.end);
+    const rows = [];
+    for (let i = start; i < end; i++) {
+        const item = items[i];
+        rows.push(<WindowRow key={item.ID || item.Path} item={item} index={i} render={children} />);
+    }
     function spacer(count: number) {
         if (!count) return null;
         return (
@@ -103,7 +155,7 @@ export function WindowedRows({
     return (
         <>
             {spacer(start)}
-            {items.slice(start, end).map((item, i) => children(item, start + i))}
+            {rows}
             {spacer(items.length - end)}
         </>
     );
