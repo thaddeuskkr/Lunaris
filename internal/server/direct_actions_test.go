@@ -209,8 +209,14 @@ func TestShareEmail(t *testing.T) {
 	id := f.shareItem(f.vid, reader, directView)
 	select {
 	case msg := <-mail:
-		if !strings.Contains(msg, "To: <reader@example.test>") || !strings.Contains(msg, "report.txt") || strings.Contains(msg, "confidential contents") || !strings.Contains(strings.ReplaceAll(msg, "=\n", ""), cfg.Site+"/shared/"+id) {
-			t.Fatal(msg)
+		plain, rich := emailAlternatives(t, msg)
+		if !strings.Contains(msg, "To: <reader@example.test>") || !strings.Contains(rich, "Open file") {
+			t.Fatal("wrong recipient or action")
+		}
+		for _, body := range []string{plain, rich} {
+			if !strings.Contains(body, "report.txt") || strings.Contains(body, "confidential contents") || !strings.Contains(body, cfg.Site+"/shared/"+id) {
+				t.Fatal("incorrect share details")
+			}
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification")
@@ -219,8 +225,10 @@ func TestShareEmail(t *testing.T) {
 		t.Fatal("reissued")
 	}
 	f.call("POST", endpoint+"/test", object{"id": saved.Settings.Servers[0].ID, "revision": 2, "to": "test@example.test"}, 200)
-	if !strings.Contains(<-mail, "Lunaris test email") {
-		t.Fatal("duplicate mail")
+	msg := <-mail
+	plain, rich := emailAlternatives(t, msg)
+	if !strings.Contains(msg, "Subject: Lunaris test email") || !strings.Contains(plain, "SMTP") || !strings.Contains(rich, "SMTP") || strings.Contains(rich, "href=") {
+		t.Fatal("expected a test message without a share link")
 	}
 }
 

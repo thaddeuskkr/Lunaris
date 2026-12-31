@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{.Subject}}</title>
+  <style>
+    :root { color-scheme: light dark; }
+    .orbit::before {
+      content: ""; display: inline-block; width: 27px; height: 27px; margin-right: 9px;
+      vertical-align: -6px; border-radius: 50%; transform: rotate(-26deg);
+      background: radial-gradient(ellipse 100% 60% at 50% 113%, currentColor 96%, transparent 98% 113%, currentColor 115%);
+    }
+    .art { text-align: left; margin: 0 auto 24px; width: 52px; height: 64px; border-radius: 7px; background: {{.Light.Fill}}; color: {{.Light.Ink}}; }
+    .file, .files { background-image: linear-gradient(145deg, rgba(255,255,255,.25), transparent 80%); }
+    .file .top, .files .top {
+      width: 0; margin-left: auto; border-radius: 0 0 0 5px;
+      border-top: 17px solid #fff; border-left: 17px solid rgba(255,255,255,.6);
+    }
+    .file .bottom, .files .bottom {
+      margin: 14px 0 0 11px; width: 26px; height: 4px;
+      background: currentColor; opacity: .9; border-radius: 3px; box-shadow: 0 9px 0 -1px currentColor;
+    }
+    .files { box-shadow: -5px 4px 0 #fff, -9px 8px 0 {{.Light.Fill}}; transform: translate(4px,-4px); }
+    .folder { width: 72px; height: 46px; margin-top: 18px; border-radius: 0 6px 7px 7px; }
+    .folder .top {
+      width: 31px; height: 8px; background: inherit;
+      border-radius: 6px 9px 0 0; transform: translateY(-7px);
+    }
+    .folder .bottom {
+      height: 38px; border-radius: 6px;
+      border-top: 3px solid rgba(255,255,255,.8); background: linear-gradient(rgba(255,255,255,.42), transparent);
+    }
+    .test { width: 64px; border-radius: 50%; text-align: center; font-size: 36px; font-weight: 700; line-height: 64px; }
+    .sheet, .copy { text-wrap: balance; }
+    @media (max-width: 480px) {
+      .gutter { padding: 24px 12px !important; }
+      .sheet { padding: 32px 20px !important; }
+      .title { font-size: 24px !important; line-height: 30px !important; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .canvas { background-color: #12141c !important; }
+      .sheet { background-color: #1d202b !important; border-color: #303545 !important; }
+      .ink { color: #f5f6fc !important; }
+      .muted { color: #b9c0d4 !important; }
+      .button, .art { background-color: {{.Dark.Fill}} !important; color: {{.Dark.Ink}} !important; }
+      .file .top, .files .top { border-top-color: #1d202b; }
+      .files { box-shadow: -5px 4px 0 #1d202b, -9px 8px 0 {{.Dark.Fill}}; }
+    }
+  </style>
+</head>
+<body class="canvas" style="margin:0;padding:0;background-color:#f5f6fb">
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all">{{.Summary}}</div>
+  <table role="presentation" class="canvas" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;table-layout:fixed;background-color:#f5f6fb">
+    <tr><td class="gutter" align="center" style="padding:40px 16px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Arial,sans-serif;overflow-wrap:anywhere;word-break:break-word">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:580px;table-layout:fixed">
+        <tr><td align="center" class="ink" style="padding-bottom:24px;font-size:22px;line-height:30px;letter-spacing:-0.7px;font-weight:700;color:#1a2033">
+          <span{{if .Orbit}} class="orbit"{{end}}>{{.App}}</span>
+        </td></tr>
+        <tr><td align="center" class="sheet" style="padding:44px 40px 38px;background-color:#ffffff;border:1px solid #e1e4ef;border-radius:18px">
+          <div class="art {{.Icon}}" aria-hidden="true">
+            {{if eq .Icon "test"}}&#10003;{{else}}<div class="top"></div><div class="bottom"></div>{{end}}
+          </div>
+          <h1 class="ink title" dir="auto" style="margin:0;color:#1a2033;font-size:28px;line-height:35px;font-weight:700;letter-spacing:-0.5px">{{.Title}}</h1>
+          <p class="muted" style="margin:10px 0 0;color:#566078;font-size:16px;line-height:24px">{{.Summary}}</p>
+          {{if .Link}}
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:28px auto 0">
+            <tr><td class="button" align="center" style="background-color:{{.Light.Fill}};border-radius:9px;mso-padding-alt:13px 28px">
+              <a class="button" href="{{.Link}}" style="display:inline-block;padding:13px 28px;border-radius:9px;background-color:{{.Light.Fill}};color:{{.Light.Ink}};font-size:16px;line-height:22px;font-weight:600;text-decoration:none">{{.Action}}</a>
+            </td></tr>
+          </table>
+          <p class="muted" style="margin:18px 0 0;color:#566078;font-size:14px;line-height:21px">{{.Hint}}</p>
+          {{end}}
+        </td></tr>
+        {{if .Link}}
+        <tr><td align="center" class="muted copy" style="padding:22px 8px 0;color:#566078;font-size:13px;line-height:20px">
+          Or paste this link into your browser.
+          <a href="{{.Link}}" class="muted" style="display:block;color:#566078;text-decoration:underline;word-break:break-all;overflow-wrap:anywhere">{{.Link}}</a>
+        </td></tr>
+        {{end}}
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>

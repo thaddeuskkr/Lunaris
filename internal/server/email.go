@@ -4,14 +4,10 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
-	"fmt"
-	"mime"
-	"mime/quotedprintable"
 	"net"
 	"net/http"
 	"net/mail"
 	"net/smtp"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -149,7 +145,9 @@ func (s *Server) emailRoutes() {
 			if server.ID != in.ID {
 				continue
 			}
-			problem := sendMessage(server, cfg.From, in.To, cfg.message(in.To, "Lunaris test email", "This message confirms that Lunaris can send email through this SMTP server."))
+			appearance := s.settings.Load().Appearance
+			data := cfg.message(in.To, appearance, testEmail(appearance))
+			problem := sendMessage(server, cfg.From, in.To, data)
 			require(problem == "", 502, problem)
 			s.audit(u.ID, "Test email delivery", "")
 			respond(w, true)
@@ -220,34 +218,24 @@ func (s *Server) deliverMail() (more bool) {
 	if !cfg.Enabled {
 		return false
 	}
-	var to, from, file, id, kind string
-	var total, attempts int
-	err = s.db.QueryRow(`SELECT a.email,sender.name,f.path,d.id,m.kind,m.attempts,count(*) OVER()
+	var to string
+	var attempts int
+	var share shareNotification
+	settings := s.settings.Load()
+	err = s.db.QueryRow(`SELECT a.email,sender.name,f.path,d.identity LIKE 'dir:%',d.id,m.kind,m.attempts,count(*) OVER()
  FROM share_mail m JOIN direct_shares d ON m.share=d.id JOIN files f ON f.id=d.fid
  JOIN delivery_addresses a ON a.uid=d.recipient JOIN users b ON b.id=d.uid JOIN users r ON r.id=d.recipient
  LEFT JOIN direct_shares parent ON parent.id=d.via
  JOIN users sender ON sender.id=CASE WHEN m.kind='transfer' THEN d.uid ELSE coalesce(parent.recipient,d.uid) END
- WHERE m.batch=? AND b.disabled=0 AND r.disabled=0 AND sender.disabled=0 AND (?=0 OR (b.subject IS NOT NULL AND r.subject IS NOT NULL AND sender.subject IS NOT NULL)) LIMIT 1`, batch, s.settings.Load().OIDC.Only).Scan(&to, &from, &file, &id, &kind, &attempts, &total)
+ WHERE m.batch=? AND b.disabled=0 AND r.disabled=0 AND sender.disabled=0 AND (?=0 OR (b.subject IS NOT NULL AND r.subject IS NOT NULL AND sender.subject IS NOT NULL)) LIMIT 1`, batch, settings.OIDC.Only).
+		Scan(&to, &share.from, &share.path, &share.folder, &share.id, &share.kind, &attempts, &share.total)
 	if err == sql.ErrNoRows {
 		run(s.db, "DELETE FROM share_mail WHERE batch=?", batch)
 		return true
 	}
 	check(err)
-	link := cfg.Site + "/shared/" + id
-	subject := "An item was shared with you"
-	body := fmt.Sprintf("%s shared %q with you.", from, path.Base(file))
-	if total > 1 {
-		body = fmt.Sprintf("%s shared %d items with you.", from, total)
-		link = cfg.Site + "/shared"
-		subject = "New shared items"
-	}
-	if kind == "transfer" {
-		subject = "Ownership transfer requested"
-		body = fmt.Sprintf("%s would like to transfer ownership of %q to you. Sign in to review the request.", from, path.Base(file))
-		link = cfg.Site + "/shared"
-	}
-	data := cfg.message(to, subject, body+"\n\nOpen in Lunaris with the account this was shared with.\n"+link)
 	if emailAddress(to) {
+		data := cfg.message(to, settings.Appearance, share.content(cfg.Site))
 		for _, h := range cfg.Servers {
 			select {
 			case <-s.stop:
@@ -265,16 +253,6 @@ func (s *Server) deliverMail() (more bool) {
 		s.audit("", "Share email delivery failed", "")
 	}
 	return true
-}
-
-func (c mailSettings) message(to, subject, body string) []byte {
-	var b strings.Builder
-	from := (&mail.Address{Name: c.Sender, Address: c.From}).String()
-	fmt.Fprintf(&b, "From: %s\r\nTo: <%s>\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", from, to, mime.QEncoding.Encode("UTF-8", subject), time.Now().Format(time.RFC1123Z), token(), c.From[strings.LastIndex(c.From, "@")+1:])
-	q := quotedprintable.NewWriter(&b)
-	_, _ = q.Write([]byte(body))
-	_ = q.Close()
-	return []byte(b.String())
 }
 
 // Return stage-specific messages, never provider replies or credentials.

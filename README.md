@@ -239,7 +239,11 @@ Use **Administration → Users → Email for sharing** to set a local account's 
 
 **Administration → Email** controls notifications. Set a sender name, From address and the site address recipients use to sign in. Lunaris suggests the first `LUNARIS_PUBLIC_URL` origin when configured. Add an SMTP server, choose STARTTLS (typically port 587) or implicit TLS (typically 465) and enter the server's credentials if required. Lunaris supports SMTP AUTH PLAIN over TLS. Only an unauthenticated relay on a loopback IP can use unencrypted SMTP. The data directory and backups contain saved SMTP passwords. Keep them private.
 
-Save the configuration and use **Send test** before enabling notifications. Turn on **Email people when items are shared** and save. Each new direct share or ownership request queues a notification for each recipient with a usable address. Messages link to the signed-in workspace and contain no attachments or public access tokens. Sharing works when email is unavailable. Lunaris tries the servers in order and retries failed batches after roughly 1, 4 and 16 minutes. Check **Delivery queue** to retry failures. Turning notifications off clears outstanding mail.
+Save the configuration and use **Send test** before enabling notifications. Test messages and notifications include HTML and plain-text versions. The HTML uses your application name and accent colours, supports dark mode in compatible mail apps and loads no remote images.
+
+Turn on **Email people when items are shared** and save. Each new direct share or ownership request queues a notification for each recipient with a usable address. A single share opens the item. For several files or an ownership request, the link opens **Shared with me**. Recipients must sign in. Messages contain no attachments or public access tokens.
+
+Sharing works when email is unavailable. Lunaris tries the servers in order and retries failed batches after roughly 1, 4 and 16 minutes. Check **Delivery queue** to retry failures. Turning notifications off clears outstanding mail.
 
 New public links for folders start with **Browse and preview** and **Download**. For individual previewable files, the defaults are **Preview** and **Download**. For files without a supported preview, explicitly grant **Download**. Legacy download-only links keep that access. Open **Settings → Sharing** at `/settings/sharing` to review your public links. Choose **Edit permissions** to change guest access without changing the URL.
 
