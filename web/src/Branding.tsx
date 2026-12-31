@@ -108,7 +108,7 @@ export function withTabStatus(title: string, upload: string, track: string) {
 export function branding(a: Appearance, scheme: Scheme) {
     const name = a.AppName.trim() || 'Lunaris';
     const choose = (light: string, dark: string) => (scheme === 'dark' ? dark || light : light || dark);
-    const icon = choose(a.Icon, a.DarkIcon) || '/moon.svg';
+    const icon = choose(a.Icon, a.DarkIcon) || choose('/moon.svg', '/moon-dark.svg');
     return {
         name,
         icon,

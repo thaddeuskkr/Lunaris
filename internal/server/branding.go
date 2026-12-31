@@ -59,7 +59,7 @@ func serveApp(w http.ResponseWriter, ui fs.FS, a Appearance, theme string) {
 	name := cmp.Or(a.AppName, "Lunaris")
 	// A single upload covers both themes, including existing installations.
 	icon := cmp.Or(a.Icon, a.DarkIcon, "/moon.svg")
-	darkIcon := cmp.Or(a.DarkIcon, icon)
+	darkIcon := cmp.Or(a.DarkIcon, a.Icon, "/moon-dark.svg")
 	if theme == "dark" {
 		icon = darkIcon
 	}

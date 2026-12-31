@@ -34,12 +34,20 @@ await exercise('branding', async ({ p, url, api, makePage, shot }) => {
     await p.emulateMedia({ colorScheme: 'light' });
     await p.goto(url + '/admin/branding');
     await expectImage(p, icon, '/moon.svg');
+    await expectImage(p, preview, '/moon.svg');
     await shot(p, 'light');
     const headingInk = () => p.locator('.brand-preview h1').evaluate((el) => getComputedStyle(el).color);
     const lightInk = await headingInk();
     await button('Dark preview').press('Enter');
+    await expectImage(p, preview, '/moon-dark.svg');
+    await expectImage(p, icon, '/moon.svg');
     await shot(p, 'dark-preview');
     assert.notEqual(await headingInk(), lightInk);
+    // The same SVG URL for both themes can leave Safari showing navy on dark.
+    await p.emulateMedia({ colorScheme: 'dark' });
+    for (const selector of [icon, tab, touch]) await expectImage(p, selector, '/moon-dark.svg');
+    await p.emulateMedia({ colorScheme: 'light' });
+    for (const selector of [icon, tab, touch]) await expectImage(p, selector, '/moon.svg');
     await p.getByLabel('Application name').fill('Draft name');
     const { DarkIcon } = await publish('Application icon (dark)', 'white');
     assert.match(DarkIcon, /^\/api\/v1\/dark-icon\?v=/);
@@ -100,4 +108,10 @@ await exercise('branding', async ({ p, url, api, makePage, shot }) => {
     await button('Reset application icon (dark)').click();
     await button('Reset').click();
     await expectImage(p, icon, '/moon.svg');
+    await expectImage(p, preview, '/moon-dark.svg');
+    await guest.unroute('**/api/v1/me');
+    await guest.reload();
+    await expectImage(guest, '.login-mark img', '/moon-dark.svg');
+    await guest.getByLabel('light theme', { exact: true }).click();
+    await expectImage(guest, '.login-mark img', '/moon.svg');
 });

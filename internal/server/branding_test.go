@@ -182,6 +182,18 @@ func TestThemeIconMetadata(t *testing.T) {
 		serveApp(w, ui, a, theme)
 		return w.Body.String()
 	}
+	for theme, icon := range map[string]string{"light": "/moon.svg", "dark": "/moon-dark.svg"} {
+		if got := render(Appearance{}, theme); strings.Count(got, `href="`+icon+`"`) != 2 || strings.Contains(got, "media=") {
+			t.Error(got)
+		}
+	}
+	if got := render(Appearance{}, "system"); strings.Count(got, `href="/moon.svg" media="(prefers-color-scheme: light)"`) != 2 ||
+		strings.Count(got, `href="/moon-dark.svg" media="(prefers-color-scheme: dark)"`) != 2 {
+		t.Error(got)
+	}
+	if got := render(Appearance{Icon: "/light"}, "dark"); strings.Count(got, `href="/light"`) != 2 {
+		t.Error(got)
+	}
 	a := Appearance{DarkIcon: "/dark"}
 	if got := render(a, "light"); strings.Count(got, `href="/dark"`) != 2 {
 		t.Error(got)
