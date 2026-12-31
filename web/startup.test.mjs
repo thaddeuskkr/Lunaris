@@ -1,6 +1,43 @@
 import assert from 'node:assert/strict';
 import { exercise } from './testserver.mjs';
 
+async function checkBuildCommit(page, container, action, commit) {
+    await action.waitFor();
+    const label = container.locator('.build-commit');
+    if (!commit) {
+        assert.equal(await label.count(), 0);
+        return;
+    }
+    assert.match(commit, /^[0-9a-f]{7,64}$/);
+    assert.equal(await label.textContent(), 'Lunaris ' + commit.slice(0, 7));
+    const placement = await label.boundingBox();
+    const row = await action.boundingBox();
+    assert(placement.x >= row.x + row.width || placement.y >= row.y + row.height);
+    const copy = container.getByRole('button', { name: /copy full commit SHA/i });
+    if (commit.length !== 40 && commit.length !== 64) {
+        assert.equal(await copy.count(), 0);
+        return;
+    }
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text) => (window.copiedSHA = text) },
+        });
+    });
+    await label.locator('code').click();
+    await container.getByText('Full commit SHA copied').waitFor();
+    await label.getByText('Copied', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.copiedSHA), commit);
+    assert(await container.isVisible());
+    assert.equal(await page.getByRole('dialog').count(), 0);
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await copy.press('Enter');
+    const field = container.getByLabel('Full commit SHA', { exact: true });
+    await field.waitFor();
+    assert.equal(await field.evaluate((el) => el.value.slice(el.selectionStart, el.selectionEnd)), commit);
+}
+
 await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
     const settings = (await api('admin/settings')).settings;
     settings.Appearance.Background = '#ce683a';
@@ -62,6 +99,23 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
     );
     assert.deepEqual(wallpaper, []);
 
+    const { buildCommit } = await api('me');
+    // CI exercises the binary copied out of the verification image.
+    if (process.env.GITHUB_SHA) assert.equal(buildCommit, process.env.GITHUB_SHA);
+    const menu = p.locator('#account-menu');
+    await p.locator('.person').click();
+    const signOut = menu.getByRole('button', { name: 'Sign out', exact: true });
+    await checkBuildCommit(p, menu, signOut, buildCommit);
+    if (buildCommit) {
+        // Leaving the manual copy field must not move the menu between pointer down and click.
+        await menu.getByRole('button', { name: /^Appearance/ }).click();
+        await menu.getByRole('group', { name: 'Colour theme' }).waitFor();
+        await p.keyboard.press('Escape');
+        await menu.locator('.build-commit code').waitFor();
+    }
+    await p.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+
     await api('files', { volume: vid, op: 'mkdir', paths: ['Album'] });
     const { folderID } = await api('files?volume=' + vid + '&path=Album');
     await api('preferences/theme', JSON.stringify('light'), 'PUT');
@@ -100,8 +154,23 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
 
 await exercise('deferred-pages', async ({ p, url, vid, api, makePage }) => {
     const login = await makePage();
+    const signedOut = await (await login.request.get(url + '/api/v1/me')).json();
+    assert.equal(signedOut.buildCommit, (await api('me')).buildCommit);
     await login.goto(url);
-    await login.locator('.login-card').waitFor();
+    const screen = login.locator('.login');
+    if (signedOut.buildCommit) {
+        const version = screen.locator('.build-commit');
+        await version.waitFor();
+        for (const viewport of [login.viewportSize(), { width: 375, height: 812 }]) {
+            await login.setViewportSize(viewport);
+            const box = await version.boundingBox();
+            assert(Math.abs(viewport.width - box.x - box.width) < 32);
+            assert(Math.abs(viewport.height - box.y - box.height) < 32);
+            const card = await screen.locator('.login-card').boundingBox();
+            assert(box.x >= card.x + card.width || box.y >= card.y + card.height);
+        }
+    }
+    await checkBuildCommit(login, screen, screen.locator('.login-action').last(), signedOut.buildCommit);
     const pages = await login.evaluate(() =>
         performance
             .getEntriesByType('resource')

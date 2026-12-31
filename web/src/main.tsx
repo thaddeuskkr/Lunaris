@@ -1,4 +1,5 @@
 import { FoldingBar } from './Reveal';
+import { useBuildCommit } from './BuildCommit';
 import { MotionConfig } from 'motion/react';
 import { arrive, play, reducedMotion } from './motion';
 import { installInteractions } from './interactions';
@@ -33,6 +34,7 @@ function Login({
     refresh: () => void;
 }) {
     const brand = branding(profile.appearance, useScheme());
+    const [version] = useBuildCommit(profile.buildCommit);
     const oidc =
         base +
         '/oidc' +
@@ -128,6 +130,7 @@ function Login({
                     </ActionLink>
                 )}
             </div>
+            {version && <div className="login-version">{version}</div>}
         </main>
     );
 }

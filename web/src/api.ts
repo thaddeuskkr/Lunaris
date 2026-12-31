@@ -55,6 +55,7 @@ export type Profile = {
     setup: boolean;
     protocols?: { webdav?: string; sftp?: string; fingerprint?: string };
     revision: number;
+    buildCommit?: string;
     hasAdmin?: boolean;
     hasVolumes?: boolean;
     hasHomes?: boolean;

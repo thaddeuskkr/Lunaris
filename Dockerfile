@@ -16,10 +16,12 @@ COPY internal/ internal/
 COPY --from=frontend /web/dist/ web/dist/
 ARG TARGETOS
 ARG TARGETARCH
+ARG GIT_COMMIT
 # Small builders can limit compiler concurrency without limiting the server.
 ARG GOMAXPROCS
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /lunaris .
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+        -ldflags="-s -w -X lunaris/internal/server.gitCommit=${GIT_COMMIT}" -o /lunaris .
 
 FROM alpine:3.25
 # The ffmpeg package includes ffprobe.

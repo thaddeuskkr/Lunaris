@@ -1,5 +1,6 @@
 import { fadeIn, surfaceMotion, useSizeMotion } from './motion';
 import { FoldingBar } from './Reveal';
+import { useBuildCommit } from './BuildCommit';
 import { WatermarkFields } from './Watermark';
 import type { SidebarHint } from './SidebarTooltip';
 import { useConfirmation } from './Confirmation';
@@ -73,6 +74,7 @@ export function AccountMenu({
         };
     }
     const [appearance, showAppearance] = useState(false);
+    const [version, resetVersion] = useBuildCommit(profile.buildCommit);
     const measure = useSizeMotion(appearance);
     useLayoutEffect(() => {
         const panel = menu.current;
@@ -112,6 +114,7 @@ export function AccountMenu({
                     if (e.newState !== 'open') return;
                     // Leave the current page in place while the popover fades out.
                     showAppearance(false);
+                    resetVersion();
                     const rect = trigger.current!.getBoundingClientRect();
                     const row = e.currentTarget.parentElement!.getBoundingClientRect();
                     const style = e.currentTarget.style;
@@ -164,6 +167,7 @@ export function AccountMenu({
                                 ref={appearanceButton}
                                 onClick={() => {
                                     measure(menu.current);
+                                    resetVersion();
                                     showAppearance(true);
                                 }}
                             >
@@ -189,6 +193,7 @@ export function AccountMenu({
                             <LogOut />
                             Sign out
                         </button>
+                        {version && <div className="border-t border-(--edge)">{version}</div>}
                     </>
                 )}
             </nav>

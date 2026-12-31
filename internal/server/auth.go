@@ -161,11 +161,15 @@ func (s *Server) passwordGate(r *http.Request, purpose string) func() {
 var linkDestination = regexp.MustCompile(`^/((item|drive|download|shared)/[a-zA-Z0-9_-]{1,128}|shared)$`)
 
 func (s *Server) authRoutes() {
+	commit := buildCommit()
 	s.entryRoute("GET /api/v1/me", func(w http.ResponseWriter, r *http.Request) {
 		u := s.current(r)
 		s.accountProfile(&u)
 		c := s.settings.Load()
 		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance, "uploadRetries": c.UploadRetries}
+		if commit != "" {
+			result["buildCommit"] = commit
+		}
 		if c.Revision == 0 || u.ID != "" {
 			result["passwordPolicies"] = c.PasswordPolicies
 		}

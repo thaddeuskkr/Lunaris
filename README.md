@@ -40,6 +40,8 @@ Open [127.0.0.1:8080](http://127.0.0.1:8080) and enter the **one-time setup toke
 
 [Local sign-in](docs/login.png) · [OpenID Connect](docs/login-oidc.png) · [Mobile sign-in](docs/login-mobile.png) · [Desktop setup](docs/setup.png) · [Mobile setup](docs/setup-mobile.png) · [Appearance settings](docs/settings.png) · [Branding](docs/branding.png) · [Branded sign-in](docs/branded-login.png)
 
+To check which build is running, look in the bottom-right corner of the sign-in screen or below **Sign out** in the account menu. Click the seven-character Git commit SHA to copy the full SHA, even before signing in. Published images and Go builds from a Git checkout include it automatically. Builds with only a short SHA show it as plain text. Builds without commit information omit the label.
+
 ## Environment
 
 Lunaris stores runtime settings in SQLite. The process reads these deployment variables on startup.
@@ -171,6 +173,8 @@ docker compose logs lunaris
 ```
 
 Use the setup token in the logs and open [127.0.0.1:8080](http://127.0.0.1:8080). The default volume path `./storage` resolves to `/app/storage`. For multiple volumes, bind each existing directory under a separate subdirectory of `/app/storage` and choose those subdirectories during setup. The web UI can only select directories visible inside the container. Adding a host mount requires recreating the container. Keep its unprivileged UID/GID consistent across upgrades. The Compose file passes through both [public origin settings](#public-origins).
+
+Local Docker builds exclude `.git`. To include the commit in the account menu, run `docker compose build --build-arg GIT_COMMIT="$(git rev-parse HEAD)" lunaris` followed by `docker compose up -d`.
 
 ### Docker Compose with Caddy on Linux
 

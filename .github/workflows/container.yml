@@ -44,7 +44,7 @@ jobs:
       - *node
       - name: Check the packaged server as a non-root user
         run: |
-          docker build -t lunaris:verify .
+          docker build --build-arg GIT_COMMIT="$GITHUB_SHA" -t lunaris:verify .
           docker run --detach --name verify --read-only --cap-drop ALL \
             --tmpfs /app/data:uid=1000,gid=1000,mode=0700 \
             --tmpfs /app/storage:uid=1000,gid=1000,mode=0750 \
@@ -131,6 +131,7 @@ jobs:
         id: build
         with:
           context: .
+          build-args: GIT_COMMIT=${{ github.sha }}
           platforms: linux/${{ matrix.arch }}
           labels: ${{ needs.metadata.outputs.labels }}
           outputs: type=image,name=${{ needs.metadata.outputs.image }},push-by-digest=true,name-canonical=true,push=true
