@@ -360,10 +360,7 @@ export function BrandingEditor({
                 />
             </div>
             <small>{iconUsage(a.Icon, a.DarkIcon)} A custom favicon applies to both themes.</small>
-            <small>
-                Choose a PNG, SVG, JPEG, WebP or ICO up to 8 MiB. Publishing makes the image public
-                immediately.
-            </small>
+            <small>PNG, SVG, JPEG, WebP or ICO up to 8 MiB. Public immediately on publish.</small>
             <h2 className="branding-text">Name and sign-in text</h2>
             <div className="field-pair">
                 {fields.slice(0, 2).map(renderField)}

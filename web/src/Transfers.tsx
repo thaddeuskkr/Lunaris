@@ -31,7 +31,7 @@ import {
     Upload,
     X,
 } from 'lucide-react';
-import { api, bytes, message, type Profile, type Volume } from './api';
+import { api, localTime, bytes, message, type Profile, type Volume } from './api';
 import { Progress, ActionLink, Button, Icon, LoadError, ProgressRing } from './controls';
 import { Confirmation, useConfirmation } from './Confirmation';
 import { canPause, canRetry, downloadSource, engine, type Task, type History } from './engine';
@@ -235,7 +235,10 @@ function confirmed(received: number, size: number) {
 }
 
 function taskProgress(t: Task, received: number) {
-    if (!t.source && !t.id) return t.state === 'Hashing' ? '' : bytes(t.size);
+    if (!t.source && !t.id) {
+        if (t.state === 'Hashing') return '';
+        return t.state === 'Paused' ? 'Only in this tab' : bytes(t.size);
+    }
     if (!t.source && t.state === 'Failed' && received === t.size)
         return bytes(received) + ' received · Completion unconfirmed';
     if (!t.source)
@@ -263,9 +266,11 @@ const TaskRow = memo(function TaskRow({
     const stage =
         t.state === 'Hashing'
             ? 'Checking ' + bytes(t.progress) + ' of ' + bytes(t.size)
-            : t.failedStep
-              ? t.failedStep + ' failed'
-              : t.state;
+            : t.state === 'Waiting'
+              ? 'Waiting for earlier upload'
+              : t.failedStep
+                ? t.failedStep + ' failed'
+                : t.state;
     const progress = restart ? 'Restarts from the beginning' : taskProgress(t, received);
     return (
         <div
@@ -317,10 +322,10 @@ const TaskRow = memo(function TaskRow({
                     )}
                 </div>
                 <div className="transfer-controls">
-                    {completed ? (
+                    {completed || t.missingUpload ? (
                         <Icon
                             aria-description={destination}
-                            label="Dismiss completed transfer"
+                            label={completed ? 'Dismiss completed transfer' : 'Dismiss upload'}
                             icon={X}
                             onClick={() => engine.dismiss(task)}
                         />
@@ -418,7 +423,6 @@ function UploadMenu({ options }: { options: FileAction[] }) {
     );
 }
 
-const finishedTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
 const HistoryRow = memo(function HistoryRow({
     h,
     volume,
@@ -453,10 +457,10 @@ const HistoryRow = memo(function HistoryRow({
                                     dateTime={new Date(h.finished * 1000).toISOString()}
                                     title={new Date(h.finished * 1000).toLocaleString()}
                                 >
-                                    {finishedTime.format(h.finished * 1000)}
+                                    {localTime.format(h.finished * 1000)}
                                 </time>
                                 {!!h.ttl && (
-                                    <small>Expires {finishedTime.format((h.finished + h.ttl) * 1000)}</small>
+                                    <small>Expires {localTime.format((h.finished + h.ttl) * 1000)}</small>
                                 )}
                             </div>
                         </div>
@@ -720,8 +724,8 @@ function TransferStatistics({ profile, busy }: { profile: Profile; busy: boolean
                         ))}
                     </dl>
                     <small>
-                        Last 30 days across your signed-in web transfers. Averages use time per request. Sent
-                        bytes include retries. Downloads exclude previews.
+                        30 days of web transfers. Averages use request time. Includes retries, excludes
+                        previews.
                     </small>
                 </>
             ) : (
@@ -795,6 +799,13 @@ export function Transfers({
     const shared = term ? incoming.data.filter((x) => matches(x.vid, x.path)) : incoming.data;
     const planning = term ? checks.filter((c) => matches(c.drive.ID, c.dest + '/' + c.name)) : checks;
     const current = term ? active.filter(matchesTask) : active;
+    let uploadCount = 0,
+        resumable = 0;
+    for (const t of current) {
+        if (t.source) continue;
+        uploadCount++;
+        if (t.id) resumable++;
+    }
 
     const downloads: Task[] = [];
     let skipped = 0,
@@ -906,8 +917,8 @@ export function Transfers({
                                 {term
                                     ? 'No matching transfers'
                                     : inHistory
-                                      ? 'Completed transfers and cancelled jobs will appear here.'
-                                      : 'No active transfers. Upload a file or start a download to track it here.'}
+                                      ? 'No transfer history.'
+                                      : 'No active transfers.'}
                             </p>
                         )
                     )}
@@ -966,10 +977,11 @@ export function Transfers({
                                                 : current.length + ' of ' + active.length}
                                         </h2>
                                         <small>
-                                            Keep this tab open.
-                                            {current.some((t) => t.id)
-                                                ? ' Only saved uploads can resume later.'
-                                                : ' Closing it clears these transfers.'}
+                                            {uploadCount > 1
+                                                ? `${resumable} of ${uploadCount} uploads can resume after closing this tab.`
+                                                : resumable
+                                                  ? 'Upload can resume after closing this tab.'
+                                                  : 'Keep this tab open.'}
                                             {term && active.length > 1 && ' Actions apply to matches only.'}
                                         </small>
                                     </div>
@@ -1013,8 +1025,7 @@ export function Transfers({
                                         )}
                                     </div>
                                     <small>
-                                        Choose Resume and select the original file. The server keeps verified
-                                        chunks.
+                                        Uploads may still be running elsewhere. Resume with the original file.
                                     </small>
                                     {waiting.map((h) => (
                                         <HistoryRow
@@ -1025,9 +1036,6 @@ export function Transfers({
                                             refresh={refresh}
                                         />
                                     ))}
-                                    <small className="mt-3">
-                                        Uploads may still be running in another tab or on another device.
-                                    </small>
                                 </section>
                             )}
                         </>

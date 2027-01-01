@@ -61,6 +61,7 @@ type Settings struct {
 	DefaultStorageLimit  int64
 	UploadInactivityDays int
 	UploadRetries        int
+	UploadConcurrency    UploadConcurrency
 	ThumbnailCacheMB     int64
 	RAWPreviews          RawPreviewSettings
 	Browsing             BrowseDefaults
@@ -72,9 +73,10 @@ const defaultAccent = "#7447dc"
 
 func defaults() Settings {
 	return Settings{SessionHours: 168, UploadInactivityDays: 7, UploadRetries: 6, ThumbnailCacheMB: 512,
-		PasswordPolicies: PasswordPolicies{Accounts: PasswordPolicy{MinBytes: 12}, SharedLinks: PasswordPolicy{MinBytes: 12}},
-		RAWPreviews:      RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
-		Browsing:         BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
+		UploadConcurrency: UploadConcurrency{Hashing: 2, RegisterAhead: 2, Parallel: 4, Verifying: 2, Chunks: 3, MaxParallel: 6, MaxChunks: 8, ServerVerifications: 4},
+		PasswordPolicies:  PasswordPolicies{Accounts: PasswordPolicy{MinBytes: 12}, SharedLinks: PasswordPolicy{MinBytes: 12}},
+		RAWPreviews:       RawPreviewSettings{MaxFileMiB: defaultRawMiB, TimeoutSeconds: 30, Concurrency: 1},
+		Browsing:          BrowseDefaults{Sort: "name"}, OIDC: Identity{Claim: "groups", Scopes: []string{"openid", "profile", "email", "groups"}},
 		Appearance: Appearance{ShowUploadProgress: true, ShowNowPlaying: true, Style: Style{
 			Base: "#ffffff", Accent: defaultAccent, Font: "Inter", HeadingFont: "Inter", Blur: 22, Opacity: 100,
 			Palette: Palette{DarkBase: "#191c25", DarkAccent: defaultAccent},
@@ -134,9 +136,11 @@ func (s *Server) loadSettings() {
 		}
 		require(c.Revision > 0, 500, "Invalid stored settings")
 		c.PasswordPolicies.validate()
+		c.UploadConcurrency.validate()
 		c.RAWPreviews.validate()
 	}
 	s.settings.Store(&c)
+	s.verifications.configure(c.UploadConcurrency.ServerVerifications)
 	s.loadRoots()
 }
 func persist(t *sql.Tx, c Settings) {
@@ -182,6 +186,7 @@ func validate(c *Settings) {
 	require(c.SessionHours >= 1 && c.SessionHours <= 8760, 400, "Session lifetime must be 1–8760 hours")
 	validateLimit(c.DefaultStorageLimit)
 	require(c.UploadRetries >= 0 && c.UploadRetries <= 10, 400, "Upload retries must be 0–10")
+	c.UploadConcurrency.validate()
 	require(c.UploadInactivityDays >= 0 && c.UploadInactivityDays <= 3650, 400, "Upload inactivity must be 0–3650 days")
 	require(c.ThumbnailCacheMB >= 0 && c.ThumbnailCacheMB <= 1<<20, 400, "Thumbnail cache limit must be 0–1,048,576 MB")
 	c.RAWPreviews.validate()
@@ -321,6 +326,7 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 	in.PasswordPolicies = old.PasswordPolicies
 	in.UploadInactivityDays = old.UploadInactivityDays
 	in.UploadRetries = old.UploadRetries
+	in.UploadConcurrency = old.UploadConcurrency
 	in.ThumbnailCacheMB = old.ThumbnailCacheMB
 	in.RAWPreviews = old.RAWPreviews
 	in.Browsing = old.Browsing
@@ -376,6 +382,9 @@ func (s *Server) saveSettings(w http.ResponseWriter, r *http.Request, u user) {
 		s.provider = provider
 	}
 	s.settings.Store(&in)
+	if in.UploadConcurrency.ServerVerifications != old.UploadConcurrency.ServerVerifications {
+		s.verifications.configure(in.UploadConcurrency.ServerVerifications)
+	}
 	if in.RAWPreviews != old.RAWPreviews {
 		s.media.raw.configure(in.RAWPreviews)
 	}

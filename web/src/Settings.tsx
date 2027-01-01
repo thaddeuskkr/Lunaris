@@ -3,7 +3,7 @@ import { FieldReveal } from './Reveal';
 import { useConfirmation } from './Confirmation';
 import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
 import { BrowseFields, browseLabels } from './Browsing';
-import { SaveBar, useSaveNotice } from './SaveBar';
+import { focusField, SaveBar, useSaveNotice } from './SaveBar';
 import {
     isServerSection,
     serverSections,
@@ -26,7 +26,7 @@ import {
     KeyRound,
     FolderOpen,
 } from 'lucide-react';
-import { api, ApiError, bytes, message, type Profile } from './api';
+import { api, ApiError, bytes, chunkOptions, message, type Profile, type UploadConcurrency } from './api';
 import {
     Brand,
     branding,
@@ -59,6 +59,16 @@ type Identity = {
     Scopes: string[];
 };
 type Appearance = Profile['appearance'];
+const uploadLabels = {
+    Hashing: 'Files hashing at once',
+    RegisterAhead: 'Files to register ahead',
+    Parallel: 'Default files in parallel',
+    Verifying: 'Files verifying per tab',
+    Chunks: 'Default chunks per file',
+    MaxParallel: 'Maximum files in parallel',
+    MaxChunks: 'Maximum chunks per file',
+    ServerVerifications: 'Server-wide verifications',
+} satisfies Record<keyof UploadConcurrency, string>;
 const rawFields = [
     { key: 'MaxFileMiB', label: 'Max file size (MiB)', max: 256 },
     { key: 'TimeoutSeconds', label: 'Timeout (seconds)', max: 600 },
@@ -75,6 +85,7 @@ type Settings = {
     DefaultStorageLimit: number;
     UploadInactivityDays: number;
     UploadRetries: number;
+    UploadConcurrency: UploadConcurrency;
     ThumbnailCacheMB: number;
     RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
     Browsing: Profile['browsing'];
@@ -331,10 +342,7 @@ function Provider({
                 </label>
                 <div className="provider-test">
                     {o.Only && <strong>Local sign-in will be disabled.</strong>}
-                    <p>
-                        Check group matches and administrator access in a new tab. This test leaves settings
-                        and accounts unchanged.
-                    </p>
+                    <p>Checks groups and admin access in a new tab without saving.</p>
                     <Button tone="secondary" disabled={testing} onClick={testSignIn}>
                         <ExternalLink />
                         {testing ? 'Connecting…' : 'Test sign-in'}
@@ -440,8 +448,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
     useEffect(() => {
         if (!invalid) return;
         const input = document.querySelector<HTMLInputElement>('.setup-card [name="' + invalid + '"]');
-        input?.closest('details')?.setAttribute('open', '');
-        input?.focus();
+        if (input) focusField(input, true);
     }, [invalid, error, step]);
     const form = useChangeMotion<HTMLFormElement>(step, arrive);
     const measure = useSizeMotion(step);
@@ -549,9 +556,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                 <form className="stack" ref={form} onSubmit={submit}>
                     {step === 0 && (
                         <>
-                            <p className="muted">
-                                Enter the one-time token printed in the server log to claim this installation.
-                            </p>
+                            <p className="muted">Find the one-time token in the server log.</p>
                             <label>
                                 Setup token
                                 <input
@@ -561,7 +566,6 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                     value={token}
                                     onChange={(e) => key(e.target.value)}
                                     autoComplete="off"
-                                    placeholder="Paste the token from startup"
                                 />
                             </label>
                             <label>
@@ -574,9 +578,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                             </label>
                             {mode !== 'only' &&
                                 (profile.hasAdmin ? (
-                                    <p className="hint">
-                                        Your existing local administrator account will be preserved.
-                                    </p>
+                                    <p className="hint">Your local administrator account stays active.</p>
                                 ) : (
                                     <div className="field-pair">
                                         <label>
@@ -656,14 +658,10 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                                 <Plus />
                                 Add volume
                             </Button>
-                            <small>
-                                The default ./storage directory is created if needed. Other directories must
-                                already exist.
-                            </small>
+                            <small>Only ./storage is created automatically.</small>
                             {profile.hasHomes ? (
                                 <small>
-                                    Existing private drives will stay in place. Move them under Administration
-                                    → Volumes after setup.
+                                    Private drives stay in place. Move them later in Administration → Volumes.
                                 </small>
                             ) : (
                                 <PrivateLocation
@@ -680,8 +678,7 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
                         (mode === 'local' ? (
                             <>
                                 <p className="muted">
-                                    Sign in with your local administrator account after setup. You can enable
-                                    Pocket ID or another OpenID Connect provider later in Administration.
+                                    Sign in as administrator after setup. You can enable OpenID Connect later.
                                 </p>
                                 <div className="setup-review">
                                     <div className="line">
@@ -744,13 +741,92 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
 const serverTabs = ['General', 'Thumbnails', 'RAW previews', 'Browsing'] as const;
 type ServerTab = (typeof serverTabs)[number];
 
+function UploadFields({
+    value,
+    change,
+}: {
+    value: UploadConcurrency;
+    change: (next: UploadConcurrency) => void;
+}) {
+    function field(key: keyof UploadConcurrency, choices: number[]) {
+        function select(n: number) {
+            const next = { ...value, [key]: n };
+            if (key === 'MaxParallel') next.Parallel = Math.min(next.Parallel, n);
+            if (key === 'MaxChunks') next.Chunks = Math.min(next.Chunks, n);
+            change(next);
+        }
+        return (
+            <label>
+                {uploadLabels[key]}
+                <Select name={'upload' + key} value={value[key]} onChange={(e) => select(+e.target.value)}>
+                    {choices.map((n) => (
+                        <option key={n} value={n}>
+                            {n || 'Off'}
+                        </option>
+                    ))}
+                </Select>
+            </label>
+        );
+    }
+    const range = (max: number) => Array.from({ length: max }, (_, i) => i + 1);
+    return (
+        <>
+            <h2>Upload concurrency</h2>
+            <fieldset className="upload-limits">
+                <legend>Per signed-in tab</legend>
+                <div>
+                    {field('Hashing', range(4))}
+                    {field('RegisterAhead', [0, ...range(6)])}
+                    {field('Verifying', range(4))}
+                </div>
+            </fieldset>
+            <small>Registration reserves storage and counts toward hourly limits.</small>
+            <fieldset className="upload-limits">
+                <legend>Account defaults</legend>
+                <div>
+                    {field('Parallel', range(value.MaxParallel))}
+                    {field(
+                        'Chunks',
+                        chunkOptions.filter((n) => n <= value.MaxChunks),
+                    )}
+                </div>
+            </fieldset>
+            <small>
+                {value.Parallel} {value.Parallel === 1 ? 'file' : 'files'} × {value.Chunks}{' '}
+                {value.Chunks === 1 ? 'chunk' : 'chunks'} · up to {value.Parallel * value.Chunks}{' '}
+                {value.Parallel * value.Chunks === 1 ? 'request' : 'requests'} per tab
+                {value.Parallel * value.Chunks > 5 && ' (5 on HTTP/1)'}
+            </small>
+            <details className="tuning">
+                <summary>Account and server limits</summary>
+                <fieldset className="upload-limits">
+                    <legend>Account limits</legend>
+                    <div>
+                        {field('MaxParallel', range(6))}
+                        {field('MaxChunks', chunkOptions)}
+                    </div>
+                    <small>Lower limits also cap defaults and account overrides.</small>
+                </fieldset>
+                <div className="upload-limits">
+                    <div>{field('ServerVerifications', range(32))}</div>
+                    <small>
+                        Shared by all users and guests. Guest tabs upload one file and register up to one
+                        ahead.
+                    </small>
+                </div>
+            </details>
+        </>
+    );
+}
+
 function serverChanges(initial: Settings, current: Settings) {
     return {
         General:
             Number(initial.SessionHours !== current.SessionHours) +
             Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
             Number(initial.UploadInactivityDays !== current.UploadInactivityDays) +
-            Number(initial.UploadRetries !== current.UploadRetries),
+            Number(initial.UploadRetries !== current.UploadRetries) +
+            changed(initial.UploadConcurrency, current.UploadConcurrency),
         Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
         'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
         Browsing: changed(initial.Browsing, current.Browsing),
@@ -956,6 +1032,37 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             saved.RAWPreviews[key],
         );
     }
+    const uploads = { ...saved.UploadConcurrency };
+    // A default and cap can each be valid in their own draft but impossible
+    // together. Only group them when mixing the two versions could do that.
+    const paired = new Set<keyof UploadConcurrency>();
+    for (const [field, cap, label] of [
+        ['Parallel', 'MaxParallel', 'Files in parallel'],
+        ['Chunks', 'MaxChunks', 'Chunks per file'],
+    ] as const) {
+        const pair = (s: Settings) => [s.UploadConcurrency[field], s.UploadConcurrency[cap]] as const;
+        const local = pair(mine),
+            remote = pair(saved);
+        if (local[0] <= remote[1] && remote[0] <= local[1]) continue;
+        [uploads[field], uploads[cap]] = merge(
+            label,
+            pair(base),
+            local,
+            remote,
+            ([value, max]) => `Default ${value} · Maximum ${max}`,
+        );
+        paired.add(field);
+        paired.add(cap);
+    }
+    for (const key of Object.keys(uploadLabels) as (keyof UploadConcurrency)[]) {
+        if (paired.has(key)) continue;
+        uploads[key] = merge(
+            uploadLabels[key],
+            base.UploadConcurrency[key],
+            mine.UploadConcurrency[key],
+            saved.UploadConcurrency[key],
+        );
+    }
     const policies = { ...saved.PasswordPolicies };
     for (const [scope, label] of passwordScopes) {
         const before = base.PasswordPolicies[scope];
@@ -975,6 +1082,7 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
     }
     const settings: Settings = {
         ...saved,
+        UploadConcurrency: uploads,
         PasswordPolicies: policies,
         RAWPreviews: raw,
         Browsing: browsing,
@@ -1041,10 +1149,7 @@ function ConflictReview({
             <h2 ref={heading} tabIndex={-1}>
                 Review conflicting changes
             </h2>
-            <p>
-                Settings changed in another session. Choose which values to keep in your draft. Your other
-                edits will be kept.
-            </p>
+            <p>Choose which values to keep. Your other edits stay in the draft.</p>
             {image && <p>The image was not changed. Choose it again after this review.</p>}
             {conflicts.map(({ label, mine, saved }) => (
                 <fieldset key={label}>
@@ -1450,10 +1555,8 @@ export function ServerSettings({
             return;
         }
         if (!field || !error || busy) return;
-        const input = document.querySelector<HTMLInputElement>('#settings-form ' + field);
-        input?.closest('details')?.setAttribute('open', '');
-        input?.focus();
-        input?.scrollIntoView({ block: 'center' });
+        const input = document.querySelector<HTMLElement>('#settings-form ' + field);
+        if (input) focusField(input, true);
     }, [issue, field, error, busy, section]);
     function problem(tab: ServerSection, selector: string, reason: string) {
         if (tab !== section) go(tab);
@@ -1632,6 +1735,19 @@ export function ServerSettings({
             return problem('server', '[name=uploadInactivity]', 'Enter a whole number from 0 to 3,650 days.');
         if (!Number.isInteger(c.UploadRetries) || c.UploadRetries < 0 || c.UploadRetries > 10)
             return problem('server', '[name=uploadRetries]', 'Enter a whole number from 0 to 10 retries.');
+        // Concurrent edits can combine a new default with a lower maximum.
+        if (c.UploadConcurrency.Parallel > c.UploadConcurrency.MaxParallel)
+            return problem(
+                'server',
+                '[name=uploadParallel]',
+                'Choose a default within the maximum files in parallel.',
+            );
+        if (c.UploadConcurrency.Chunks > c.UploadConcurrency.MaxChunks)
+            return problem(
+                'server',
+                '[name=uploadChunks]',
+                'Choose a default within the maximum chunks per file.',
+            );
         if (!Number.isInteger(c.ThumbnailCacheMB) || c.ThumbnailCacheMB < 0 || c.ThumbnailCacheMB > 1048576)
             return problem('server', '[name=thumbnailCache]', 'Enter a whole number from 0 to 1,048,576 MB.');
         for (const { key, max } of rawFields) {
@@ -1731,8 +1847,7 @@ export function ServerSettings({
                     <>
                         <h2>Password requirements</h2>
                         <small id="password-length-hint">
-                            Choose a minimum of 8–72 bytes for each. Some characters use more than one byte.
-                            Existing passwords keep working.
+                            8–72 bytes. Some characters use multiple bytes. Existing passwords still work.
                         </small>
                         <div className="password-policies">
                             {passwordScopes.map(([scope, label]) => {
@@ -1871,10 +1986,7 @@ export function ServerSettings({
                                             edit({ DefaultStorageLimit: storageBytes(next) ?? 0 });
                                         }}
                                     />
-                                    <small>
-                                        Applies to each account unless a group or user limit overrides it. Set
-                                        overrides under Groups and Users.
-                                    </small>
+                                    <small>User and group limits override this default.</small>
                                     <label>
                                         Automatic upload retries
                                         <input
@@ -1895,9 +2007,8 @@ export function ServerSettings({
                                             <span role="alert">{error}</span>
                                         ) : (
                                             <>
-                                                Choose 1–10 retries for temporary failures, or 0 to disable.
-                                                Each chunk has its own limit. Starting and verifying a file
-                                                share a separate limit.
+                                                0 disables retries. Each chunk retries separately.
+                                                Registration and verification share a limit.
                                             </>
                                         )}
                                     </small>
@@ -1927,12 +2038,15 @@ export function ServerSettings({
                                             <span role="alert">{error}</span>
                                         ) : (
                                             <>
-                                                Discard unfinished uploads from signed-in users after this
-                                                many days without activity. Active transfers and completed
-                                                files are kept. Set to 0 to disable cleanup.
+                                                Removes inactive, unfinished uploads from signed-in users. 0
+                                                disables cleanup.
                                             </>
                                         )}
                                     </small>
+                                    <UploadFields
+                                        value={c.UploadConcurrency}
+                                        change={(UploadConcurrency) => edit({ UploadConcurrency })}
+                                    />
                                 </>
                             )}
                             {serverTab === 'Thumbnails' && (

@@ -27,7 +27,9 @@ import {
 } from 'lucide-react';
 import {
     api,
+    localTime,
     accountBrowsing,
+    chunkOptions,
     message,
     type BrowsingPreferences,
     type Profile,
@@ -306,8 +308,8 @@ function Account({ profile, signOut }: Props) {
                                 icon: KeyRound,
                                 children: (
                                     <>
-                                        Changing the password for <b>{u.Name}</b> will sign you out of every
-                                        other session and revoke all app passwords.
+                                        This signs <b>{u.Name}</b> out everywhere else and revokes all app
+                                        passwords.
                                     </>
                                 ),
                                 confirm: async () => {
@@ -384,7 +386,7 @@ function Account({ profile, signOut }: Props) {
                             </summary>
                             <small className="break-all">{x.agent}</small>
                         </details>
-                        <small>Expires {new Date(x.expires * 1000).toLocaleString()}</small>
+                        <small>Expires {localTime.format(x.expires * 1000)}</small>
                     </div>
                     {!x.current && (
                         <Button
@@ -395,7 +397,7 @@ function Account({ profile, signOut }: Props) {
                                 ' · ' +
                                 x.id.slice(0, 8) +
                                 ' · ' +
-                                new Date(x.expires * 1000).toLocaleString()
+                                localTime.format(x.expires * 1000)
                             }
                             onClick={() =>
                                 ask({
@@ -404,13 +406,12 @@ function Account({ profile, signOut }: Props) {
                                     icon: LogOut,
                                     children: (
                                         <>
-                                            End the{' '}
+                                            Sign out{' '}
                                             <b>
                                                 {device(x.agent)} · {x.id.slice(0, 8)}
                                             </b>{' '}
-                                            session that expires on{' '}
-                                            {new Date(x.expires * 1000).toLocaleString()}? Your current
-                                            session will stay signed in.
+                                            (expires {localTime.format(x.expires * 1000)})? Your current
+                                            session stays active.
                                         </>
                                     ),
                                     confirm: async () => {
@@ -446,7 +447,7 @@ function browserTransfers(): TransferPreferences | undefined {
         const { parallel, chunks, policy, ttl } = JSON.parse(old);
         if (
             [1, 2, 3, 4, 5, 6].includes(parallel) &&
-            [1, 2, 3, 4, 6, 8].includes(chunks) &&
+            chunkOptions.includes(chunks) &&
             ['rename', 'fail', 'replace'].includes(policy) &&
             [0, 3600, 86400, 604800, 2592000].includes(ttl)
         )
@@ -480,14 +481,21 @@ export function UploadPolicy({ value }: { value: TransferPreferences }) {
 
 function TransferEditor({
     bandwidth,
+    limits,
     value: s,
     change,
 }: {
     bandwidth: Profile['bandwidth'];
+    limits: Profile['uploadConcurrency'];
     value: TransferPreferences;
     change: (t: TransferPreferences) => void;
 }) {
-    const [old] = useState(browserTransfers);
+    const [previous] = useState(browserTransfers);
+    const old = previous && {
+        ...previous,
+        parallel: Math.min(previous.parallel, limits.MaxParallel),
+        chunks: Math.min(previous.chunks, limits.MaxChunks),
+    };
     return (
         <>
             {old &&
@@ -551,15 +559,11 @@ function TransferEditor({
                 </small>
             ) : null}
             <small>
-                Leave blank for no personal limit. Each limit is shared by your signed-in web transfers across
-                devices. Previews are excluded.
+                Blank means unlimited. Limits cover web transfers across devices, excluding previews.
             </small>
             <details className="tuning">
                 <summary>Advanced transfer settings</summary>
-                <p className="muted">
-                    Each file can send several chunks at once. More parallel requests can speed up a fast
-                    connection or slow down other work. Reduce these values if uploads stall.
-                </p>
+                <p className="muted">Higher values can speed up uploads. Lower them if uploads stall.</p>
                 <div className="field-pair">
                     <label>
                         Files in parallel
@@ -567,7 +571,7 @@ function TransferEditor({
                             value={s.parallel}
                             onChange={(e) => change({ ...s, parallel: +e.target.value })}
                         >
-                            {[1, 2, 3, 4, 5, 6].map((n) => (
+                            {Array.from({ length: limits.MaxParallel }, (_, i) => i + 1).map((n) => (
                                 <option key={n}>{n}</option>
                             ))}
                         </Select>
@@ -575,13 +579,19 @@ function TransferEditor({
                     <label>
                         Chunks per file
                         <Select value={s.chunks} onChange={(e) => change({ ...s, chunks: +e.target.value })}>
-                            {[1, 2, 3, 4, 6, 8].map((n) => (
-                                <option key={n}>{n}</option>
-                            ))}
+                            {chunkOptions
+                                .filter((n) => n <= limits.MaxChunks)
+                                .map((n) => (
+                                    <option key={n}>{n}</option>
+                                ))}
                         </Select>
                     </label>
                 </div>
-                <Button tone="secondary" compact onClick={() => change({ ...s, parallel: 2, chunks: 3 })}>
+                <Button
+                    tone="secondary"
+                    compact
+                    onClick={() => change({ ...s, parallel: limits.Parallel, chunks: limits.Chunks })}
+                >
                     Restore speed defaults
                 </Button>
             </details>
@@ -597,7 +607,10 @@ type SettingsProps = Props & { workspace: Workspace; tab: PersonalSection; reloa
 export function PersonalSettings({ workspace, tab, profile, signOut, reload }: SettingsProps) {
     const { label, icon: Icon } = personalSections[tab];
     const { ask, dialog } = useConfirmation();
-    const [transfers, configure] = useState<TransferPreferences>();
+    // A profile refresh can change effective caps while this form is open.
+    // Track edits alone so untouched fields continue to follow the server.
+    const [transferEdits, configure] = useState<Partial<TransferPreferences>>({});
+    const transfers = { ...profile.preferences.transfers, ...transferEdits };
     const [browsing, setBrowsing] = useState<BrowsingPreferences>();
     const [busy, saving] = useState(false);
     const [footer, setFooter] = useState<HTMLDivElement | null>(null);
@@ -612,7 +625,7 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
     const [savedAlerts, rememberAlerts] = useState(() => readAlerts(profile.user.ID));
     const [alerts, changeAlerts] = useState(savedAlerts);
     const alertChanges = changedFields(alerts, savedAlerts);
-    const transferChanges = transfers ? changedFields(transfers, profile.preferences.transfers) : 0;
+    const transferChanges = changedFields(transfers, profile.preferences.transfers);
     const [mark, setMark] = useState<Watermark>();
     const savedBrowsing = accountBrowsing(profile.preferences.browsing);
     const count = {
@@ -629,33 +642,42 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
         setMark(undefined);
         setBrowsing(undefined);
         changeAlerts(savedAlerts);
-        configure(undefined);
+        configure({});
         fail('');
         notice('');
     }
-    function reviewTransfers(value: TransferPreferences) {
+    function changeTransfers(next: TransferPreferences) {
+        const previous = profile.preferences.transfers;
+        const edits = Object.entries(next).filter(
+            ([key, value]) => previous[key as keyof TransferPreferences] !== value,
+        );
+        configure(Object.fromEntries(edits));
+        edited();
+    }
+    function reviewTransfers() {
         const previous = profile.preferences.transfers;
         const overwrite =
-            ['replace', 'newer', 'different'].includes(value.policy) && previous.policy !== value.policy;
-        const expire = value.ttl > 0 && (!previous.ttl || value.ttl < previous.ttl);
-        if (!overwrite && !expire) return save(value);
+            ['replace', 'newer', 'different'].includes(transfers.policy) &&
+            previous.policy !== transfers.policy;
+        const expire = transfers.ttl > 0 && (!previous.ttl || transfers.ttl < previous.ttl);
+        if (!overwrite && !expire) return save();
         ask({
             title: 'Change upload defaults?',
             action: 'Save changes',
-            children: uploadWarning(value),
-            confirm: () => save(value),
+            children: uploadWarning(transfers),
+            confirm: save,
         });
     }
-    async function save(value: TransferPreferences) {
+    async function save() {
         saving(true);
         fail('');
         notice('');
         try {
             if (alerts.desktop && !savedAlerts.desktop) await prepareAlerts(alerts);
             if (transferChanges) {
-                await api('/preferences/transfers', value, 'PUT');
+                await api('/preferences/transfers', transferEdits, 'PATCH');
                 await reload();
-                configure(undefined);
+                configure({});
             }
             if (alertChanges) {
                 saveAlerts(profile.user.ID, alerts);
@@ -745,11 +767,11 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                                 }}
                             >
                                 <p className="muted">
-                                    Browsing choices here override your{' '}
+                                    These settings override your{' '}
                                     <a className="text-link" {...workspace.link('browsing')}>
                                         account defaults
                                     </a>{' '}
-                                    for Private files. People you share with use their own preferences first.
+                                    for Private files. Recipients use their own preferences.
                                 </p>
                                 <DriveRules
                                     defaults={profile.browsing}
@@ -798,8 +820,8 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                                     }}
                                 >
                                     <small>
-                                        Used on new preview-only links unless a folder or link has its own
-                                        watermark. Existing links keep their settings.
+                                        Default for new preview-only links. Folder and link settings take
+                                        priority.
                                     </small>
                                     <fieldset className="stack" disabled={busy}>
                                         <WatermarkFields
@@ -819,19 +841,15 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                             {...unsaved}
                             onSubmit={(e) => {
                                 e.preventDefault();
-                                if (!busy && count)
-                                    reviewTransfers(transfers ?? profile.preferences.transfers);
+                                if (!busy && count) reviewTransfers();
                             }}
                         >
                             <fieldset className="stack settings" disabled={busy}>
                                 <TransferEditor
                                     bandwidth={profile.bandwidth}
-                                    value={transfers ?? profile.preferences.transfers}
-                                    change={(v) => {
-                                        configure(v);
-                                        fail('');
-                                        notice('');
-                                    }}
+                                    limits={profile.uploadConcurrency}
+                                    value={transfers}
+                                    change={changeTransfers}
                                 />
                                 <TransferAlerts
                                     value={alerts}

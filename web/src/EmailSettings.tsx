@@ -328,8 +328,8 @@ export function EmailSettings() {
                                         Email people when items are shared
                                     </label>
                                     <p className="muted">
-                                        Send one email per recipient for new shares and ownership requests.
-                                        People without an email address can still use Shared with me.
+                                        Covers new shares and ownership requests. Shared with me works without
+                                        email.
                                     </p>
                                     <FoldingBar>
                                         {initial.Enabled && !draft.Enabled && (
@@ -385,7 +385,7 @@ export function EmailSettings() {
                                         <p className="muted mt-2">
                                             {!servers.length
                                                 ? 'Add a server to start sending notifications.'
-                                                : 'If a server fails, Lunaris tries the next one in order.'}
+                                                : 'Servers are tried in order.'}
                                         </p>
                                         <AnimatePresence initial={false} key={initial.Revision}>
                                             {servers.map((server, i) => {

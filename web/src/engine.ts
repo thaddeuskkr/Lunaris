@@ -7,6 +7,7 @@ import {
     message,
     request,
     type TransferPreferences,
+    type UploadConcurrency,
     type Item,
 } from './api';
 import {
@@ -16,6 +17,7 @@ import {
     saveCancellation,
 } from './cancellationStorage';
 import { retries, withDeadline, fileDeadline, LocalSaveError } from './transferRetry';
+import { TransferSlots, waitForTransfer } from './transferSlots';
 
 export type History = {
     version: number;
@@ -66,6 +68,7 @@ export type Task = {
     skipped?: 'identical' | 'newer';
     resumed?: boolean;
     needsSource?: boolean;
+    missingUpload?: boolean;
     speed: number;
     error?: string;
     failedStep?: 'File check' | 'Upload setup' | 'Upload' | 'Verification' | 'Download' | 'Local save';
@@ -85,7 +88,7 @@ export function canPause(t: Task) {
     return !['Completed', 'Paused', 'Failed'].includes(t.state);
 }
 export function canRetry(t: Task) {
-    return t.state === 'Failed' && !t.needsSource;
+    return t.state === 'Failed' && !t.needsSource && !t.missingUpload;
 }
 
 const MiB = 1024 * 1024;
@@ -232,6 +235,10 @@ export type Upload = {
 
 type Cancellation = { ids: string[]; starts: string[]; versions: Record<string, number>; expires?: number };
 
+function uploadDestination(t: Task | History) {
+    return ('volume' in t ? t.volume : t.vid) + '\0' + t.path;
+}
+
 // Keep a connection available for status checks, finish and cancellation
 // when PUTs share an HTTP/1 connection pool. Multiplexed connections can
 // use the full configured file and chunk concurrency.
@@ -244,14 +251,24 @@ function uploadSlots() {
 class Engine {
     private cancellationKey = '';
     tasks: Task[] = [];
-    private settings: TransferPreferences = { parallel: 2, chunks: 3, policy: 'skip', ttl: 0 };
+    private settings = { parallel: 4, chunks: 3, hashing: 2, ahead: 2, verifying: 2, policy: 'skip', ttl: 0 };
     idle = (_failed: boolean) => {};
     update = () => {};
     changed = () => {};
     completed = (_task: Task) => {};
     uploadFailed = (_name: string, _reason: string, _key: number) => {};
     private sequence = 0;
-    private running = 0;
+    private transfers = new TransferSlots(
+        () => this.settings,
+        () => this.pump(false),
+    );
+    // In queue order. A file is either hashing or has a wake-up callback
+    // and its finished manifest in run(). Neither takes a transfer slot.
+    private preparing = new Map<Task, (() => void) | undefined>();
+    // A paused or failed attempt releases its slot but still owns its server
+    // job. Defer duplicates before hashing so they can't fill the ready queue.
+    private destinations = new Map<string, { owner: Task; waiting: boolean }>();
+    private cancelling = new Set<string>();
     private uploadRetries = 6;
     private slots = uploadSlots();
     private waiting = new Set<() => void>();
@@ -286,6 +303,9 @@ class Engine {
     private nextQueued = 0;
     private retain(keep: (task: Task) => boolean) {
         this.tasks = this.tasks.filter(keep);
+        for (const [path, { owner }] of this.destinations) {
+            if (!keep(owner)) this.destinations.delete(path);
+        }
         this.nextQueued = 0;
     }
     private tick = 0;
@@ -337,16 +357,29 @@ class Engine {
         }
         if (states.has('Hashing')) return 'Hashing';
         if (states.has('Verifying')) return 'Verifying';
-        if (states.has('Queued')) return 'Upload queued';
+        if (states.has('Starting')) return 'Starting upload';
+        if (states.has('Queued') || states.has('Ready')) return 'Upload queued';
         if (states.has('Failed')) return 'Upload failed';
         if (states.has('Paused')) return 'Upload paused';
+        if (states.has('Waiting')) return 'Upload queued';
         return '';
     }
-    configure(next: TransferPreferences, uploadRetries = 6) {
+    configure(next: TransferPreferences, uploadRetries: number, limits: UploadConcurrency) {
         this.uploadRetries = uploadRetries;
-        const before = this.settings.parallel;
-        this.settings = next;
-        if (next.parallel > before) this.pump();
+        const before = this.settings;
+        this.settings = {
+            ...next,
+            hashing: limits.Hashing,
+            ahead: limits.RegisterAhead,
+            verifying: limits.Verifying,
+        };
+        if (
+            this.settings.parallel > before.parallel ||
+            this.settings.hashing > before.hashing ||
+            this.settings.ahead > before.ahead ||
+            this.settings.verifying > before.verifying
+        )
+            this.transfers.dispatch();
     }
     add(volume: string, uploads: Upload[]) {
         if (!uploads.length) return;
@@ -360,7 +393,8 @@ class Engine {
                 id: saved?.id,
                 version: saved?.version,
                 uploaded: saved?.received ?? 0,
-                chunk: saved?.chunk,
+                // A saved upload may use boundaries from another client.
+                chunk: saved?.chunk ?? uploadChunk(file.size),
                 size: file.size,
                 state: 'Queued',
                 progress: 0,
@@ -447,9 +481,9 @@ class Engine {
         this.pump();
     }
     dismiss(t: Task) {
-        if (t.state !== 'Completed' && !t.needsSource) return;
+        if (t.state !== 'Completed' && !t.needsSource && !t.missingUpload) return;
         this.retain((x) => x !== t);
-        this.notify(true);
+        this.pump();
     }
     // Recover only this account's explicit selections. Never infer an
     // intention to cancel from the list of unfinished uploads.
@@ -545,6 +579,10 @@ class Engine {
             else if (t.start) starts.add(t.start);
             t.registering?.abort();
         }
+        // Aborting releases the local slot before the server sees the
+        // cancellation. A new start for that path could resume the doomed ID.
+        const paths = targets.filter((t) => t.id || ('key' in t && t.start)).map(uploadDestination);
+        for (const path of paths) this.cancelling.add(path);
         // Save and submit before awaiting local downloads or in-flight requests.
         const pending = this.cancelUploads({
             ids: [...ids],
@@ -558,10 +596,11 @@ class Engine {
             if (t.output) await t.output.abort().catch(() => {});
         }
         const errors = await pending;
+        for (const path of paths) this.cancelling.delete(path);
         const removed = new Set(tasks.filter((t) => !errors.has(requested.get(t)!)));
         this.retain((t) => !removed.has(t));
         this.changed();
-        this.notify(true);
+        this.pump();
         if (errors.size) {
             const reason = errors.values().next().value;
             throw new Error(
@@ -572,31 +611,81 @@ class Engine {
         }
     }
     private pump(immediate = true) {
-        while (this.running < this.settings.parallel && this.nextQueued < this.tasks.length) {
-            const t = this.tasks[this.nextQueued++];
-            if (t.state !== 'Queued' || t.controller) continue;
-            this.running++;
-            t.settled = this.run(t).finally(() => {
-                this.running--;
+        const { parallel } = this.settings;
+        let hashing = 0,
+            chunks = 0;
+        for (const [t, ready] of this.preparing) {
+            const destination = uploadDestination(t);
+            if (
+                ready &&
+                !this.cancelling.has(destination) &&
+                this.transfers.admit(t.controller!.signal, destination)
+            ) {
+                this.preparing.delete(t);
+                t.state = 'Starting';
+                ready();
+                continue;
+            }
+            if (!ready) hashing++;
+            chunks += Math.ceil(t.size / t.chunk!);
+        }
+        while (this.nextQueued < this.tasks.length) {
+            const t = this.tasks[this.nextQueued];
+            if ((t.state !== 'Queued' && t.state !== 'Waiting') || t.controller) {
+                this.nextQueued++;
+                continue;
+            }
+            // run() can change t.path to the final, renamed destination.
+            const destination = uploadDestination(t);
+            const controller = new AbortController();
+            if (t.source) {
+                if (!this.transfers.admit(controller.signal)) break;
+            } else {
+                const claim = this.destinations.get(destination);
+                if (claim && claim.owner !== t) {
+                    claim.waiting = true;
+                    t.state = 'Waiting';
+                    this.nextQueued++;
+                    continue;
+                }
+                t.state = 'Queued';
+                // Bound simultaneous reads separately from sending. Buffer one batch
+                // (at least four small files), or 1 MiB of hex hashes. A
+                // larger manifest can still proceed on its own.
+                if (hashing >= this.settings.hashing || this.preparing.size >= Math.max(4, parallel)) break;
+                chunks += Math.ceil(t.size / t.chunk!);
+                if (this.preparing.size && chunks > MiB / 64) break;
+                hashing++;
+                if (!claim) this.destinations.set(destination, { owner: t, waiting: false });
+                this.preparing.set(t, undefined);
+            }
+            this.nextQueued++;
+            t.controller = controller;
+            t.settled = this.run(t, controller).finally(() => {
+                this.preparing.delete(t);
                 t.controller = undefined;
                 t.registering = undefined;
                 t.settled = undefined;
                 // Resume may have raced with this attempt's abort.
                 if (t.state === 'Queued') this.nextQueued = 0;
-                this.pump(false);
+                if (!t.source && (t.state === 'Completed' || (!t.id && !t.start))) {
+                    if (this.destinations.get(destination)?.waiting) this.nextQueued = 0;
+                    this.destinations.delete(destination);
+                }
+                this.transfers.release(controller.signal);
                 if (!t.source) this.changed();
                 if (
-                    !this.running &&
+                    !this.transfers.busy &&
+                    !this.preparing.size &&
                     this.tasks.every((x) => x.state === 'Completed' || x.state === 'Failed')
                 ) {
                     this.idle(this.tasks.some((x) => x.state === 'Failed'));
                 }
             });
         }
-        this.notify(immediate || !this.running);
+        this.notify(immediate || (!this.transfers.busy && !this.preparing.size));
     }
-    private async run(t: Task) {
-        const c = (t.controller = new AbortController());
+    private async run(t: Task, c: AbortController) {
         const signal = c.signal;
         let last = performance.now(),
             sent = 0;
@@ -717,22 +806,31 @@ class Engine {
                 const limit = this.uploadRetries;
                 const fileRetry = retries(signal, limit, 'file', report);
                 const timeout = fileDeadline(file.size);
-                // The original client may have used different boundaries.
-                const chunk = t.chunk ?? uploadChunk(file.size);
+                const chunk = t.chunk!;
                 const parts = uploadParts(file, chunk);
-                // Protect a saved job during a long local hash pass before
-                // the resume manifest can reach the server.
+                // Keep a saved job alive while hashing and a registered job
+                // alive while it waits for a long transfer to finish.
                 const touch = async () => {
                     const result = await withDeadline(signal, 20_000, (attempt) =>
                         api<{ version: number }>('/uploads/' + t.id + '/touch', {}, 'POST', attempt),
                     );
                     t.version = Math.max(t.version ?? 0, result.version);
                 };
+                const renew = () => window.setInterval(() => void touch().catch(() => {}), 5 * 60_000);
                 if (t.id) await touch().catch(() => signal.throwIfAborted());
-                const renewal = t.id
-                    ? window.setInterval(() => void touch().catch(() => {}), 5 * 60_000)
-                    : undefined;
-                const hashes = await parts.hashes(signal, meter).finally(() => window.clearInterval(renewal));
+                const renewal = t.id ? renew() : undefined;
+                let hashes: string[];
+                try {
+                    hashes = await parts.hashes(signal, meter);
+                    await waitForTransfer(signal, (start) => {
+                        t.state = 'Queued';
+                        t.speed = 0;
+                        this.preparing.set(t, start);
+                        this.pump(false);
+                    });
+                } finally {
+                    window.clearInterval(renewal);
+                }
                 step = 'Upload setup';
                 const manifest = {
                     volume: t.volume,
@@ -778,8 +876,28 @@ class Engine {
                 signal.throwIfAborted();
                 const attempts = new Uint8Array(hashes.length);
                 for (let attempt = 0; status.state !== 'done'; attempt++) {
+                    signal.throwIfAborted();
                     t.uploaded = t.progress = parts.received(status.missing);
-                    if (attempt) await fileRetry.wait(new Error('File verification failed'));
+                    if (!attempt) {
+                        const waiting = this.transfers.registered(signal);
+                        if (waiting) {
+                            t.state = 'Ready';
+                            this.notify();
+                            const timer = renew();
+                            try {
+                                await waiting;
+                            } finally {
+                                window.clearInterval(timer);
+                            }
+                        }
+                    } else {
+                        t.state = 'Queued';
+                        await this.transfers.repair(
+                            signal,
+                            fileRetry.wait(new Error('File verification failed')),
+                        );
+                    }
+                    signal.throwIfAborted();
                     t.retrying = undefined;
                     // A bad source may prevent the server from materializing
                     // repeated chunks. Send every missing offset on the final repair.
@@ -815,6 +933,9 @@ class Engine {
                     );
                     signal.throwIfAborted();
                     step = 'Verification';
+                    t.state = 'Queued';
+                    await this.transfers.move(signal, 'verify');
+                    signal.throwIfAborted();
                     t.state = 'Verifying';
                     this.notify();
                     status = await fileRetry.run(() =>
@@ -840,16 +961,16 @@ class Engine {
                 t.failedStep = e instanceof LocalSaveError ? 'Local save' : step;
                 t.state = 'Failed';
                 t.error = message(e) || 'Operation failed';
-                if (
-                    t.id &&
-                    t.file &&
-                    e instanceof ApiError &&
-                    e.status === 409 &&
-                    t.error === 'Choose the same file to resume this upload'
-                ) {
-                    t.needsSource = true;
-                    t.error =
-                        'Could not match this file to the saved upload. Your verified chunks are safe. Choose the original file.';
+                if (t.file && e instanceof ApiError && e.status === 409) {
+                    if (t.id && t.error === 'Choose the same file to resume this upload') {
+                        t.needsSource = true;
+                        t.error = 'Could not match this file. Choose the original file.';
+                    } else if (t.error === 'Saved upload no longer available') {
+                        t.id = t.start = undefined;
+                        t.uploaded = t.progress = 0;
+                        t.missingUpload = true;
+                        t.error = 'Saved upload unavailable. Select the file again to start over.';
+                    }
                 }
                 if (t.file && !t.needsSource) this.uploadFailed(t.file.name, t.error, t.key);
             }

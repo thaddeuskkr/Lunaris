@@ -17,7 +17,15 @@ func publicMarks(info *fileMarks) *fileMarks {
 	return &marks
 }
 
-func (s *Server) guestMarkings(r *http.Request, g guestTarget, page []item) {
+func (s *Server) guestFileDetails(r *http.Request, g guestTarget, page []item) {
+	if g.link.permissions&guestDelete != 0 {
+		for i, it := range page {
+			p := path.Join(g.root, it.Path)
+			if g.drive.permits(p, Delete) {
+				s.markDAVLock(&page[i], g.drive, p)
+			}
+		}
+	}
 	if g.link.permissions&guestReview == 0 {
 		return
 	}

@@ -84,7 +84,8 @@ func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 	require(validText(data), 415, "This file is not UTF-8 text.")
 	version := textVersion(v, p, st, data)
 	truncated := st.Size() > limit
-	editable := !truncated && v.permits(p, Write|Delete)
+	expires := s.davLockExpiry(v, p)
+	editable := expires == 0 && !truncated && v.permits(p, Write|Delete)
 	var warning string
 	if editable {
 		links := s.linkLocations(v.ID)
@@ -98,7 +99,7 @@ func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 		}
 	}
 	respond(w, object{"warning": strings.TrimSpace(warning), "text": string(data), "revision": version, "truncated": truncated, "size": st.Size(),
-		"editable": editable})
+		"editable": editable, "webdavLocked": expires != 0, "webdavLockExpires": expires})
 }
 
 // Fixed immediate children only. Never interpret arbitrary user HTML as a
@@ -157,6 +158,7 @@ func (s *Server) saveText(w http.ResponseWriter, r *http.Request, u user) {
 		current := s.revalidate(r, u)
 		v, p, st = s.linkedItem(current, id, rights)
 		require(v.ID == j.Volume && p == j.Path && !st.IsDir() && st.Size() <= textLimit, 412, "File changed. Reload before saving.")
+		s.guardDAV(v, p, false)
 		check(r.Context().Err())
 		original := textWindow(v, p, st, textLimit)
 		require(validText(original), 415, "This file is not UTF-8 text.")

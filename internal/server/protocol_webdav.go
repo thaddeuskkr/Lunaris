@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/xml"
 	"io"
 	"io/fs"
@@ -18,14 +19,30 @@ func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
 }
 
-func davName(p string) string {
-	if p == "/dav" {
-		return "/"
+// The site and the DAV collection share /. Only the collection methods at
+// the root and the drive ID namespace belong to DAV. Never route an API or
+// asset request by its Authorization header or user agent.
+func davRoute(r *http.Request) bool {
+	if r.URL.Path == "/" {
+		switch r.Method {
+		case "OPTIONS", "PROPFIND", "PROPPATCH", "LOCK", "UNLOCK", "MKCOL", "COPY", "MOVE", "PUT", "DELETE":
+			return true
+		}
+		return false
 	}
-	require(strings.HasPrefix(p, "/dav/") && !strings.Contains(p, "//"), 400, "Invalid mount path")
-	name := strings.TrimPrefix(p, "/dav")
-	mountPath(name)
-	return name
+	// Shared and private drives both use token() IDs.
+	id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if len(id) != 48 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func davName(p string) string {
+	require(!strings.Contains(p, "//"), 400, "Invalid mount path")
+	mountPath(p)
+	return p
 }
 
 func davConditions(h http.Header, st fs.FileInfo) {
@@ -63,29 +80,47 @@ func davConditions(h http.Header, st fs.FileInfo) {
 
 func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	s.checkOrigin(r)
-	user, secret, ok := r.BasicAuth()
-	if !ok || user != "lunaris" || s.deviceUser(secret).ID == "" {
+	username, secret, ok := r.BasicAuth()
+	var account user
+	if ok && username == "lunaris" {
+		account = s.deviceUser(secret)
+	}
+	if account.ID == "" {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Lunaris"`)
 		fail(401, "An app password is required")
 	}
-	w.Header().Set("DAV", "1")
-	w.Header().Set("Allow", "OPTIONS, PROPFIND, HEAD, GET, PUT, MKCOL, COPY, MOVE, DELETE")
+	if account.device.readonly {
+		w.Header().Set("DAV", "1")
+		w.Header().Set("Allow", "OPTIONS, PROPFIND, HEAD, GET")
+	} else {
+		w.Header().Set("DAV", "1, 2")
+		w.Header().Set("Allow", "OPTIONS, PROPFIND, HEAD, GET, PUT, MKCOL, COPY, MOVE, DELETE, LOCK, UNLOCK")
+	}
 	name := davName(r.URL.Path)
 	m := mount{s, secret}
 	ctx := r.Context()
-	require(r.Header.Get("If") == "", 412, "DAV lock conditions are unsupported")
+	d := parseDAVRequest(r, name)
+	if len(d.lists) > 0 && (r.Method == "GET" || r.Method == "HEAD" || r.Method == "PROPFIND" || r.Method == "OPTIONS") {
+		vid, p := mountPath(name)
+		m.withUser(ctx, true, func(u user) {
+			v := m.access(u, vid, p, List)
+			d.evaluate(s.activeDAVLocks(), u, v, p, v.inspect(p, true))
+		})
+	}
 	switch r.Method {
 	case "OPTIONS":
 		w.WriteHeader(200)
+	case "LOCK", "UNLOCK":
+		m.lockDAV(w, r, name, d)
 	case "PROPFIND":
-		m.propfind(w, r, name)
+		m.propfind(w, r, name, account.device.id)
 	case "HEAD", "GET":
 		reader := m.open(ctx, name)
 		defer reader.file.Close()
 		serve(w, r, reader.p, reader.info, io.NewSectionReader(davReader{reader}, 0, reader.info.Size()), false)
 	case "PUT":
 		require(r.Header.Get("Content-Range") == "", 400, "Partial PUT is unsupported")
-		writer := m.newWriter(ctx, name, mountWriteOptions{create: true, truncate: true, size: r.ContentLength, headers: r.Header})
+		writer := m.newWriter(ctx, name, mountWriteOptions{create: true, truncate: true, size: r.ContentLength, dav: d})
 		defer writer.cleanup()
 		controller := http.NewResponseController(w)
 		defer controller.SetReadDeadline(time.Time{})
@@ -112,9 +147,8 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	case "MKCOL", "DELETE", "MOVE", "COPY":
 		target := ""
 		if r.Method == "MOVE" || r.Method == "COPY" {
-			dest, e := url.Parse(r.Header.Get("Destination"))
-			require(e == nil && dest.User == nil && dest.Fragment == "" && dest.RawQuery == "" && (dest.Host == "" || strings.EqualFold(dest.Host, r.Host)), 400, "Choose a destination on this server")
-			target = davName(dest.Path)
+			require(len(r.Header.Values("Destination")) == 1, 400, "Supply one destination")
+			target = davResource(r, r.Header.Get("Destination"))
 		}
 		if r.Method == "MKCOL" {
 			require(r.ContentLength == 0, 415, "Collection properties are unsupported")
@@ -123,8 +157,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 			require(r.Header.Get("Depth") == "" || r.Header.Get("Depth") == "infinity", 400, "Full depth required")
 		}
 		op := map[string]string{"MKCOL": "mkdir", "DELETE": "delete", "MOVE": "move", "COPY": "copy"}[r.Method]
-		m.mutate(ctx, op, name, target, r.Header)
-		if op == "delete" {
+		if m.mutate(ctx, op, name, target, d) || op == "delete" {
 			w.WriteHeader(204)
 		} else {
 			w.WriteHeader(201)
@@ -149,13 +182,17 @@ func (r davReader) ReadAt(p []byte, off int64) (n int, err error) {
 
 type davProp struct {
 	XMLName    xml.Name
-	Text       string    `xml:",chardata"`
-	Collection *struct{} `xml:"collection,omitempty"`
+	Text       string         `xml:",chardata"`
+	Collection *struct{}      `xml:"collection,omitempty"`
+	Entry      *davLockEntry  `xml:"lockentry,omitempty"`
+	Discovery  *davActiveLock `xml:"activelock,omitempty"`
 }
 type davProps struct {
 	Items []davProp `xml:",any"`
 }
 type davQuery struct {
+	locks   davLocks
+	device  string
 	XMLName xml.Name  `xml:"DAV: propfind"`
 	All     *struct{} `xml:"DAV: allprop"`
 	Names   *struct{} `xml:"DAV: propname"`
@@ -173,8 +210,8 @@ type davResponse struct {
 }
 
 func (q davQuery) response(name string, info mountInfo) davResponse {
-	u := url.URL{Path: path.Join("/dav", name)}
-	if info.IsDir() {
+	u := url.URL{Path: path.Clean(name)}
+	if info.IsDir() && u.Path != "/" {
 		u.Path += "/"
 	}
 	out := davResponse{Href: u.EscapedPath()}
@@ -184,7 +221,7 @@ func (q davQuery) response(name string, info mountInfo) davResponse {
 	if q.Prop != nil {
 		props = q.Prop.Items
 	} else {
-		names := []string{"displayname", "getlastmodified", "resourcetype"}
+		names := []string{"displayname", "getlastmodified", "resourcetype", "supportedlock", "lockdiscovery"}
 		if !info.IsDir() {
 			names = append(names, "getcontentlength", "getcontenttype", "getetag")
 		}
@@ -217,6 +254,17 @@ func (q davQuery) response(name string, info mountInfo) davResponse {
 				if info.IsDir() {
 					item.Collection = &struct{}{}
 				}
+			case "supportedlock":
+				if !info.IsDir() && info.Mode()&0200 != 0 {
+					item.Entry = &davLockEntry{}
+				}
+			case "lockdiscovery":
+				if !info.IsDir() && len(q.locks) != 0 {
+					vid, p := mountPath(name)
+					if l, ok := q.locks[davKey(vid, p)]; ok {
+						item.Discovery = l.active(q.device, time.Until(l.until))
+					}
+				}
 			default:
 				supported = false
 			}
@@ -224,8 +272,7 @@ func (q davQuery) response(name string, info mountInfo) davResponse {
 			supported = false
 		}
 		if q.Names != nil {
-			item.Text = ""
-			item.Collection = nil
+			item = davProp{XMLName: item.XMLName}
 		}
 		if supported {
 			ok.Props.Items = append(ok.Props.Items, item)
@@ -242,24 +289,34 @@ func (q davQuery) response(name string, info mountInfo) davResponse {
 	return out
 }
 
-func (m mount) propfind(w http.ResponseWriter, r *http.Request, name string) {
-	depth := r.Header.Get("Depth")
-	require(depth == "" || depth == "1" || depth == "0", 403, "Use Depth 0 or 1")
+func davXMLBody(w http.ResponseWriter, r *http.Request) []byte {
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(30 * time.Second))
 	defer controller.SetReadDeadline(time.Time{})
 	body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	require(e == nil, 400, "Invalid property request")
-	var q davQuery
+	require(e == nil, 400, "Invalid WebDAV request body")
+	return body
+}
+
+func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device string) {
+	depth := r.Header.Get("Depth")
+	require(depth == "" || depth == "1" || depth == "0", 403, "Use Depth 0 or 1")
+	body := davXMLBody(w, r)
+	q := davQuery{device: device}
+	discover := true
 	if len(bytes.TrimSpace(body)) != 0 {
 		require(xml.Unmarshal(body, &q) == nil, 400, "Invalid property request")
 		props := q.Include.Items
 		if q.Prop != nil {
 			props = q.Prop.Items
+			discover = false
 		}
 		require(len(props) <= 64, 400, "Request up to 64 properties")
 		for _, p := range props {
 			require(len(p.XMLName.Space)+len(p.XMLName.Local) <= 512, 400, "Property name too long")
+			if p.XMLName == (xml.Name{Space: "DAV:", Local: "lockdiscovery"}) {
+				discover = true
+			}
 		}
 	}
 	select {
@@ -269,6 +326,9 @@ func (m mount) propfind(w http.ResponseWriter, r *http.Request, name string) {
 		fail(503, "Too many active listings")
 	}
 	info, children := m.list(r.Context(), name, depth != "0")
+	if discover && q.Names == nil && (!info.IsDir() || len(children) > 0) {
+		q.locks = m.s.listDAVLocks(name, info.IsDir())
+	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	w.WriteHeader(207)
 	enc := xml.NewEncoder(w)

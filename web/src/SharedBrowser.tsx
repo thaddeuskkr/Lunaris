@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
     api,
+    localTime,
     base,
     download,
     isRaw,
@@ -114,7 +115,7 @@ function position(info: GuestInfo): Position {
 
 export function SharedBrowser(props: Props) {
     const { workspace, profile, apiPath } = props;
-    const submissions = useSubmissions(apiPath, profile.uploadRetries);
+    const submissions = useSubmissions(apiPath, profile);
     const [version, refresh] = useState(0);
     const [fromLibrary] = useState<string | undefined>(() => {
         const params = new URLSearchParams(location.hash.slice(1));
@@ -634,7 +635,7 @@ function SharedFiles({
             {...trigger('item', 'actions:' + it.ID, () => choose(it))}
         />
     );
-    const canDelete = (it: Item) => !!(it.shareRights! & 8) && (account || !it.Dir);
+    const canDelete = (it: Item) => !it.WebDAVLocked && !!(it.shareRights! & 8) && (account || !it.Dir);
     const menuItem = target ?? root;
     const actions: FileAction[] =
         popup.value?.type === 'sort'
@@ -696,13 +697,16 @@ function SharedFiles({
                         'Replace file',
                         FileUp,
                         () => runAction('replace', menuItem),
-                        account && !menuItem.Dir && !!(menuItem.shareRights! & direct.edit),
+                        account &&
+                            !menuItem.WebDAVLocked &&
+                            !menuItem.Dir &&
+                            !!(menuItem.shareRights! & direct.edit),
                     ],
                     [
                         'Move or rename',
                         FolderInput,
                         () => runAction('move', menuItem),
-                        account && !!(menuItem.shareRights! & direct.move),
+                        account && !menuItem.WebDAVLocked && !!(menuItem.shareRights! & direct.move),
                     ],
                     [
                         'Share',
@@ -777,7 +781,8 @@ function SharedFiles({
             } else if (selected.length === 1) {
                 const it = selected[0];
                 if (k === 'delete' && canDelete(it)) runAction('delete', it);
-                if (k === 'f2' && account && it.shareRights! & direct.move) runAction('move', it);
+                if (k === 'f2' && account && !it.WebDAVLocked && it.shareRights! & direct.move)
+                    runAction('move', it);
                 if (k === 'enter' && !(e.target as Element).closest('button,a')) open(it);
             }
         }
@@ -788,9 +793,7 @@ function SharedFiles({
         <>
             <h3 className="location">{account ? 'Your access' : 'Public link'}</h3>
             <p>{available.join(' · ')}</p>
-            {!!info.expires && (
-                <p className="muted">Expires {new Date(info.expires * 1000).toLocaleString()}</p>
-            )}
+            {!!info.expires && <p className="muted">Expires {localTime.format(info.expires * 1000)}</p>}
             {page?.review && <p>Review changes are visible to the sender.</p>}
         </>
     );
@@ -829,6 +832,13 @@ function SharedFiles({
             <ViewerLayer>
                 {preview && (
                     <Viewer
+                        watchLocks={
+                            !!profile.protocols?.webdav &&
+                            !!(
+                                preview.shareRights! &
+                                (account ? direct.edit | direct.move | direct.delete : guest.delete)
+                            )
+                        }
                         file={preview}
                         files={files}
                         index={index}
@@ -981,8 +991,8 @@ function SharedFiles({
                         <h2>{blind ? (upload ? 'Upload only' : 'Folder contents are hidden') : info.name}</h2>
                         {upload && (
                             <p>
-                                Drop files here or choose Upload. Only your submissions appear here. Matching
-                                names keep both copies.
+                                Drop files or choose Upload. Only your uploads appear here. Duplicate names
+                                keep both copies.
                             </p>
                         )}
                         {get && (

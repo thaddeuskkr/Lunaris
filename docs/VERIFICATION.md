@@ -67,6 +67,10 @@ Go test names below omit the `Test` prefix. Browser names refer to `web/*.test.m
 
 ## Optional integrations
 
+On macOS, run `LUNARIS_TEST_WEBDAV=1 go test -count=1 ./internal/server -run '^TestWebDAVMacOS$'`. The test uses `expect` and `mount_webdav` to mount an isolated loopback server at its root, restart Lunaris with a file open, check competing WebDAV and API writes and deletion, edit and replace the file, rename it, read it back, delete it and unmount.
+
+After building Lunaris, run `(cd web && node webdav-locks.test.mjs)` to check root and single-drive addresses, preservation across abrupt shutdown, lock changes in list and grid views, upload conflicts, live preview expiry and preserving a draft when a lock arrives during editing.
+
 With a local OpenSSH client, run `LUNARIS_TEST_OPENSSH=1 go test -count=1 ./internal/server -run '^TestMountOpenSSH$'`. This creates an isolated SFTP listener. See [protocol limits](PROTOCOLS.md) for client compatibility.
 
 With trusted FFmpeg, FFprobe and ExifTool installed, run `go test -v ./internal/server -run '^TestMediaOptionalTools$'` and `(cd web && MEDIA_TOOLS_TEST=1 node media.test.mjs)`. See [media processing](MEDIA.md) for formats and limits.

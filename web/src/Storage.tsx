@@ -3,7 +3,7 @@ import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { Progress, Button, ProgressRing, Select } from './controls';
-import { pollResource, bytes, type Volume } from './api';
+import { pollResource, params, bytes, type Volume } from './api';
 
 const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
 
@@ -124,9 +124,7 @@ export function PrivateLocation({
             <small id="private-hint">
                 {account ? (
                     <>
-                        {value
-                            ? 'This account keeps its own location when the default changes.'
-                            : 'This account follows the default location.'}
+                        {value ? 'This location overrides the default.' : 'Uses the default location.'}
                         {fallback && (
                             <span className="block">
                                 Default · <b>{fallback}</b>
@@ -139,10 +137,7 @@ export function PrivateLocation({
                         Lunaris creates a folder per account under <code>.lunaris-homes</code>.
                     </>
                 ) : (
-                    <>
-                        Changing this directory moves all private drives that use the default. Set exceptions
-                        under Users.
-                    </>
+                    <>Moves all private drives using the default. Set exceptions under Users.</>
                 )}
                 {boundary && !account && (
                     <span className="block">
@@ -154,15 +149,29 @@ export function PrivateLocation({
     );
 }
 
-type Usage = { reserved: number; used: number; total: number; limit: number; available?: number };
+type Usage = {
+    reserved: number;
+    used: number;
+    total: number;
+    limit: number;
+    available?: number;
+    volume?: string;
+};
 
-export function useStorageUsage(version: number, limit: number, active: boolean) {
-    const [usage, set] = useState<Usage | null>();
+export function useStorageUsage(version: number, limit: number, active: boolean, volume?: Volume) {
+    const shared = !limit && volume && !volume.Personal && volume.Rights & 1 ? volume.ID : '';
+    const [result, set] = useState<{ shared: string; usage: Usage | null }>();
     useEffect(() => {
         if (!active) return;
-        return pollResource<Usage>('/usage', 60000, set, () => set(null));
-    }, [version, limit, active]);
-    return usage;
+        const receive = (usage: Usage | null) => set({ shared, usage });
+        return pollResource<Usage>(
+            '/usage' + (shared ? params({ volume: shared }) : ''),
+            60000,
+            receive,
+            () => receive(null),
+        );
+    }, [version, limit, active, shared]);
+    return result?.shared === shared ? result.usage : undefined;
 }
 
 export function StorageUsage({
@@ -174,7 +183,9 @@ export function StorageUsage({
     usage: Usage | null | undefined;
     hint?: SidebarHint;
 }) {
-    const title = 'Storage';
+    const drive = usage?.volume && usage.volume === volume?.ID && !volume.Personal ? volume.Name : '';
+    const title = drive ? 'Storage · ' + drive : 'Storage';
+    const diskName = drive || 'Private files disk';
     const total = usage?.total ?? 0;
     let used: number | undefined;
     let disk = '';
@@ -207,13 +218,16 @@ export function StorageUsage({
                 ? 'Storage limit exceeded'
                 : 'Storage full'
             : '';
-    const details = [disk && 'Private files disk', disk, account, reserved].filter(Boolean).join('\n');
+    const details = [disk, account, reserved].filter(Boolean).join('\n');
     return (
         <div
             className="storage"
             data-level={level}
             {...(hint && {
-                ...hint(title, [details, quota, warning].filter(Boolean).join('\n')),
+                ...hint(
+                    title,
+                    [disk && !drive && diskName, details, quota, warning].filter(Boolean).join('\n'),
+                ),
                 tabIndex: 0,
                 role: 'group',
                 'aria-label': title,
@@ -223,20 +237,25 @@ export function StorageUsage({
             <div className="flex items-center">
                 <HardDrive />
                 {used !== undefined && <ProgressRing percent={percent} />}
-                <span>{title}</span>
+                <span
+                    className={drive ? 'truncate storage-drive' : 'truncate'}
+                    title={drive && !hint ? title : undefined}
+                >
+                    {title}
+                </span>
             </div>
             <div className="storage-info" id="storage-info">
                 <div>
                     {used !== undefined && (
                         <Progress
                             aria-label="Storage used"
-                            aria-valuetext={details}
+                            aria-valuetext={disk ? diskName + '\n' + details : details}
                             value={used}
                             max={total}
                         />
                     )}
                     {disk && (
-                        <small className="disk-space" title="Private files disk">
+                        <small className="disk-space" title={diskName}>
                             {disk}
                         </small>
                     )}

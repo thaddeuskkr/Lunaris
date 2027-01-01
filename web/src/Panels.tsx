@@ -7,7 +7,7 @@ import { RecentUploads } from './Activity';
 import { DriveRules, pathProblem, useDriveRules, type FolderRule } from './DriveRules';
 import { SharedDriveLinks } from './Links';
 import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
-import { SaveBar, useSaveNotice } from './SaveBar';
+import { focusField, SaveBar, useSaveNotice } from './SaveBar';
 import './admin.css';
 import { Button, LoadError, PasswordInput, Select } from './controls';
 import { useConfirmation } from './Confirmation';
@@ -867,9 +867,8 @@ function Permissions({
         <>
             <h2>Volume permissions</h2>
             <p className="muted my-2">
-                User and group grants combine. Move needs Write. Share needs List and Read and allows both
-                direct sharing and public links. With Write or Delete, a link owner can also let guests upload
-                or delete files.
+                Grants combine. Move requires Write. Direct and public sharing require Share, List and Read.
+                Write and Delete can extend to guests.
             </p>
             {controls}
             {(term || (filter && filter !== 'Changed')) && [...drafts.values()].some((d) => !d.saved) && (
@@ -1226,12 +1225,7 @@ function AdminSettings({
         requestAnimationFrame(() => {
             const details = page.current?.querySelector<HTMLDetailsElement>('.drive-rules');
             const field = details?.querySelectorAll<HTMLInputElement>('.rule-folder input')[index];
-            if (!details || !field) return;
-            details.dataset.restoreFocus = '';
-            details.open = true;
-            field.focus({ preventScroll: true });
-            field.scrollIntoView({ block: 'center' });
-            delete details.dataset.restoreFocus;
+            if (field) focusField(field, true);
         });
     }
     const removal = v ? 'Detach volume' : u ? 'Remove account' : 'Remove group';

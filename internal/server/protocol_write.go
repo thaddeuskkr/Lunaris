@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"hash"
 	"io"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -17,7 +16,7 @@ import (
 type mountWriteOptions struct {
 	create, truncate, exclusive, appendOnly, readable bool
 	size                                              int64 // -1 for streaming or SFTP
-	headers                                           http.Header
+	dav                                               *davRequest
 }
 
 // Never expose an open write at its destination. A transient reservation is
@@ -68,7 +67,7 @@ func (m mount) newWriter(ctx context.Context, name string, o mountWriteOptions) 
 		require(dir.IsDir(), 409, "Missing parent folder")
 		w.parent = linkIdentity(dir)
 		st := v.inspect(p, true)
-		davConditions(o.headers, st)
+		m.s.checkMountedWrite(o.dav, u, v, p, st)
 		w.reserved = max(o.size, 0)
 		if st != nil {
 			require(!o.exclusive, 412, "File already exists")
@@ -216,6 +215,7 @@ func (w *mountWriter) publish() os.FileInfo {
 		v := w.access(u, j.Volume, j.Path, w.rights)
 		require(u.ID == j.UID && linkIdentity(v.inspect(parent(j.Path), false)) == w.parent, 409, "Destination changed")
 		st := v.inspect(j.Path, true)
+		v.davTokens = w.s.checkMountedWrite(w.dav, u, v, j.Path, st)
 		require(st == nil && w.original == "" || st != nil && linkIdentity(st) == w.original, 412, "Destination changed")
 		stage, e := v.Root.Lstat(j.part())
 		check(e)

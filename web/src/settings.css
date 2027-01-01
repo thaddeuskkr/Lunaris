@@ -23,6 +23,35 @@
     flex: none;
 }
 
+.upload-limits {
+    container-type: inline-size;
+    min-width: 0;
+}
+.upload-limits legend {
+    margin-bottom: var(--label-gap);
+    font-weight: var(--font-weight-semibold);
+}
+.upload-limits > div {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    align-items: end;
+    gap: var(--field-gap);
+}
+.upload-limits small {
+    margin-top: var(--label-gap);
+}
+@container (max-width: 37rem) {
+    .upload-limits > div {
+        grid-auto-flow: row;
+        gap: var(--label-gap);
+    }
+    .upload-limits label {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 5rem;
+        align-items: center;
+    }
+}
 .raw-limits {
     container-type: inline-size;
     display: flex;

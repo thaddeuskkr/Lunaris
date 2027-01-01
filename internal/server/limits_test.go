@@ -50,6 +50,42 @@ func (f *fixture) usage(used, limit int64) {
 	}
 }
 
+func TestUsageDisk(t *testing.T) {
+	f := setup(t)
+	admin := f.cookie
+	private := f.home()
+	shared := "usage?volume=" + f.vid
+	read := func(path string) object {
+		t.Helper()
+		var result object
+		check(json.Unmarshal(f.call("GET", path, nil, 200).Body.Bytes(), &result))
+		return result
+	}
+	if got := read(shared); got["volume"] != f.vid || got["available"] == nil {
+		t.Fatalf("shared disk missing: %+v", got)
+	}
+	if got := read("usage?volume=" + private); got["volume"] != nil || got["available"] == nil {
+		t.Fatalf("private disk mislabeled: %+v", got)
+	}
+	uid := f.post("admin/user", object{"name": "reader", "password": "reader password"})
+	member := f.call("POST", "login", object{"name": "reader", "password": "reader password"}, 200).Result().Cookies()[0].Value
+	f.cookie = member
+	f.call("GET", "usage?volume="+private, nil, 403)
+	f.call("GET", shared, nil, 403)
+	f.cookie = admin
+	f.call("POST", "admin/grant", object{"id": f.vid, "principal": uid, "rights": List}, 200)
+	f.cookie = member
+	if got := read(shared); got["volume"] != f.vid {
+		t.Fatalf("wrong disk: %+v", got)
+	}
+	f.cookie = admin
+	f.post("admin/user", object{"id": uid, "name": "reader", "storageLimit": 100})
+	f.cookie = member
+	if got := read(shared); got["total"] != float64(100) || got["available"] != nil || got["volume"] != nil {
+		t.Fatalf("account quota replaced by disk: %+v", got)
+	}
+}
+
 func TestSharedDriveDisplayName(t *testing.T) {
 	f := setup(t)
 	checkNames := func(want map[string]string) {

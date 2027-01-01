@@ -5,6 +5,7 @@ import { api, bytes, message, params, type Volume } from './api';
 import { Button, Icon, LoadError, loadingButton, Select } from './controls';
 import { watchJob, type Job } from './Jobs';
 import { useConfirmation } from './Confirmation';
+import type { Workspace } from './navigation';
 
 type Record = {
     id: string;
@@ -31,6 +32,7 @@ type Batch = { id: string; total: number; action: HistoryAction; ids?: Set<strin
 const canSelect = (item: Record) => item.restore || item.purge;
 type HistoryProps = {
     back: ReactNode;
+    link: Workspace['link'];
     volumes: Volume[];
     volume?: Volume;
     requested?: string;
@@ -113,6 +115,7 @@ export function DriveHistory(props: HistoryProps) {
 }
 
 function HistoryView({
+    link,
     previousActions,
     rememberActions,
     back,
@@ -804,8 +807,8 @@ function HistoryView({
                         )}
                         {!!page?.items.length && (
                             <small className="mt-4">
-                                If a file exists, Restore keeps both copies. Restore folders to an empty
-                                location with their original name.
+                                Restore keeps both files. Folders need their original name and an empty
+                                location.
                             </small>
                         )}
                     </>
@@ -822,12 +825,13 @@ function HistoryView({
                             <>
                                 <h2>No drives are keeping history</h2>
                                 <p className="muted mt-2">
-                                    To keep deleted files and previous versions in Private files, open
-                                    Settings → My account and expand Drive rules.
+                                    <a className="text-link underline" {...link('private-files')}>
+                                        Set retention for Private files
+                                    </a>
                                 </p>
                                 <p className="muted mt-2">
                                     {admin
-                                        ? 'For a shared drive, open Administration → Volumes, choose a drive and expand Drive rules.'
+                                        ? 'Shared drives use Administration → Volumes → Drive rules.'
                                         : 'Ask an administrator to enable retention on a shared drive.'}
                                 </p>
                             </>

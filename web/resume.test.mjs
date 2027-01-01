@@ -62,6 +62,33 @@ await exercise('resume', async ({ p, api, vid, url, storage, shot }) => {
     await shot(p, 'done');
 });
 
+await exercise('cancelled elsewhere', async ({ p, url, api, vid }) => {
+    const buffer = Buffer.from('saved');
+    const path = 'removed.txt';
+    const { id } = await api('uploads', {
+        volume: vid,
+        path,
+        size: buffer.length,
+        chunk: 1048576,
+        hashes: [createHash('sha256').update(buffer).digest('hex')],
+        policy: 'fail',
+    });
+    await p.goto(url + '/transfers');
+    const picker = p.locator('.pick input');
+    await picker.waitFor({ state: 'attached' });
+    // Another tab removed the job after history was loaded.
+    await api('uploads/cancel', { ids: [id] });
+    await picker.setInputFiles({ name: path, mimeType: 'text/plain', buffer });
+    await p
+        .locator('.transfer-row')
+        .getByText(/Saved upload unavailable/)
+        .waitFor();
+    assert.equal(await p.getByText('Choose original file').count(), 0);
+    await p.getByRole('button', { name: 'Dismiss upload', exact: true }).click();
+    await p.locator('.transfer-row').waitFor({ state: 'hidden' });
+    assert.deepEqual(await api('uploads'), []);
+});
+
 await exercise('resume-repeated', async ({ p, url, api, vid, storage }) => {
     const block = randomBytes(1048576);
     const parts = [block, block, randomBytes(313)];

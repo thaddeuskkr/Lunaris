@@ -96,6 +96,13 @@ func (b shareBrowser) rights(p string) int {
 	return b.link.permissions & guestPermissions(v, true)
 }
 
+func (b shareBrowser) canChangeFile(rights int) bool {
+	if b.link.direct != 0 {
+		return rights&(directEdit|directDelete|directMove) != 0
+	}
+	return rights&guestDelete != 0
+}
+
 // A browser download streams straight to the save destination. Pin the
 // shared folder before inspecting members so ZIP names are share-relative.
 func (s *Server) downloadSharedSelection(w http.ResponseWriter, r *http.Request, u user) {
@@ -172,6 +179,11 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 			return
 		}
 		require(!st.IsDir(), 400, "Select a file")
+		if action == "lock" {
+			require(b.canChangeFile(b.rights(p)), 403, "Permission denied")
+			respond(w, object{"expires": s.davLockExpiry(v, p)})
+			return
+		}
 		// A preview-only link must use the exact same limited or watermarked
 		// representation as a guest. Never expose source metadata or derivatives.
 		require(b.link.permissions&guestGet != 0, 403, "Download permission required")
@@ -185,7 +197,11 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 			data := textWindow(v, p, st, limit)
 			require(validText(data), 415, "This file is not UTF-8 text.")
 			editable := b.link.direct != 0 && b.rights(p)&directEdit != 0 && st.Size() <= limit
-			respond(w, object{"revision": textVersion(v, p, st, data), "text": string(data), "size": st.Size(), "truncated": st.Size() > limit, "editable": editable, "warning": "Saving changes the original for everyone."})
+			var expires int64
+			if editable {
+				expires = s.davLockExpiry(v, p)
+			}
+			respond(w, object{"revision": textVersion(v, p, st, data), "text": string(data), "size": st.Size(), "truncated": st.Size() > limit, "editable": editable && expires == 0, "webdavLocked": expires != 0, "webdavLockExpires": expires, "warning": "Saving changes the original for everyone."})
 		case "playlist":
 			aliases := make(map[string]string, len(b.members))
 			for alias, f := range b.members {
@@ -310,6 +326,9 @@ func (s *Server) shareListing(w http.ResponseWriter, r *http.Request, b shareBro
 	for i, it := range files {
 		out := &page[i]
 		out.Rights = b.rights(it.Path)
+		if b.canChangeFile(out.Rights) {
+			s.markDAVLock(out, v, it.Path)
+		}
 		out.Photo, out.Marks = it.Photo, it.Marks
 		if b.link.permissions&guestGet != 0 {
 			out.Captured = it.Captured

@@ -9,7 +9,16 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 
-export async function exercise(name, fn) {
+export async function setUploadConcurrency(api, values) {
+    const { settings } = await api('admin/settings');
+    await api(
+        'admin/settings',
+        { ...settings, UploadConcurrency: { ...settings.UploadConcurrency, ...values } },
+        'PUT',
+    );
+}
+
+export async function exercise(name, fn, { webdav = false } = {}) {
     const tmp = await mkdtemp(join(tmpdir(), 'lunaris-' + name + '-'));
     const storage = join(tmp, 'data-drive'),
         other = join(tmp, 'second-drive');
@@ -34,7 +43,7 @@ export async function exercise(name, fn) {
                     LUNARIS_DATA_DIR: join(tmp, 'data'),
                     LUNARIS_STORAGE_BASE: tmp,
                     LUNARIS_SFTP_LISTEN: '',
-                    LUNARIS_WEBDAV: '',
+                    LUNARIS_WEBDAV: webdav ? '1' : '',
                     LUNARIS_EVENT_HOOK: '',
                 },
                 stdio: ['ignore', 'ignore', 'pipe'],

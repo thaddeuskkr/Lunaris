@@ -144,6 +144,12 @@ func (s *Server) guestRoutes() {
 		})
 	}
 	s.sharedReadRoutes(publicBase, route)
+	route("GET "+publicBase+"/lock", guestRead|guestDelete, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
+		g.target(r.URL.Query().Get("path"), func(v volume, p string, st fs.FileInfo) {
+			require(st.Mode().IsRegular(), 400, "Select a file")
+			respond(w, object{"expires": s.davLockExpiry(v, p)})
+		})
+	})
 	route(namedPublicDownload, guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {
 		rel := publicFilePath(r)
 		if !g.info.IsDir() {
@@ -186,6 +192,12 @@ func (s *Server) sharedReadRoutes(base string, route func(string, int, func(http
 		}
 		if !g.info.IsDir() {
 			metadata["size"] = g.info.Size()
+			if g.link.permissions&guestDelete != 0 {
+				if expires := s.davLockExpiry(g.drive, g.root); expires != 0 {
+					metadata["webdavLocked"] = true
+					metadata["webdavLockExpires"] = expires
+				}
+			}
 			if token := r.PathValue("token"); token != "" && !strings.HasPrefix(token, "saved-") && g.link.permissions&guestGet != 0 {
 				metadata["downloadUrl"] = publicDownloadURL(r, token, g.root)
 			}
@@ -199,12 +211,12 @@ func (s *Server) sharedReadRoutes(base string, route func(string, int, func(http
 		p := r.URL.Query().Get("path")
 		if st := v.inspect(p, false); !st.IsDir() {
 			files := []item{liveItem(p, st)}
-			s.guestMarkings(r, g, files)
+			s.guestFileDetails(r, g, files)
 			respond(w, object{"item": files[0]})
 			return
 		}
 		page, total, cursor := v.listPage(r, p, "", false, nil)
-		s.guestMarkings(r, g, page)
+		s.guestFileDetails(r, g, page)
 		respond(w, object{"items": page, "total": total, "cursor": cursor})
 	})
 	route("GET "+base+"/download", guestGet, func(w http.ResponseWriter, r *http.Request, g guestTarget) {

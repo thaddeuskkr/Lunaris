@@ -56,7 +56,7 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
 | `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
 | `LUNARIS_PORTABLE_IDENTITIES` | Off | Set to `1` for storage that changes device or inode numbers between clean restarts. Read [Backup and restore](#backup-and-restore) first. |
-| `LUNARIS_WEBDAV` | Off | Set to `1` to serve [WebDAV](docs/PROTOCOLS.md) under `/dav/`. |
+| `LUNARIS_WEBDAV` | Off | Set to `1` to serve [WebDAV](docs/PROTOCOLS.md#webdav) at the site root (`/`). Use a File management app password to edit in Finder. [File locks](docs/PROTOCOLS.md#file-locks) survive restarts and apply to the web app, API and SFTP. |
 | `LUNARIS_DAV_PROXY` | Unset | One additional trusted proxy IP for forwarded HTTPS with WebDAV. |
 | `LUNARIS_SFTP_LISTEN` | Unset | Explicit SFTP listener address and port. Preserve the private host key in the data directory. |
 | `LUNARIS_MEDIA_TOOLS` | On when installed | Leave unset or use `1` or `true` to detect [FFmpeg, FFprobe and ExifTool](docs/MEDIA.md#optional-media-tools). Set to `0` or `false` to disable them. An explicitly empty value also disables them. |
@@ -267,7 +267,7 @@ Sharing emails show the sender’s photo when Lunaris can read it directly from 
 
 Sharing works when email is unavailable. Lunaris tries the servers in order and retries failed batches after roughly 1, 4 and 16 minutes. Check **Delivery queue** to retry failures. Turning notifications off clears outstanding mail.
 
-New public links for folders start with **Browse and preview** and **Download**. For individual previewable files, the defaults are **Preview** and **Download**. For files without a supported preview, explicitly grant **Download**. Legacy download-only links keep that access. Open **Settings → Sharing** at `/settings/sharing` to review your public links. Choose **Edit permissions** to change guest access without changing the URL.
+New public links for folders start with **Browse and preview** and **Download**. Choose **Upload only** to collect submissions without sharing existing files. Turning off browsing alone still allows folder downloads if **Download** is checked. For individual previewable files, the defaults are **Preview** and **Download**. For files without a supported preview, explicitly grant **Download**. Legacy download-only links keep that access. Open **Settings → Sharing** at `/settings/sharing` to review your public links. Choose **Edit permissions** to change guest access without changing the URL.
 
 | Permission | Guest access |
 | --- | --- |
@@ -281,7 +281,7 @@ Signed-in viewers can keep personal flags, colour labels and tags. When a drive 
 
 Uploading and deleting require the corresponding volume permissions on the sharer’s account. Guests who can browse may upload into subfolders. Without browsing, uploads go directly into the shared folder. Guest uploads count against the sharer’s account limit and the volume quota. If a guest upload is interrupted, select the same file and destination in the same browser within 24 hours. The browser keeps a separate resume key for each submission, including small and empty files. If the server finished before the connection dropped, it confirms the original upload without creating a second copy.
 
-Guests can cancel while the server is still registering an upload. If the connection drops before confirmation, reopen the same link in the same browser within 24 hours. After the link is unlocked, Lunaris retries the cancellation. Guest jobs and receipts expire after 24 hours of inactivity. Expiry removes unfinished data and leaves completed files in place.
+Guests can cancel any waiting or active upload. If the connection drops before confirmation, reopen the same link in the same browser within 24 hours. After the link is unlocked, Lunaris retries the cancellation. Guest jobs and receipts expire after 24 hours of inactivity. Expiry removes unfinished data and leaves completed files in place.
 
 The link symbol in Files and **Details** reflects your own active links, including applicable links to enclosing folders. Administrators can review and revoke shared-drive links across creators. Personal drive links remain private to their owners.
 
@@ -301,7 +301,7 @@ Set the **Default storage limit** under **Administration → Server → General*
 
 **Storage** in the sidebar shows your account usage and any pending upload reservations. What the bar and collapsed ring measure depends on your account limit.
 
-- **Unlimited** shows how much space is free on the disk holding **Private files**, even when you browse a shared drive. The filled portion represents space unavailable on that disk, including space used by other accounts and applications. Your account usage appears separately.
+- **Unlimited** shows free space on the selected shared drive’s disk when you have List access. Otherwise it shows the **Private files** disk. The meter includes space used by other accounts and applications. Your account usage appears separately.
 - **With a limit**, the meter shows your account usage plus the full size of pending uploads as a share of your limit.
 
 The meter refreshes after changes and every minute while the file browser is visible. It uses the app accent below 80%, turns amber at 80%, orange at 90% and red at 100%.
@@ -340,6 +340,12 @@ To change the directory, review the current and proposed paths, acknowledge the 
 Open **Administration → Server → General** to adjust the default storage limit or session lifetime for new sign-ins (1–8760 hours, default 168). Use **Administration → Appearance** for the shared style. The active browser refreshes after a save. Other open tabs check every 15 seconds while visible and when returning to the tab.
 
 **Automatic upload retries** under **Administration → Server → General** applies to signed-in uploads, public upload links and `lunarisctl`. Choose 0–10 retries after the initial attempt. The default is **6**. Set 0 for manual retries only. Each chunk gets its own limit across the entire attempt. Starting and verifying a file share a separate limit, including repairs when verification finds missing data. The browser also retries temporary failures while checking a batch before upload.
+
+**Upload concurrency** under **Administration → Server → General** controls the signed-in browser queue. By default each tab can hash two files, register two ahead, transfer four files in parallel and verify two. Choose **Off** for registration ahead to keep upcoming files local until a slot opens. More concurrency can help on high-latency connections. It also increases client memory use, server disk activity and pending storage reservations.
+
+Expand **Account and server limits** to change the default chunks per file, cap personal transfer settings and set the server-wide verification limit. The server accepts four simultaneous upload finishes by default, shared by signed-in users and guests. Lowering the limit lets active checks finish. The browser applies updated queue limits when it refreshes its settings. Registered files keep their place.
+
+Temporary caps preserve saved file and chunk counts when you edit other preferences. If concurrent administrator edits would put a default above its maximum, choose which pair to keep.
 
 **Inactive upload cleanup (days)** under **Administration → Server → General** controls how long signed-in users can resume unfinished uploads. The default is **7 days** since the last upload activity. Enter a whole number from 1 to 3,650, or 0 to disable cleanup. Shortening this period can make older paused uploads eligible on the next maintenance pass. Existing uploads without activity records get a full grace period when you upgrade. Guest uploads keep their separate 24-hour limit.
 
@@ -423,6 +429,8 @@ Uploads and managed downloads use the browser. Keep the tab open while transferr
 
 **Active** groups the current queue, failed transfers, incoming files and unfinished uploads. **History** shows completed downloads from this tab and recent uploads. Expand a file name to read the full path and exact size when available. Confirming upload cancellation discards pending chunks. Choose **Keep transfer** to leave the transfer untouched. **Show in folder** uses the completed upload’s actual destination. **Delete file** in upload history asks for confirmation and respects retention.
 
+The queue counts uploads that can resume after closing the tab. Paused files marked **Only in this tab** have no confirmed server record. If two uploads target the same path, resume or discard the earlier registered upload to let the next one start.
+
 Use **Search transfers** to filter both views by file name, path, drive or job reference. The counts show how many rows match in each view. Managed downloads also match the local name you chose when saving. Press / or Ctrl+K (⌘K on Mac) to focus search and Escape to clear it. Search covers this tab’s active transfers and completed downloads, plus resumable uploads and recent upload history (up to 500 upload records per writable volume). Filtering keeps transfers running.
 
 With multiple active transfers, **Pause all** pauses running and queued files, **Resume all** continues paused files and **Retry all** retries failed files that still have a source. **Cancel all** asks before discarding unfinished transfers in this tab. Under **Unfinished uploads**, use **Cancel upload** beside **Resume** for one file. To cancel several, open the section’s actions menu and choose **Cancel waiting uploads**. This separately discards saved chunks for uploads waiting for their original files, which may be in use on another device. When you search, bulk actions show how many matching transfers they affect. Completed files are kept.
@@ -431,9 +439,15 @@ If you close the tab or lose the connection during cancellation, reopen Lunaris 
 
 The server records up to 1,000 cancellations at a time and releases their storage reservations immediately. It retries cleanup of busy files during maintenance or after a restart. Files that finished before cancellation are kept.
 
-Lunaris checks for inactive uploads on startup and about once a minute. Resuming, uploading chunks and requesting verification renew the activity timer. The browser also renews a saved upload while checking the original file. Opening the history has no effect on the timer. Cleanup skips active writes, verification and publication. It releases reserved storage and removes only the partial upload. Completed files follow their own expiry settings.
+Lunaris checks for inactive uploads on startup and about once a minute. Resuming, uploading chunks and requesting verification renew the activity timer. The browser also renews a signed-in upload while checking the original file or waiting for a transfer slot. Opening the history has no effect on the timer. Cleanup skips active writes, verification and publication. It releases reserved storage and removes only the partial upload. Completed files follow their own expiry settings.
 
-Choose **Settings → Transfer settings** under your name. Set name conflicts and expiry for your account. Expand **Advanced transfer settings** to change or reset file and chunk concurrency. New accounts transfer two files at a time with three chunks per file, skip identical files, keep both when different and never expire uploads. You can also choose to replace only newer or different files and opt into completion notifications and sound on this browser. If the browser has different settings from an earlier version, use **Load previous browser settings** to review them before saving. Changes to conflict handling and expiry apply to newly queued uploads.
+Choose **Settings → Transfer settings** under your name. Set name conflicts and expiry for your account. Expand **Advanced transfer settings** to change or reset file and chunk concurrency. Accounts without saved transfer settings follow the server defaults. The initial defaults transfer four files at a time with three chunks per file, skip identical files, keep both when different and never expire uploads. You can also choose to replace only newer or different files and opt into completion notifications and sound on this browser. If the browser has different settings from an earlier version, use **Load previous browser settings** to review them before saving. Changes to conflict handling and expiry apply to newly queued uploads.
+
+The browser hashes upcoming files while earlier uploads run, even with **Files in parallel** set to one. Signed-in transfers keep a limited number of hashes in memory. Guest uploads check, send and verify one file at each stage and register at most one file ahead. Checking a new file reserves no server space and adds nothing to uploaded bytes.
+
+While sending chunks, the browser can register upcoming files with the server. **Ready** means registration finished and the file is waiting for a transfer slot. Registration reserves space and counts toward any hourly upload limits. Pausing keeps the reservation for resume. Cancelling frees the space but still counts toward hourly limits. This also applies to guest reservations, which count against the link creator’s limits.
+
+Once the server confirms the last chunk, the browser can start the next file while the server verifies the previous one. Files targeting the same path wait for each other. If verification finds missing or damaged chunks, the browser retries those chunks within the existing transfer and retry limits. An upload completes only after the server confirms publication.
 
 Upload folders with the Upload menu or drop a directory. Dragging a folder preserves empty subdirectories where the browser supplies directory entries. The browser directory picker exposes files and their relative paths only.
 

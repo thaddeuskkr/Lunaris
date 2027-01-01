@@ -118,7 +118,9 @@ await exercise('sidebar', async ({ p, api, url, vid, shot, storage }) => {
     for (const area of ['Settings', 'Administration']) {
         await side.locator('.person').click();
         await p.getByRole('link', { name: area, exact: true }).click();
-        await p.locator('header strong').filter({ hasText: area }).waitFor();
+        if (area === 'Administration')
+            await p.getByRole('button', { name: 'Administration · Overview', exact: true }).waitFor();
+        else await p.locator('header strong').filter({ hasText: area }).waitFor();
         const direct = await p.locator('header').getByRole('link', { name: 'Back to files' }).boundingBox();
         assert(direct.height >= 44 && direct.y >= 0 && direct.x >= 0);
         await p.getByLabel('Toggle sidebar').click();

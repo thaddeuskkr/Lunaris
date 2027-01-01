@@ -145,7 +145,8 @@ export function FileToolbar({
     useLayoutEffect(() => {
         const title = heading.current;
         if (!title || searching || parts.length !== 1) return;
-        const measure = () => setClipped(title.scrollWidth > title.clientWidth);
+        const measure = () =>
+            setClipped(title.scrollWidth > title.clientWidth || title.scrollHeight > title.clientHeight);
         measure();
         const observer = new ResizeObserver(measure);
         observer.observe(title);

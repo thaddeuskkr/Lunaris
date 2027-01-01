@@ -103,6 +103,8 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     await p.waitForURL(url + '/settings/private-files');
     await p.reload();
     await retention.waitFor();
+    await p.getByText(/Deletions are permanent/).waitFor();
+    await p.getByText('Keeps the chosen folder.').waitFor();
     assert.equal(await dedup.inputValue(), 'inherit');
     await chooseHardLinks();
     await shot(p, 'private-hard-links');
@@ -218,4 +220,22 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     await focused(accent);
     await dismiss();
     await focused(accent);
+
+    // A closed disclosure must open and focus the invalid field even with motion enabled.
+    await p.setViewportSize({ width: 375, height: 812 });
+    await p.goto(url + '/admin/sign-in');
+    await p.getByLabel('Enable OpenID Connect').check();
+    await p.locator('[name=issuer]').fill('https://id.example.com');
+    await p.locator('[name=client]').fill('files');
+    const disclosure = p.getByText('Claims and scopes', { exact: true });
+    await disclosure.click();
+    const scopes = p.locator('[name=scopes]');
+    await scopes.fill('profile');
+    await disclosure.click();
+    await scopes.waitFor({ state: 'hidden' });
+    await button('Save').click();
+    await p.locator('[name=scopes]:focus').waitFor();
+    const box = await scopes.boundingBox();
+    assert(box.y >= (await p.locator('.admin-page').boundingBox()).y);
+    assert(box.y + box.height <= (await bar.boundingBox()).y);
 });

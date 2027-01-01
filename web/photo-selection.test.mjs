@@ -30,7 +30,8 @@ await exercise('photo-selection', async ({ p, url, vid, storage, api, shot }) =>
     await p.goto(url + '/drive/' + vid);
     await open();
     assert.equal(await option('Picked').getAttribute('aria-description'), '203 photos');
-    assert(await option('Blue').isDisabled());
+    assert.equal(await option('Blue').count(), 0);
+    assert.match(await option('Green').innerText(), /Green\s*203/);
     await shot(p, 'desktop');
     await option('All items').click();
     await bar.getByText('207 selected', { exact: true }).waitFor();
@@ -43,7 +44,7 @@ await exercise('photo-selection', async ({ p, url, vid, storage, api, shot }) =>
     await bar.getByText(/4 outside this page/).waitFor();
     await button('Grid view').click();
     await open();
-    await panel.getByText('Choosing a group replaces your current selection.').waitFor();
+    await panel.getByText('Replaces your selection.').waitFor();
     await option('Red').click();
     await bar.locator('.selection-origin').getByText('Red').waitFor();
     await bar.getByText('2 selected', { exact: true }).waitFor();

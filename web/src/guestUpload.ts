@@ -7,6 +7,7 @@ import {
 } from './cancellationStorage';
 import { digest, hexBytes, putChunk, uploadChunk, uploadParts } from './engine';
 import { fileDeadline, retries, withDeadline } from './transferRetry';
+import type { TransferSlots } from './transferSlots';
 
 type Status = { id: string; state: string; missing: number[] };
 const memory = new Map<string, string>();
@@ -74,13 +75,14 @@ export async function recoverGuestCancellations(base: string) {
     await Promise.all(entries.map((entry) => recoverGuestCancellation(base, prefix, entry)));
 }
 
-export async function submitGuest(
+// Only read the source here. A previous submission may still own the
+// receipt for this same file, so wait for it before recovering or registering.
+export async function prepareGuest(
     base: string,
     path: string,
     file: File,
     signal: AbortSignal,
     progress: (s: string) => void,
-    limit = 6,
 ) {
     const query = params({ path, name: file.name });
     const chunk = uploadChunk(file.size);
@@ -90,6 +92,19 @@ export async function submitGuest(
     );
     const key = 'guest-upload:' + (await digest(JSON.stringify([base, query, file.size, hashes])));
     const prefix = await cancellationPrefix(base);
+    return { base, query, file, chunk, parts, hashes, key, prefix };
+}
+
+export async function submitGuest(
+    prepared: Awaited<ReturnType<typeof prepareGuest>>,
+    slots: TransferSlots,
+    signal: AbortSignal,
+    progress: (s: string, status?: 'Ready' | 'Uploading') => void,
+    limit: number,
+    chunks: number,
+) {
+    signal.throwIfAborted();
+    const { base, query, file, chunk, parts, hashes, key, prefix } = prepared;
     const entry = prefix + key;
     const published = await recoverGuestCancellation(base, prefix, entry);
     if (published) {
@@ -137,9 +152,19 @@ export async function submitGuest(
         const attempts = new Uint8Array(hashes.length);
         for (let pass = 0; job.state !== 'done'; pass++) {
             signal.throwIfAborted();
-            if (pass) await fileRetry.wait(new Error('Unable to verify the upload.'));
+            if (!pass) {
+                const waiting = slots.registered(signal);
+                if (waiting) {
+                    progress('', 'Ready');
+                    await waiting;
+                }
+            } else {
+                await slots.repair(signal, fileRetry.wait(new Error('Unable to verify the upload.')));
+            }
+            signal.throwIfAborted();
             let received = parts.received(job.missing);
-            const report = () => progress(bytes(received) + ' of ' + bytes(file.size) + ' saved');
+            const report = () =>
+                progress(bytes(received) + ' of ' + bytes(file.size) + ' saved', 'Uploading');
             report();
             // Stop assigning work after the first failure. A sibling PUT
             // may still commit, so let it finish and preserve its offset.
@@ -161,8 +186,10 @@ export async function submitGuest(
             const stop = (error: unknown) => {
                 failure ??= { error };
             };
-            await Promise.all([worker().catch(stop), worker().catch(stop)]);
+            await Promise.all(Array.from({ length: chunks }, () => worker().catch(stop)));
             if (failure) throw failure.error;
+            await slots.move(signal, 'verify');
+            signal.throwIfAborted();
             progress('Verifying file…');
             job = await fileRetry.run(() =>
                 withDeadline(signal, timeout, (attempt) =>

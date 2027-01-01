@@ -167,6 +167,7 @@ func (s *Server) authRoutes() {
 		s.accountProfile(&u)
 		c := s.settings.Load()
 		result := object{"user": u, "setup": c.Revision == 0, "revision": c.Revision, "oidc": c.OIDC.Issuer != "", "providerName": c.OIDC.Name, "only": c.OIDC.Only, "redirect": c.OIDC.Redirect, "appearance": c.Appearance, "uploadRetries": c.UploadRetries}
+		result["uploadConcurrency"] = c.UploadConcurrency
 		if commit != "" {
 			result["buildCommit"] = commit
 		}

@@ -9,6 +9,7 @@ import (
 type deviceGrant struct {
 	id, volume string
 	readonly   bool
+	expires    int64
 }
 
 func (g deviceGrant) filter(volumes []volume) []volume {
@@ -36,7 +37,7 @@ func deviceEndpoint(r *http.Request) bool {
 	switch r.Pattern {
 	case "GET /api/v1/me", "GET /api/v1/index", "GET /api/v1/size", "GET /api/v1/usage",
 		"GET /api/v1/files", "POST /api/v1/files", "GET /api/v1/files/{id}",
-		"GET /api/v1/files/{id}/entries", "GET /api/v1/files/{id}/text",
+		"GET /api/v1/files/{id}/entries", "GET /api/v1/files/{id}/text", "GET /api/v1/files/{id}/lock",
 		"GET /api/v1/files/{id}/playlist", "GET /api/v1/files/{id}/metadata",
 		"GET /api/v1/files/{id}/histogram", "GET /api/v1/files/{id}/thumbnail",
 		"GET /api/v1/files/{id}/waveform", "GET /api/v1/files/{id}/stream",
@@ -56,9 +57,9 @@ func (s *Server) deviceUser(secret string) (u user) {
 	}
 	var grant deviceGrant
 	var last int64
-	if !scanOptional(s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL,d.id,coalesce(d.vid,''),d.readonly,d.lastused
+	if !scanOptional(s.db.QueryRow(`SELECT u.id,u.name,u.admin,u.subject IS NOT NULL,d.id,coalesce(d.vid,''),d.readonly,d.expires,d.lastused
  FROM app_passwords d JOIN users u ON u.id=d.uid
- WHERE d.secret=? AND (d.expires=0 OR d.expires>?) AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(secret), now(), s.settings.Load().OIDC.Only), &u.ID, &u.Name, &u.Admin, &u.OIDC, &grant.id, &grant.volume, &grant.readonly, &last) {
+ WHERE d.secret=? AND (d.expires=0 OR d.expires>?) AND u.disabled=0 AND (?=0 OR u.subject IS NOT NULL)`, digest(secret), now(), s.settings.Load().OIDC.Only), &u.ID, &u.Name, &u.Admin, &u.OIDC, &grant.id, &grant.volume, &grant.readonly, &grant.expires, &last) {
 		return user{}
 	}
 	u.device = &grant

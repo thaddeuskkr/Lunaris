@@ -121,6 +121,7 @@ export function FileSelect({
         () => Object.entries(choices?.tags ?? {}).sort(([a], [b]) => a.localeCompare(b)),
         [choices],
     );
+    const markedColours = colours.filter((colour) => choices?.colours[colour]);
     const text = tag.trim();
     const term = text.toLowerCase();
     const shown = term ? tags.filter(([name]) => name.toLowerCase().includes(term)) : tags;
@@ -166,9 +167,9 @@ export function FileSelect({
                                 : 'This folder is empty.'
                             : searching
                               ? 'Across all search results'
-                              : 'In this folder, across all pages')}
+                              : 'All pages in this folder')}
                 </small>
-                {replacing && !progress && <small>Choosing a group replaces your current selection.</small>}
+                {replacing && !progress && <small>Replaces your selection.</small>}
                 <div className="mark-choices all-items">
                     <button
                         disabled={!!progress || !total}
@@ -218,68 +219,86 @@ export function FileSelect({
                                 </div>
                             </>
                         )}
-                        <h3>Colour</h3>
-                        <div className="mark-swatches" role="group" aria-label="Colour">
-                            {colours.map((value) => {
-                                const count = choices.colours[value] ?? 0;
-                                const label = value[0].toUpperCase() + value.slice(1);
-                                return (
-                                    <button
-                                        key={value}
-                                        disabled={!count}
-                                        title={label}
-                                        aria-label={label}
-                                        aria-description={describe(count)}
-                                        onClick={() => choose(label, count, { photoSelect: 'colour', value })}
+                        {markedColours.length > 0 && (
+                            <>
+                                <h3>Colour</h3>
+                                <div className="mark-choices" role="group" aria-label="Colour">
+                                    {markedColours.map((value) => {
+                                        const count = choices.colours[value];
+                                        const label = value[0].toUpperCase() + value.slice(1);
+                                        return (
+                                            <button
+                                                key={value}
+                                                aria-label={label}
+                                                aria-description={describe(count)}
+                                                onClick={() =>
+                                                    choose(label, count, { photoSelect: 'colour', value })
+                                                }
+                                            >
+                                                <span className="colour-dot" data-colour={value} />
+                                                {label}
+                                                <span>{count}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </>
+                        )}
+                        {tags.length > 0 && (
+                            <>
+                                <h3>Tags</h3>
+                                {tags.length > 6 && (
+                                    <form
+                                        onSubmit={(e) => {
+                                            e.preventDefault();
+                                            if (text)
+                                                choose('Tag · ' + text, undefined, {
+                                                    photoSelect: 'tag',
+                                                    value: text,
+                                                });
+                                        }}
                                     >
-                                        <span className="colour-dot" data-colour={value} />
-                                        {count}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        <h3>Tags</h3>
-                        {tags.length > 6 && (
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    if (text)
-                                        choose('Tag · ' + text, undefined, {
-                                            photoSelect: 'tag',
-                                            value: text,
-                                        });
-                                }}
-                            >
-                                <input
-                                    type="search"
-                                    value={tag}
-                                    onChange={(e) => setTag(e.target.value)}
-                                    aria-label="Find a tag"
-                                    placeholder="Find a tag"
-                                />
-                                <Icon type="submit" icon={Check} label="Select exact tag" disabled={!text} />
-                            </form>
+                                        <input
+                                            type="search"
+                                            value={tag}
+                                            onChange={(e) => setTag(e.target.value)}
+                                            aria-label="Find a tag"
+                                            placeholder="Find a tag"
+                                        />
+                                        <Icon
+                                            type="submit"
+                                            icon={Check}
+                                            label="Select exact tag"
+                                            disabled={!text}
+                                        />
+                                    </form>
+                                )}
+                                {choices.moreTags && (
+                                    <small>First 200 tags. Enter a full name for others.</small>
+                                )}
+                                <div className="mark-choices" role="group" aria-label="Tags">
+                                    {shown.map(([name, count]) => (
+                                        <button
+                                            key={name}
+                                            aria-label={name}
+                                            aria-description={describe(count)}
+                                            onClick={() =>
+                                                choose('Tag · ' + name, count, {
+                                                    photoSelect: 'tag',
+                                                    value: name,
+                                                })
+                                            }
+                                        >
+                                            <bdi>{name}</bdi>
+                                            <span>{count}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                                {!shown.length && !choices.moreTags && <small>No matching tags.</small>}
+                            </>
                         )}
-                        {choices.moreTags && (
-                            <small>Showing 200 tags. Enter a full tag name to select another.</small>
-                        )}
-                        <div className="mark-choices" role="group" aria-label="Tags">
-                            {shown.map(([name, count]) => (
-                                <button
-                                    key={name}
-                                    aria-label={name}
-                                    aria-description={describe(count)}
-                                    onClick={() =>
-                                        choose('Tag · ' + name, count, { photoSelect: 'tag', value: name })
-                                    }
-                                >
-                                    <bdi>{name}</bdi>
-                                    <span>{count}</span>
-                                </button>
-                            ))}
-                        </div>
-                        {!shown.length && !choices.moreTags && (
-                            <small>{text ? 'No matching tags.' : 'No tags in this view.'}</small>
+                        {!markedColours.length && !tags.length && (
+                            <small className="mt-3">No colours or tags.</small>
                         )}
                     </fieldset>
                 )}

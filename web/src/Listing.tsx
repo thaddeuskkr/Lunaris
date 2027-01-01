@@ -478,6 +478,7 @@ export function useFolderWatch(root: Root, now: Watched) {
                             Size,
                             Modified,
                             Dir,
+                            WebDAVLocked: !Dir && !!item.WebDAVLocked,
                             FolderSize: Dir ? itemSize(item) : undefined,
                         });
                     }

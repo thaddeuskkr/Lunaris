@@ -20,12 +20,13 @@ type conflictSide struct {
 	Modified int64 `json:"modified"`
 }
 type fileConflict struct {
-	Index    int          `json:"index"`
-	Incoming conflictSide `json:"incoming"`
-	Existing conflictSide `json:"existing"`
-	Replace  bool         `json:"replace"`
-	Pending  bool         `json:"pending"`
-	identity string
+	WebDAVLocked bool         `json:"webdavLocked,omitempty"`
+	Index        int          `json:"index"`
+	Incoming     conflictSide `json:"incoming"`
+	Existing     conflictSide `json:"existing"`
+	Replace      bool         `json:"replace"`
+	Pending      bool         `json:"pending"`
+	identity     string
 }
 type mutationPlan struct {
 	Proof     string         `json:"proof"`
@@ -126,7 +127,16 @@ func (s *Server) planFiles(w http.ResponseWriter, r *http.Request, u user) {
 	if cross {
 		to = s.access(u, op.ToVolume, Write)
 	}
-	respond(w, s.mutationPlan(r.Context(), u, v, to, op))
+	plan := s.mutationPlan(r.Context(), u, v, to, op)
+	// A transient lock must not invalidate the proof for Keep both or Skip.
+	// Recheck any requested replacement under the mutation lock.
+	for i := range plan.Conflicts {
+		c := &plan.Conflicts[i]
+		if c.Replace && s.davLocked(to, destinationFor(op, op.Paths[c.Index]), false) {
+			c.Replace, c.WebDAVLocked = false, true
+		}
+	}
+	respond(w, plan)
 }
 
 func (s *Server) mutationPlan(ctx context.Context, u user, v, to volume, op operation) mutationPlan {
@@ -251,6 +261,10 @@ func (s *Server) replaceItem(ctx context.Context, u user, from, to volume, p, ds
 	src, old := from.inspect(p, false), to.inspect(dst, false)
 	require(src.Mode().IsRegular() && old.Mode().IsRegular() && linkIdentity(old) == identity, 409, "Destination changed")
 	require(!os.SameFile(src, old), 409, "Choose a different destination")
+	s.guardDAV(to, dst, false)
+	if move {
+		s.guardDAV(from, p, false)
+	}
 	if from.ID == to.ID && move {
 		from.checkMove(p, dst)
 	}

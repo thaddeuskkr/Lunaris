@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { LockKeyhole } from 'lucide-react';
 import type { Item } from './api';
 
 type Marker = { start: number; end: number };
@@ -103,11 +104,11 @@ export function useListingHints(items: Item[]) {
 }
 
 export function FileLabel({
-    item: { Name, Dir },
+    item: { Name, Dir, WebDAVLocked },
     compact = false,
     hint,
 }: {
-    item: Pick<Item, 'Name' | 'Dir'>;
+    item: Pick<Item, 'Name' | 'Dir' | 'WebDAVLocked'>;
     compact?: boolean;
     hint?: NameHint;
 }) {
@@ -159,6 +160,13 @@ export function FileLabel({
                         <bdi>{Name.slice(split)}</bdi>
                     </span>
                 )
+            )}
+            {WebDAVLocked && (
+                <LockKeyhole
+                    className="ml-1 size-3.5 shrink-0 self-center muted"
+                    role="img"
+                    aria-label="Locked by WebDAV"
+                />
             )}
         </span>
     );

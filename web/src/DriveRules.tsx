@@ -404,7 +404,7 @@ export function DriveRules({
                     });
                 }}
             >
-                {inherited && <option value="inherit">Use server default · {options[inherited[key]]}</option>}
+                {inherited && <option value="inherit">Server default</option>}
                 {Object.entries(options).map(([value, label]) => (
                     <option key={value} value={value}>
                         {label}
@@ -420,9 +420,8 @@ export function DriveRules({
                 <fieldset className="stack mt-4" disabled={busy}>
                     {!users && !personal && (
                         <small>
-                            These defaults apply to all private drives, including those with a custom
-                            location. Owners can override them in Settings → Private files. Shared volumes
-                            have separate rules.
+                            Applies to all private drives. Owners can override these defaults in Private
+                            files.
                         </small>
                     )}
                     <h2>Trash and versions</h2>
@@ -437,11 +436,15 @@ export function DriveRules({
                             ),
                         })}
                     </label>
-                    <small>
-                        History takes space on this drive. Changing this period affects future changes only.
-                        {users
-                            ? ' Only the person who made a change and administrators with access can see it.'
-                            : ''}
+                    <small aria-live="polite">
+                        {draft.Retention
+                            ? (draft.Inherit?.Retention ? `Kept for ${draft.Retention} days. ` : '') +
+                              'History uses drive space.'
+                            : 'Deletions are permanent. No versions are saved.'}{' '}
+                        Applies to future changes only.
+                        {users &&
+                            draft.Retention > 0 &&
+                            ' Only the author and admins with access see history.'}
                     </small>
                     {users && (
                         <>
@@ -463,9 +466,8 @@ export function DriveRules({
                                 Share custom tags
                             </label>
                             <small>
-                                Readers can see shared markings. Writers can edit them. Switching keeps
-                                personal and shared markings separate. Tags embedded in a photo are always
-                                visible to readers.
+                                Readers see shared markings and embedded tags. Writers can edit shared
+                                markings. Personal markings stay separate.
                             </small>
                         </>
                     )}
@@ -492,13 +494,13 @@ export function DriveRules({
                                 <b>
                                     Editing a linked file in place outside Lunaris changes every linked copy.
                                 </b>{' '}
-                                Use only on drives managed by Lunaris. If cloning is unavailable, matching
-                                uploads by the same owner can share a hard link.
+                                Use only on Lunaris-managed drives. Same-owner duplicates can share a hard
+                                link when cloning is unavailable.
                             </>
                         ) : draft.Deduplication === 'disabled' ? (
-                            'Store a full copy of each duplicate. Lunaris can still skip uploading matching bytes.'
+                            'Stores full copies. Matching bytes can still be reused.'
                         ) : (
-                            'Clone matching files when the filesystem supports it. Otherwise, make a full copy. Each file can be edited independently.'
+                            'Clones when possible, otherwise copies. Files stay independent.'
                         )}
                         {rules.saved?.Deduplication === 'hardlink' && draft.Deduplication !== 'hardlink'
                             ? ' Existing hard links stay linked.'
@@ -513,7 +515,17 @@ export function DriveRules({
                         })}
                     </label>
                     <FoldingBar>
-                        {draft.Organize && <small>Dates use UTC when an upload starts.</small>}
+                        {draft.Inherit?.Organize ? (
+                            <small>
+                                {draft.Organize === 'day'
+                                    ? 'Adds year / month / day (UTC).'
+                                    : draft.Organize === 'month'
+                                      ? 'Adds year / month (UTC).'
+                                      : 'Keeps the chosen folder.'}
+                            </small>
+                        ) : (
+                            draft.Organize && <small>Uses the upload start date (UTC).</small>
+                        )}
                     </FoldingBar>
                     {users && (
                         <label className="check">
@@ -528,8 +540,7 @@ export function DriveRules({
                     <details>
                         <summary>Upload limits</summary>
                         <small className="mt-2">
-                            Leave fields empty for no limit. Guest uploads count toward the link owner’s
-                            limits.
+                            Blank means unlimited. Guest uploads count toward the link owner’s limits.
                         </small>
                         {inherited && (
                             <label className="check mt-2">
@@ -595,9 +606,8 @@ export function DriveRules({
                                 Hide dotfiles and dot folders from non-administrators
                             </label>
                             <small>
-                                Choose a folder or enter its path without the drive name. Rules can only
-                                narrow drive access. Each applies to the path and all its contents. If several
-                                rules match, only permissions allowed by all of them remain.
+                                Use drive-relative paths. Rules restrict a folder and its contents. All
+                                matching rules must allow access.
                             </small>
                             {folders.map((rule, i) => (
                                 <div className="stack border-t border-[var(--edge)] pt-3" key={i}>

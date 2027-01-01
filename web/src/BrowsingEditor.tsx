@@ -94,8 +94,8 @@ export function BrowsingEditor({
             <h2>File browsing defaults</h2>
             <small>
                 {defaults
-                    ? 'Choose only the settings you want to override. The rest follow changes to the inherited defaults.'
-                    : 'These choices follow your account across devices. Saved folder views and your Private files overrides take priority.'}
+                    ? 'Unchanged settings follow their defaults.'
+                    : 'Applies across devices. Saved folder views and Private files settings take priority.'}
             </small>
             <div className="field-pair">
                 <label>
@@ -138,10 +138,7 @@ export function BrowsingEditor({
                 </>
             ) : (
                 <>
-                    <small>
-                        Drive restrictions always apply. You can toggle hidden files and descriptions for this
-                        browser in View and sort.
-                    </small>
+                    <small>Use View and sort for this browser. Drive restrictions still apply.</small>
                     <h2>Folder filters</h2>
                     {filters}
                     <h2>List and grid</h2>

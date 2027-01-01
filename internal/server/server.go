@@ -70,6 +70,7 @@ type Server struct {
 	liveSlots                  chan struct{}
 	uploadBuffers              [8]uploadBuffer
 	verifySlots                chan struct{}
+	verifications              verificationPool
 	chunkWrites                sync.Map // chunkKey -> chan struct{}, closed when the PUT releases the chunk
 	jobs                       [256]sync.RWMutex
 	index                      fileIndex
@@ -384,6 +385,8 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 		})
 	}
 	s.mux.Handle("/", http.FileServerFS(ui))
+	// Recovered jobs and expiry must see the same locks as live clients.
+	s.loadDAVLocks()
 	s.recoverFileChanges()
 	s.startEventHook()
 	s.startIndex()
@@ -505,7 +508,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mux.ServeHTTP(w, r)
 		return
 	}
-	dav := s.protocols.dav && (r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/"))
+	dav := s.protocols.dav && davRoute(r)
+	if dav {
+		r.Pattern = "webdav"
+	}
 	r = s.withOrigin(r, dav)
 	if dav {
 		s.serveDAV(w, r)

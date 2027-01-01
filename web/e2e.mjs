@@ -1072,6 +1072,13 @@ async function checkSessionDialogs(p) {
     }
 }
 
+async function pickAdmin(p, name) {
+    await p.getByRole('button', { name: /^Administration · / }).click();
+    const menu = p.locator('.admin-popover');
+    await menu.getByRole('link', { name, exact: true }).click();
+    await menu.waitFor({ state: 'hidden' });
+}
+
 async function openAdministration(p) {
     await p.locator('.person').click();
     const menu = p.getByRole('navigation', { name: 'Account menu' });
@@ -1643,7 +1650,7 @@ async function checkStorageColours(p) {
     const colours = [];
     for (const used of [79, 80, 90, 100, 101]) {
         await p.route(
-            '**/api/v1/usage',
+            '**/api/v1/usage*',
             (route) => route.fulfill({ json: { used, total: 100, limit: 100, reserved: 0 } }),
             { times: 1 },
         );
@@ -1652,6 +1659,7 @@ async function checkStorageColours(p) {
             .locator('aside .storage')
             .getByText(used + ' B of 100 B used', { exact: true })
             .waitFor();
+        assert.equal(await p.locator('aside .storage .flex > span').innerText(), 'Storage');
         colours.push(await meter.evaluate((el) => getComputedStyle(el).accentColor));
     }
     assert.equal(new Set(colours.slice(0, 4)).size, 4);
@@ -1705,7 +1713,7 @@ async function checkCollapsedSidebar(p) {
     await p.keyboard.press('Tab');
     await tip.getByText('Favourites', { exact: true }).waitFor();
     await p.keyboard.press('Tab');
-    await tip.getByText('Storage', { exact: true }).waitFor();
+    await tip.getByText('Storage · Shared storage', { exact: true }).waitFor();
     await p.keyboard.press('Escape');
 }
 
@@ -1805,7 +1813,7 @@ async function checkBulkTransfers(p) {
         await route.fulfill({ status: 403, json: { error: 'Upload blocked' } }).catch(() => {});
     };
     await p.route(chunks, intercept);
-    await add(['match-1', 'match-2', 'other-1', 'other-2', 'other-3']);
+    await add(['match-1', 'match-2', 'other-1', 'other-2', 'other-3', 'other-4', 'other-5', 'other-6']);
     await p.locator('.toast').getByText('Keep this tab open while uploading').waitFor();
     const warnsOnLeave = () =>
         p.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -1813,16 +1821,20 @@ async function checkBulkTransfers(p) {
     await openTransfers(p);
     await p
         .getByText(/Uploading ·/)
+        .nth(3)
+        .waitFor();
+    await p
+        .getByText(/Ready ·/)
         .nth(1)
         .waitFor();
-    await p.getByText('Queued · 7 B', { exact: true }).nth(2).waitFor();
+    await p.getByText('Queued · 7 B', { exact: true }).nth(1).waitFor();
     await screenshot(p, 'bulk-active');
     await button('Pause all').click();
     await p
         .getByText(/Paused ·/)
-        .nth(4)
+        .nth(7)
         .waitFor();
-    assert.equal((await uploads()).length, 2);
+    assert.equal((await uploads()).length, 6);
     release();
     await search.fill('match-');
     await button('Resume 2').click();
@@ -1835,7 +1847,7 @@ async function checkBulkTransfers(p) {
     await search.fill('');
     await p
         .getByText(/Paused ·/)
-        .nth(2)
+        .nth(5)
         .waitFor();
     await p.setViewportSize({ width: 375, height: 812 });
     await screenshot(p, 'bulk-mobile');
@@ -1847,7 +1859,7 @@ async function checkBulkTransfers(p) {
     await search.fill('match-');
     await button('Cancel 2').click();
     await button('Keep transfers').click();
-    assert.equal((await uploads()).length, 2);
+    assert.equal((await uploads()).length, 6);
     await p.route(
         '**/uploads/cancel',
         async (route) => {
@@ -1865,13 +1877,13 @@ async function checkBulkTransfers(p) {
         .getByRole('dialog')
         .getByText(/Could not cancel 1 of 2/)
         .waitFor();
-    assert.equal((await uploads()).length, 1);
+    assert.equal((await uploads()).length, 5);
     await button('Cancel transfers').click();
     await p.getByText('No matching transfers').waitFor();
     await search.fill('');
     await p
         .getByText(/Paused ·/)
-        .nth(2)
+        .nth(5)
         .waitFor();
     await button('Cancel all').click();
     await button('Cancel transfers').click();
@@ -1885,6 +1897,10 @@ async function checkBulkTransfers(p) {
     await blockedRows.nth(1).waitFor();
     await p.unroute(chunks, intercept);
     await p.reload();
+    const warning = p.getByText(/Uploads may still be running elsewhere/);
+    const firstWaiting = p.locator('.transfer-row').filter({ hasText: 'bulk-' }).first();
+    await warning.waitFor();
+    assert((await warning.boundingBox()).y < (await firstWaiting.boundingBox()).y);
     await button('Unfinished upload actions').click();
     await p.getByRole('menuitem', { name: 'Cancel waiting uploads' }).click();
     await button('Cancel uploads').click();
@@ -2120,9 +2136,9 @@ async function checkSaveBar(p) {
     await button('Discard').click();
     await count(0);
     assert.equal(await p.getByLabel('Application name').inputValue(), '');
-    await link('Server').click();
+    await pickAdmin(p, 'Server');
     assert.equal(await p.getByLabel('Default storage limit').inputValue(), 'unlimited');
-    await link('Appearance').click();
+    await pickAdmin(p, 'Appearance');
     assert.equal(await heading.inputValue(), 'Inter');
     await p.setViewportSize({ width: 1350, height: 840 });
     await chooseTheme(p, 'light');
@@ -2578,7 +2594,7 @@ async function checkAccount(admin) {
         await p.evaluate(() =>
             localStorage.setItem(
                 'lunaris-transfers',
-                JSON.stringify({ parallel: 4, chunks: 6, policy: 'replace', ttl: 86400 }),
+                JSON.stringify({ parallel: 5, chunks: 6, policy: 'replace', ttl: 86400 }),
             ),
         );
         await backToFiles(p);
@@ -2616,10 +2632,10 @@ async function checkAccount(admin) {
         await review.getByText('Save changes').click();
         await p.getByText('Settings saved').locator('svg').waitFor();
         await p.reload();
-        assert.equal(await p.getByLabel('Files in parallel').inputValue(), '4');
+        assert.equal(await p.getByLabel('Files in parallel').inputValue(), '5');
         await screenshot(p, 'personal-transfers');
         const me = async (page) => await (await page.request.get(url + '/api/v1/me')).json();
-        assert.equal((await me(admin)).preferences.transfers.parallel, 2);
+        assert.equal((await me(admin)).preferences.transfers.parallel, 4);
         assert.equal((await me(p)).preferences.transfers.chunks, 6);
         await p.getByRole('link', { name: 'Back to files' }).click();
         const upload = p.waitForRequest((r) => r.method() === 'POST' && r.url().endsWith('/uploads'));
@@ -2758,19 +2774,26 @@ try {
     await p.mouse.move(0, 0);
     const meter = () => p.locator('aside .storage progress');
     await meter().waitFor();
-    await p.locator('aside .storage').getByText('Storage', { exact: true }).waitFor();
+    await p.locator('aside .storage').getByText('Storage · Shared storage', { exact: true }).waitFor();
     const storagePanel = p.locator('aside .storage');
+    assert(await storagePanel.locator('.flex > span').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await storagePanel.getByText(/ free of /).waitFor();
-    assert.match(await meter().getAttribute('aria-valuetext'), /Private files disk/);
-    // The disk meter includes other users' files, even on a shared drive.
+    assert.match(await meter().getAttribute('aria-valuetext'), /Shared storage/);
+    // Disk usage includes other users' files. Account usage stays separate.
     for (const available of [0, 25]) {
         await p.route(
-            '**/api/v1/usage',
-            (route) => route.fulfill({ json: { used: 6, total: 100, available, limit: 0, reserved: 4 } }),
+            '**/api/v1/usage?volume=*',
+            (route) => {
+                const volume = new URL(route.request().url()).searchParams.get('volume');
+                return route.fulfill({
+                    json: { volume, used: 6, total: 100, available, limit: 0, reserved: 4 },
+                });
+            },
             { times: 1 },
         );
         await p.getByLabel('Refresh', { exact: true }).click();
         await storagePanel.getByText(available + ' B free of 100 B', { exact: true }).waitFor();
+        assert.equal(await storagePanel.locator('.flex > span').innerText(), 'Storage · Shared storage');
         await storagePanel.getByText('6 B used · No account limit', { exact: true }).waitFor();
         assert.equal(await meter().evaluate((el) => el.value), 100 - available);
         assert.equal(await storagePanel.getAttribute('data-level'), available === 0 ? 'full' : null);
@@ -2795,6 +2818,9 @@ try {
     assert.equal(await sidebar.getByRole('link', { name: 'Administration' }).count(), 0);
     await privateFiles.click();
     await p.getByText('This folder is empty', { exact: true }).waitFor();
+    await storagePanel.getByText(/ free of /).waitFor();
+    assert.equal(await storagePanel.locator('.flex > span').innerText(), 'Storage');
+    assert.match(await meter().getAttribute('aria-valuetext'), /Private files disk/);
     await p.getByLabel('Search files').fill('Notes');
     await p
         .getByRole('navigation', { name: 'Folder path' })
@@ -2802,6 +2828,7 @@ try {
         .click();
     await shared.click();
     await p.getByLabel('Select Documents', { exact: true }).waitFor();
+    await storagePanel.getByText('Storage · Shared storage', { exact: true }).waitFor();
     await p.mouse.move(0, 0);
     await screenshot(p, 'desktop');
     const navBox = await p.locator('aside').boundingBox();
@@ -3242,16 +3269,19 @@ try {
     await p.locator('.filename', { hasText: 'test.bin' }).waitFor();
     await p.getByLabel('Toggle sidebar').click();
     await openAdministration(p);
-    await link('Volumes').click();
+    await pickAdmin(p, 'Volumes');
     await p.locator('.admin-list strong', { hasText: 'Shared storage' }).click();
     await p.getByRole('button', { name: 'Access', exact: true }).click();
     await p.getByText('Volume permissions').waitFor();
-    await link('Appearance').click();
+    await pickAdmin(p, 'Appearance');
     await p.getByLabel('Heading font', { exact: true }).waitFor();
     assert.equal(await headingFont.inputValue(), 'Fraunces');
     await checkPreviewSpacing();
     await screenshot(p, 'settings-mobile');
-    await checkMobileTabs(p.locator('.admin-tabs a'), 10);
+    await p.getByRole('button', { name: /^Administration · / }).click();
+    await checkMobileTabs(p.locator('.admin-popover a'), 10);
+    await p.keyboard.press('Escape');
+    await p.locator('.admin-popover').waitFor({ state: 'hidden' });
     assert.equal(await p.locator('.settings-nav').count(), 0);
     const opacity = p.getByRole('slider', { name: 'Workspace opacity', exact: true });
     const before = Number(await opacity.inputValue());

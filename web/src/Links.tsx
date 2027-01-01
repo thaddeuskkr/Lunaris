@@ -21,6 +21,7 @@ import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { ArrowLeft, Download, Link2, LockKeyhole, Share2, QrCode, Users } from 'lucide-react';
 import {
     api,
+    localTime,
     ApiError,
     base,
     download,
@@ -40,7 +41,7 @@ import { useConfirmation } from './Confirmation';
 import './guest.css';
 
 function expiry(value: number) {
-    return value ? 'Expires ' + new Date(value * 1000).toLocaleString() : 'No expiry';
+    return value ? 'Expires ' + localTime.format(value * 1000) : 'No expiry';
 }
 
 export function CopyDialog({ href, close }: { href: string; close: () => void }) {
@@ -221,8 +222,8 @@ export function AccessSummary({
                             ))}
                             {data.admin && (
                                 <small>
-                                    Drive grants combine across groups. Folder rules can restrict access.
-                                    Administrators have full access to shared drives.
+                                    Group grants combine. Folder rules can restrict access. Admins have full
+                                    shared drive access.
                                 </small>
                             )}
                         </details>
@@ -340,7 +341,19 @@ function Permissions({
     ];
     return (
         <fieldset className="guest-permissions">
-            <legend>Guest permissions</legend>
+            <legend>
+                Guest permissions
+                {folder && !selection && !!(available & guest.write) && (
+                    <Button
+                        tone="quiet"
+                        compact
+                        aria-pressed={value === guest.write}
+                        onClick={() => set(guest.write)}
+                    >
+                        Upload only
+                    </Button>
+                )}
+            </legend>
             {permissionNames(folder).map((name, i) => {
                 const bit = 1 << i;
                 if (selection && i >= 2) return null;
@@ -373,11 +386,6 @@ function Permissions({
             })}
             {!value ? (
                 <small>Select at least one action.</small>
-            ) : value === guest.write ? (
-                <small>
-                    Upload only. This link cannot show other files. People with access through another link or
-                    account may see new uploads.
-                </small>
             ) : (
                 !!(value & guest.read) &&
                 !(value & guest.get) && <small>Guests can still save content their browser previews.</small>
@@ -645,10 +653,9 @@ export function ShareDialog({
                         }}
                     >
                         <p className="muted mb-3">
-                            Anyone with this link{protect && ' and password'} can use these actions without an
-                            account.
-                            {item.Dir && ' This includes files added later.'}
-                            {selection && ' Guests only see the selected files. Their folders stay private.'}
+                            No account needed.
+                            {item.Dir && ' Applies to future files too.'}
+                            {selection && ' Only selected files are shared.'}
                         </p>
                         <fieldset className="stack" disabled={busy}>
                             {access && !!access.permissions && (
@@ -733,6 +740,19 @@ export function ShareDialog({
                                         {' '}
                                         · Can delete {item.Dir ? 'originals' : 'this file'}
                                     </b>
+                                )}
+                                {item.Dir && !!permissions && (
+                                    <div className="font-semibold">
+                                        {permissions === guest.write
+                                            ? 'Upload only'
+                                            : [
+                                                  permissions & guest.read && 'Browse',
+                                                  permissions & guest.get && 'Download entire folder',
+                                                  permissions & guest.write && 'Upload',
+                                              ]
+                                                  .filter(Boolean)
+                                                  .join(' · ')}
+                                    </div>
                                 )}
                             </div>
                             <Button tone="secondary" disabled={busy} onClick={close}>
@@ -930,8 +950,7 @@ export function PublicLinks({ admin = false }: { admin?: boolean }) {
         <>
             {admin ? (
                 <p className="muted mt-2">
-                    Review and revoke links from all accounts. Private drives are excluded. Permissions shown
-                    here still depend on the creator’s current access.
+                    Shared drives only. Permissions depend on the creator’s current access.
                 </p>
             ) : (
                 <h2>Public links</h2>
@@ -944,16 +963,13 @@ export function PublicLinks({ admin = false }: { admin?: boolean }) {
                         {shares
                             ? admin
                                 ? 'No public links on shared drives.'
-                                : 'No public links. Choose Share → Public link on a file or folder to create one.'
+                                : 'No public links. Use Share → Public link.'
                             : 'Loading links…'}
                     </p>
                 )
             )}
             {!admin && !!shares?.length && (
-                <p className="muted mt-2">
-                    Edit permissions and expiry for links you created. Guests can’t see your labels or
-                    reference numbers.
-                </p>
+                <p className="muted mt-2">Labels and reference numbers are hidden from guests.</p>
             )}
             {shares?.map((link) => (
                 <div className={admin ? 'line public-link-row' : 'sharing-row'} key={link.id}>
@@ -983,7 +999,7 @@ export function PublicLinks({ admin = false }: { admin?: boolean }) {
                             <small>Configured · {labels(link.permissions, !!link.folder)}</small>
                         )}
                         <small className="link-metadata">
-                            <span>Created {new Date(link.created * 1000).toLocaleString()}</span>
+                            <span>Created {localTime.format(link.created * 1000)}</span>
                             <span>{expiry(link.expires)}</span>
                             {!!link.protected && <span>Password protected</span>}
                         </small>
@@ -1001,9 +1017,7 @@ export function PublicLinks({ admin = false }: { admin?: boolean }) {
                                               (link.uploads === 1 ? 'upload' : 'uploads')
                                             : ''}
                                     </span>
-                                    <span>
-                                        Last active {new Date(link.lastActivity * 1000).toLocaleString()}
-                                    </span>
+                                    <span>Last active {localTime.format(link.lastActivity * 1000)}</span>
                                 </>
                             ) : (
                                 'No activity recorded'

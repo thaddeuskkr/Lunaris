@@ -128,7 +128,7 @@ func TestUnixHTTP(t *testing.T) {
 		proto []string
 		want  int
 	}{{nil, 403}, {[]string{"http"}, 403}, {[]string{"https", "http"}, 403}, {[]string{"https"}, 401}} {
-		req, err := http.NewRequest("OPTIONS", "http://files.example.com/dav/", nil)
+		req, err := http.NewRequest("OPTIONS", "http://files.example.com/", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

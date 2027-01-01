@@ -41,7 +41,7 @@ func TestMountOptIn(t *testing.T) {
 	f.restart()
 	call := func(peer, proto string, want int) {
 		t.Helper()
-		r := httptest.NewRequest("OPTIONS", "http://drive.example/dav/", nil)
+		r := httptest.NewRequest("OPTIONS", "http://drive.example/", nil)
 		r.Header.Set("X-Forwarded-Proto", proto)
 		r.RemoteAddr = peer
 		w := httptest.NewRecorder()
@@ -62,7 +62,7 @@ func TestWebDAV(t *testing.T) {
 	writer, read := f.mountPassword(false), f.mountPassword(true)
 	srv := httptest.NewServer(f.s)
 	defer srv.Close()
-	base := "/dav/" + f.vid + "/"
+	base := "/" + f.vid + "/"
 	call := func(secret, method, uri, body string, want int, headers ...string) (string, http.Header) {
 		t.Helper()
 		req, e := http.NewRequest(method, srv.URL+uri, strings.NewReader(body))
@@ -82,19 +82,29 @@ func TestWebDAV(t *testing.T) {
 		return string(b), res.Header
 	}
 	rw, ro := writer.Password, read.Password
-	call("a long test secret", "OPTIONS", "/dav/", "", 401)
-	call(rw, "OPTIONS", "/dav/", "", 200)
-	call(rw, "PROPFIND", "/dav/", "", 403, "Depth", "infinity")
-	call(rw, "PROPFIND", "/dav/", "", 403, "Origin", "https://other.example")
-	resp, _ := call(rw, "PROPFIND", "/dav/", "", 207, "Depth", "1")
+	call("a long test secret", "OPTIONS", "/", "", 401)
+	call(rw, "OPTIONS", "/", "", 200)
+	call(rw, "PROPFIND", "/", "", 403, "Depth", "infinity")
+	call(rw, "PROPFIND", "/", "", 403, "Origin", "https://other.example")
+	resp, _ := call(rw, "PROPFIND", "/", "", 207, "Depth", "1")
 	var multistatus struct {
 		XMLName   xml.Name      `xml:"DAV: multistatus"`
 		Responses []davResponse `xml:"response"`
 	}
 	check(xml.Unmarshal([]byte(resp), &multistatus))
-	if len(multistatus.Responses) != 2 || multistatus.Responses[1].Href != base || strings.Contains(resp, f.dir) {
+	if len(multistatus.Responses) != 2 || multistatus.Responses[0].Href != "/" || multistatus.Responses[1].Href != base || strings.Contains(resp, f.dir) {
 		t.Fatal(resp)
 	}
+	if f.s.protocolInfo()["webdav"] != "/" {
+		t.Fatal("incorrect connection address")
+	}
+	for _, p := range []string{"/dav/", "/dav" + base, "/api/v1/files", "/settings/account", "/assets/main.js"} {
+		_, headers := call(rw, "PROPFIND", p, "", 403)
+		if headers.Get("DAV") != "" || headers.Get("WWW-Authenticate") != "" {
+			t.Fatalf("unexpected DAV handler on %s", p)
+		}
+	}
+	call(rw, "GET", "/dav/"+f.vid+"/moved", "", 404)
 	call(ro, "MKCOL", base+"folder", "", 403)
 	call(rw, "MKCOL", base+"folder", "", 201)
 	call(rw, "PUT", base+".lunaris-homes/private", "secret", 400)
@@ -119,7 +129,7 @@ func TestWebDAV(t *testing.T) {
 	if got, _ = call(rw, "GET", file, "", 200); got != "updated" {
 		t.Fatal(got)
 	}
-	call(rw, "COPY", file, "", 400, "Destination", "https://other.example/dav/elsewhere")
+	call(rw, "COPY", file, "", 400, "Destination", "https://other.example/elsewhere")
 	call(rw, "COPY", file, "", 201, "Destination", srv.URL+base+"copy")
 	call(rw, "MOVE", file, "", 412, "Destination", base+"copy")
 	call(rw, "MOVE", file, "", 201, "Destination", base+"moved")
@@ -211,7 +221,7 @@ func TestMountedWrites(t *testing.T) {
 	}
 	assert("concurrent")
 	run(f.s.db, "UPDATE volumes SET quota=0 WHERE id=?", f.vid)
-	req := httptest.NewRequest("PUT", "http://localhost/dav"+name, strings.NewReader("truncated"))
+	req := httptest.NewRequest("PUT", "http://localhost"+name, strings.NewReader("truncated"))
 	req.ContentLength = 20
 	req.RemoteAddr = "127.0.0.1:9876"
 	req.SetBasicAuth("lunaris", d.Password)
@@ -233,6 +243,7 @@ func TestMountedWrites(t *testing.T) {
 
 func TestSFTP(t *testing.T) {
 	t.Setenv("LUNARIS_SFTP_LISTEN", "127.0.0.1:0")
+	t.Setenv("LUNARIS_WEBDAV", "1")
 	f := setup(t)
 	d, ro := f.mountPassword(false), f.mountPassword(true)
 	fingerprint := f.s.protocols.fingerprint
@@ -273,6 +284,11 @@ func TestSFTP(t *testing.T) {
 	if client.RemoveDirectory(base+"folder") == nil {
 		t.Fatal("non-empty directory removed")
 	}
+	lock := f.dav(d.Password, "LOCK", dst, davExclusive, 200).Header().Get("Lock-Token")
+	if _, err := client.Create(dst); err == nil || client.Remove(dst) == nil || client.Rename(base+"folder", base+"other") == nil {
+		t.Fatal("SFTP changed a WebDAV-locked file")
+	}
+	f.dav(d.Password, "UNLOCK", dst, "", 204, "Lock-Token", lock)
 	if client.Symlink(dst, base+"alias") == nil {
 		t.Fatal("symlink created")
 	}
@@ -369,10 +385,10 @@ func TestMountGrantsAndRetention(t *testing.T) {
 	device := f.mountPassword(false)
 	call := func(secret, method, p, data string, want int, to ...string) string {
 		t.Helper()
-		r := httptest.NewRequest(method, "https://files.example/dav/"+p, strings.NewReader(data))
+		r := httptest.NewRequest(method, "https://files.example/"+p, strings.NewReader(data))
 		r.SetBasicAuth("lunaris", secret)
 		if len(to) > 0 {
-			r.Header.Set("Destination", "/dav/"+to[0])
+			r.Header.Set("Destination", "/"+to[0])
 		}
 		w := httptest.NewRecorder()
 		f.s.ServeHTTP(w, r)
@@ -392,6 +408,16 @@ func TestMountGrantsAndRetention(t *testing.T) {
 	call(pass, "PUT", area+"big", strings.Repeat("a", 17), 413)
 	call(pass, "PUT", area+"Frozen", "data", 201)
 	call(pass, "PUT", area+"Frozen", "edit", 403)
+	davArea := "/" + area
+	f.dav(pass, "LOCK", davArea+"Private/secret", davExclusive, 403)
+	f.dav(pass, "LOCK", davArea+"small", davExclusive, 413)
+	lock := f.dav(pass, "LOCK", davArea+"Frozen", davExclusive, 200).Header().Get("Lock-Token")
+	f.dav(pass, "PUT", davArea+"Frozen", "edit", 403, "If", "("+lock+")")
+	f.dav(pass, "UNLOCK", davArea+"Frozen", "", 204, "Lock-Token", lock)
+	f.dav(pass, "MOVE", davArea+".hidden", "", 403, "Destination", davArea+"Frozen", "Overwrite", "T")
+	check(os.WriteFile(f.file("Area/replacement"), []byte("edit"), 0600))
+	f.dav(pass, "MOVE", davArea+"replacement", "", 403, "Destination", davArea+"Frozen", "Overwrite", "T")
+	check(os.Remove(f.file("Area/replacement")))
 	call(pass, "PUT", area+"Locked", "data", 201)
 	call(pass, "MOVE", area+"Locked", "", 403, area+"destination")
 	call(pass, "DELETE", area, "", 403)

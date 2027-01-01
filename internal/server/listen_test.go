@@ -19,7 +19,7 @@ func TestTrustedProxies(t *testing.T) {
 	t.Setenv("LUNARIS_STORAGE_BASE", "")
 	t.Setenv("LUNARIS_TRUSTED_PROXIES", "192.0.2.1")
 	s := &Server{Config: environment()}
-	r := httptest.NewRequest("OPTIONS", "http://files.example.com/dav/", nil)
+	r := httptest.NewRequest("OPTIONS", "http://files.example.com/", nil)
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.RemoteAddr = "192.0.2.1:1234"
 	if !s.forwardedHTTPS(r, true) {

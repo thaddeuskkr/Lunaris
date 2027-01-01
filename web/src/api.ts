@@ -44,6 +44,17 @@ export type Volume = {
 export type Theme = 'light' | 'system' | 'dark';
 export type ColourRole = 'Base' | 'Accent' | 'Sidebar' | 'Surface' | 'Selection' | 'Folder';
 export type ColourKey = ColourRole | `Dark${ColourRole}`;
+export type UploadConcurrency = {
+    Hashing: number;
+    RegisterAhead: number;
+    Parallel: number;
+    Verifying: number;
+    Chunks: number;
+    MaxParallel: number;
+    MaxChunks: number;
+    ServerVerifications: number;
+};
+export const chunkOptions = [1, 2, 3, 4, 6, 8];
 export type TransferPreferences = {
     uploadLimit?: number;
     downloadLimit?: number;
@@ -72,6 +83,7 @@ export type Profile = {
     hasSharedItems?: boolean;
     passwordPolicies: { Accounts: PasswordPolicy; SharedLinks: PasswordPolicy };
     uploadRetries: number;
+    uploadConcurrency: UploadConcurrency;
     bandwidth: { upload: number; download: number };
     setup: boolean;
     protocols?: { webdav?: string; sftp?: string; fingerprint?: string };
@@ -144,6 +156,8 @@ export function setSharedFavourite(apiPath: string, paths: string[], remove: boo
     return api<{ closed: boolean }>(apiPath + '/browser/favourites', { paths, remove }, 'PUT');
 }
 export type Item = {
+    WebDAVLocked?: boolean;
+    WebDAVLockExpires?: number;
     shared?: SharedSource;
     shareRights?: number;
     Photo?: FileMarks;
@@ -235,6 +249,19 @@ export function join(...names: string[]) {
 export function parentPath(path: string) {
     return path.substring(0, path.lastIndexOf('/'));
 }
+export const shortDate = new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+});
+export const localTime = new Intl.DateTimeFormat(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+});
+
 export function bytes(n: number, precision = 1) {
     if (!n) return '0 B';
     const i = Math.max(0, Math.min(5, Math.floor(Math.log(n) / Math.log(1024))));

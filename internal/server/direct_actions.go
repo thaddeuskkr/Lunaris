@@ -150,7 +150,8 @@ func (s *Server) directText(w http.ResponseWriter, r *http.Request, u user) {
 	s.withDirect(r.PathValue("id"), u, directEdit, func(g guestTarget) {
 		v, p, st := g.directPath(r.URL.Query().Get("path"), Write|Delete)
 		require(st.Mode().IsRegular(), 400, "Select a file")
-		out := object{"revision": fileRevision(v, p, st)}
+		expires := s.davLockExpiry(v, p)
+		out := object{"revision": fileRevision(v, p, st), "webdavLocked": expires != 0, "webdavLockExpires": expires}
 		if textName(p) && st.Size() <= textLimit {
 			data := textWindow(v, p, st, textLimit)
 			if validText(data) {
@@ -209,6 +210,7 @@ func (s *Server) directWrite(w http.ResponseWriter, r *http.Request, u user) {
 		defer s.mu.Unlock()
 		s.withDirect(id, u, directEdit, func(g guestTarget) {
 			v, p, identity := target(g)
+			s.guardDAV(v, p, false)
 			j.Path, j.Volume, j.UID, before = p, v.ID, g.link.owner.ID, identity
 			if before != "" {
 				j.Policy = "replace"

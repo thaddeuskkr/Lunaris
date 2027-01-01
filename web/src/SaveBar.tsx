@@ -15,6 +15,20 @@ type Props = {
     notice?: string;
 };
 
+// Skip the disclosure transition so the field is immediately focusable and measurable.
+export function focusField(field: HTMLElement, center = false) {
+    const panels: HTMLDetailsElement[] = [];
+    for (let parent = field.parentElement; parent; parent = parent.parentElement) {
+        if (!(parent instanceof HTMLDetailsElement)) continue;
+        parent.dataset.restoreFocus = '';
+        parent.open = true;
+        panels.push(parent);
+    }
+    field.focus({ preventScroll: center });
+    if (center) field.scrollIntoView({ block: 'center', behavior: 'instant' });
+    for (const panel of panels) delete panel.dataset.restoreFocus;
+}
+
 export function useSaveNotice() {
     const [saved, notice] = useState('');
     useEffect(() => {
@@ -81,15 +95,7 @@ export function SaveBar({
             field.getAttribute('name') !== last.field.getAttribute('name')
         )
             return;
-        // A remounted section starts closed. Restore it without replaying
-        // the reveal transition, which would leave its controls unfocusable.
-        const details = field.closest<HTMLDetailsElement>('details:not([open])');
-        if (details) {
-            details.dataset.restoreFocus = '';
-            details.open = true;
-        }
-        field.focus();
-        if (details) delete details.dataset.restoreFocus;
+        focusField(field);
     }, [busy, dirty, form, target]);
     useLayoutEffect(() => {
         const field = document.activeElement;

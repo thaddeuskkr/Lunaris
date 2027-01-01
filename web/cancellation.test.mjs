@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { exercise } from './testserver.mjs';
+import { exercise, setUploadConcurrency } from './testserver.mjs';
 
 await exercise('cancellation', async ({ p, api, vid, url, storage }) => {
+    await setUploadConcurrency(api, { Parallel: 2 });
     const button = (name) => p.getByRole('button', { name, exact: true });
     const create = (path) =>
         api('uploads', {

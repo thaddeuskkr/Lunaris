@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
     api,
+    localTime,
     ApiError,
     base,
     bytes,
@@ -35,14 +36,18 @@ import { useConfirmation } from './Confirmation';
 import { ActionLink, Button, Icon, LoadError, MoreFiles } from './controls';
 import { fileDate, FileLabel, nameHints } from './FileViews';
 import { FileIcon } from './ui';
+import { LockDeadline, useLockDeadline } from './WebDAVLock';
 import { GuestPreview, useGuestReview, type GuestReview } from './GuestPreview';
 import { MarkIcons, markSummary } from './Photos';
-import { recoverGuestCancellations, submitGuest } from './guestUpload';
+import { prepareGuest, recoverGuestCancellations, submitGuest } from './guestUpload';
+import { TransferSlots, waitForTransfer } from './transferSlots';
 
 export const guest = { read: 1, get: 2, write: 4, delete: 8, review: 16 };
 export type GuestInfo = {
     browsing?: SharedDefaults;
     hiddenLocked?: boolean;
+    webdavLocked?: boolean;
+    webdavLockExpires?: number;
     locked?: false;
     rights?: number;
     permissions: number;
@@ -65,7 +70,7 @@ function href(path: string) {
 type Submission = {
     name: string;
     path: string;
-    status: 'Waiting' | 'Uploading' | 'File uploaded' | 'Failed' | 'Cancelled';
+    status: 'Waiting' | 'Ready' | 'Uploading' | 'File uploaded' | 'Failed' | 'Cancelled';
     progress?: string;
     controller?: AbortController;
     error?: string;
@@ -74,7 +79,7 @@ type Submission = {
 
 // The file list remounts on navigation. Submissions and their original
 // destinations stay here, and only the matching directory is refreshed.
-export function useSubmissions(apiPath: string, uploadRetries: number) {
+export function useSubmissions(apiPath: string, { uploadRetries, uploadConcurrency }: Profile) {
     const [results, set] = useState<Submission[]>([]);
     const [uploading, sending] = useState(false);
     const [recoveryError, setRecoveryError] = useState(false);
@@ -91,62 +96,102 @@ export function useSubmissions(apiPath: string, uploadRetries: number) {
     async function upload(path: string, files: File[], retry?: Submission) {
         if (uploading || !files.length) return;
         sending(true);
-        const batch: Submission[] = files.map((file) => ({ path, name: file.name, status: 'Waiting' }));
+        const batch = files.map((file) => ({
+            path,
+            name: file.name,
+            status: 'Waiting' as const,
+            controller: new AbortController(),
+        }));
         set((old) => (retry ? old.map((row) => (row === retry ? batch[0] : row)) : [...old, ...batch]));
         let completed = false;
+        // One guest file can send, one can verify and one can register.
+        // Keep at most one more prepared file in the local queue.
+        const active = new Set<Promise<void>>();
+        let wake: (() => void) | undefined;
+        const limits = { parallel: 1, verifying: 1, ahead: Math.min(1, uploadConcurrency.RegisterAhead) };
+        const slots = new TransferSlots(
+            () => limits,
+            () => {
+                wake?.();
+                wake = undefined;
+            },
+        );
         for (const [index, file] of files.entries()) {
             const row = batch[index];
-            const controller = new AbortController();
-            const current: Submission = { ...row, status: 'Uploading', controller };
-            set((old) => old.map((entry) => (entry === row ? current : entry)));
-            try {
-                await submitGuest(
-                    apiPath,
-                    path,
-                    file,
-                    controller.signal,
-                    (progress) => {
-                        set((old) =>
-                            old.map((entry) =>
-                                entry.controller === controller ? { ...entry, progress } : entry,
-                            ),
-                        );
-                    },
-                    uploadRetries,
-                );
+            const { controller } = row;
+            const { signal } = controller;
+            if (signal.aborted) continue;
+            const update = (changes: Partial<Submission>) =>
                 set((old) =>
-                    old.map((entry) =>
-                        entry.controller === controller ? { ...row, status: 'File uploaded' } : entry,
-                    ),
+                    old.map((entry) => (entry.controller === controller ? { ...entry, ...changes } : entry)),
                 );
+            const progress = (text: string, status?: Submission['status']) =>
+                update(status ? { status, progress: text } : { progress: text });
+            const done = () => {
+                update({ status: 'File uploaded', controller: undefined, progress: undefined });
                 completed = true;
-            } catch (e) {
-                const cancelled = controller.signal.aborted && e === controller.signal.reason;
+            };
+            const failed = (e: unknown) => {
+                const cancelled = signal.aborted && e === signal.reason;
                 const error = cancelled
                     ? undefined
-                    : controller.signal.aborted
+                    : signal.aborted
                       ? 'Could not confirm cancellation. Reload to try again.'
                       : e instanceof ApiError
                         ? message(e)
                         : 'Connection interrupted. Retry to resume with the same file.';
-                set((old) =>
-                    old.map((entry) =>
-                        entry.controller === controller
-                            ? {
-                                  ...row,
-                                  status: cancelled ? 'Cancelled' : 'Failed',
-                                  error,
-                                  retry: controller.signal.aborted && !cancelled ? undefined : file,
-                              }
-                            : entry,
-                    ),
-                );
+                update({
+                    status: cancelled ? 'Cancelled' : 'Failed',
+                    controller: undefined,
+                    progress: undefined,
+                    error,
+                    retry: signal.aborted && !cancelled ? undefined : file,
+                });
+            };
+            try {
+                const prepared = await prepareGuest(apiPath, path, file, signal, progress);
+                signal.throwIfAborted();
+                while (!slots.admit(signal, prepared.query)) {
+                    await waitForTransfer(signal, (start) => (wake = start));
+                    signal.throwIfAborted();
+                }
+                update({ status: 'Uploading' });
+                const submission = submitGuest(
+                    prepared,
+                    slots,
+                    signal,
+                    progress,
+                    uploadRetries,
+                    Math.min(2, uploadConcurrency.MaxChunks),
+                )
+                    .then(done, failed)
+                    .finally(() => {
+                        active.delete(submission);
+                        slots.release(signal);
+                    });
+                active.add(submission);
+            } catch (e) {
+                failed(e);
             }
         }
+        await Promise.all(active);
         sending(false);
         if (completed) refresh({ path });
     }
-    return { results, uploading, upload, changed, recoveryError, dismiss: () => set([]) };
+    function cancel(row: Submission) {
+        row.controller?.abort();
+        // Waiting files have no server request to confirm, and may not reach
+        // the preparation loop for a long time.
+        if (row.status === 'Waiting')
+            set((old) =>
+                old.map((entry) =>
+                    entry.controller === row.controller && entry.status === 'Waiting'
+                        ? { ...entry, status: 'Cancelled', progress: undefined, controller: undefined }
+                        : entry,
+                ),
+            );
+    }
+    return { results, uploading, upload, cancel, changed, recoveryError, dismiss: () => set([]) };
 }
 type Submissions = ReturnType<typeof useSubmissions>;
 
@@ -185,7 +230,7 @@ export function UploadResults({ submissions, root }: { submissions: Submissions;
                             <Button
                                 tone="quiet"
                                 compact
-                                onClick={() => row.controller?.abort()}
+                                onClick={() => submissions.cancel(row)}
                                 aria-label={'Cancel upload of ' + row.name}
                             >
                                 Cancel
@@ -210,7 +255,7 @@ export function UploadResults({ submissions, root }: { submissions: Submissions;
 }
 
 export function GuestPage(props: Props) {
-    const submissions = useSubmissions(props.apiPath, props.profile.uploadRetries);
+    const submissions = useSubmissions(props.apiPath, props.profile);
     const review = useGuestReview(props.apiPath);
     const [path, set] = useState(currentPath);
     useEffect(() => {
@@ -264,7 +309,17 @@ function GuestView({
         ? result && 'item' in result
             ? result.item
             : undefined
-        : { ID: '', Name: info.name, Path: '', Dir: false, Size: info.size || 0, Modified: 0 };
+        : {
+              ID: '',
+              Name: info.name,
+              Path: '',
+              Dir: false,
+              Size: info.size || 0,
+              Modified: 0,
+              WebDAVLocked: info.webdavLocked,
+              WebDAVLockExpires: info.webdavLockExpires,
+          };
+    const lockExpires = useLockDeadline(file, read && remove && !!file?.WebDAVLocked, apiPath);
     const listing = result && 'items' in result ? result : undefined;
     const hints = useMemo(() => nameHints(listing?.items.map((f) => f.Name) ?? []), [listing]);
     function namedDownload(target: string) {
@@ -323,9 +378,7 @@ function GuestView({
     }
     const parts = path ? path.split('/') : [];
     const name = parts.at(-1) || info.name;
-    const expires = info.expires > 0 && (
-        <small>Expires {new Date(info.expires * 1000).toLocaleString()}</small>
-    );
+    const expires = info.expires > 0 && <small>Expires {localTime.format(info.expires * 1000)}</small>;
 
     async function load(cursor = '') {
         if (cursor && request.current) return;
@@ -462,7 +515,7 @@ function GuestView({
         <>
             {downloadButton}
             {linkButton}
-            {remove && (
+            {remove && !lockExpires && (
                 <Button
                     tone="danger"
                     onClick={() => confirmDelete(path)}
@@ -537,17 +590,18 @@ function GuestView({
                         </div>
                     )}
                 </div>
+                {!!lockExpires && <LockDeadline expires={lockExpires} />}
                 {!read && (
                     <p className="muted">
                         {!info.folder
                             ? bytes(info.size || 0)
                             : info.selection
-                              ? 'Download the selected files together as a ZIP.'
+                              ? 'Download selection as ZIP.'
                               : info.permissions === guest.write
-                                ? 'Upload only. You can’t see files through this link. Other people with access to the folder may see your uploads.'
+                                ? 'Upload only. Others with folder access may see your uploads.'
                                 : onlyDelete
-                                  ? 'This link only lets you delete a file by its exact path. You can’t browse this folder.'
-                                  : 'This link doesn’t allow browsing. Use a path relative to this folder for a specific file.'}
+                                  ? 'Delete only. Enter the exact file path.'
+                                  : 'Browsing is off. Enter a relative file path.'}
                     </p>
                 )}
                 {ready && !viewing && (
@@ -558,8 +612,8 @@ function GuestView({
                         </div>
                         {write && !file && (
                             <small>
-                                Keep this page open. If interrupted, reselect the same file in this browser
-                                within 24 hours to resume.
+                                Keep this page open. Resume within 24 hours by reselecting the file in this
+                                browser.
                             </small>
                         )}
                         {get && !file && <small>Interrupted ZIP downloads restart from the beginning.</small>}
@@ -611,8 +665,8 @@ function GuestView({
                             <LinkFilename name={link.name} />
                             <p className="muted mb-4">
                                 {info.folder
-                                    ? 'This address gives the same access to all shared files as the original link.'
-                                    : 'The same permissions and expiry apply to this address.'}
+                                    ? 'Same access to all shared files as the original link.'
+                                    : 'Same permissions and expiry.'}
                             </p>
                             <CopyField href={link.href} close={() => setLink(undefined)} download />
                         </LinkDialog>
@@ -677,7 +731,7 @@ function GuestView({
                                     </ActionLink>
                                 )}
                                 {remove &&
-                                    (item.Dir ? (
+                                    (item.Dir || item.WebDAVLocked ? (
                                         <span className="btn icon-btn" aria-hidden="true" />
                                     ) : (
                                         <Icon

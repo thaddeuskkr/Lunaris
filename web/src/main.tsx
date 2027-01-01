@@ -88,7 +88,6 @@ function Login({
                                     spellCheck={false}
                                     autoCapitalize="none"
                                     autoComplete="username"
-                                    placeholder="Enter your username"
                                 />
                             </div>
                         </label>
@@ -103,7 +102,6 @@ function Login({
                                     spellCheck={false}
                                     type={show ? 'text' : 'password'}
                                     autoComplete="current-password"
-                                    placeholder="Enter your password"
                                 />
                                 <Icon
                                     label={show ? 'Hide password' : 'Show password'}
@@ -205,7 +203,7 @@ function App() {
                     s = document.documentElement.style;
                 if (p.user.ID) {
                     document.documentElement.dataset.theme = p.preferences.theme;
-                    engine.configure(p.preferences.transfers, p.uploadRetries);
+                    engine.configure(p.preferences.transfers, p.uploadRetries, p.uploadConcurrency);
                 }
                 for (const key of ['--font', '--heading-font']) s.removeProperty(key);
                 for (const [key, value] of Object.entries(paletteStyle(a))) s.setProperty(key, value);

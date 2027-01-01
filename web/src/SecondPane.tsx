@@ -90,7 +90,10 @@ export async function readPages(
 }
 
 export function commonRights(items: Item[], rights: number, initial = rights) {
-    return items.reduce((mask, item) => mask & (item.Rights ?? rights), initial);
+    return items.reduce((mask, item) => {
+        const allowed = mask & (item.Rights ?? rights);
+        return item.WebDAVLocked ? allowed & ~(8 | 32) : allowed;
+    }, initial);
 }
 
 type Clipboard = ReturnType<typeof useFileClipboard>;

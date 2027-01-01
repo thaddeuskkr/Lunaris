@@ -86,6 +86,7 @@ func (s *Server) undoOperation(w http.ResponseWriter, r *http.Request, u user) {
 			}
 			st := a.from.inspect(a.after, false)
 			require(stamp(st) == a.identity, 409, "The moved item has changed. Nothing was undone.")
+			s.guardDAV(a.from, a.after, st.IsDir())
 			if st.IsDir() {
 				a.from.checkTree(r.Context(), a.after, a.from.required, true)
 				a.to.checkTree(r.Context(), a.before, a.to.required, false)

@@ -1,4 +1,5 @@
 import { engine } from './engine';
+import { Button, useFilePopover } from './controls';
 import { SidebarHighlight } from './SidebarNavigation';
 import type { SidebarHint } from './SidebarTooltip';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
@@ -6,6 +7,7 @@ import { tabTitle, withTabStatus } from './Branding';
 import type { Profile, Item } from './api';
 import {
     Activity,
+    ChevronDown,
     Mail,
     HardDrive,
     Palette,
@@ -320,6 +322,44 @@ export function useWorkspace(
 }
 
 export type Workspace = ReturnType<typeof useWorkspace>;
+
+export function AdminPicker({ workspace, current }: { workspace: Workspace; current: Section }) {
+    const { id, trigger, panel, open, show, close } = useFilePopover();
+    const label = sections[current].label;
+    return (
+        <>
+            <Button
+                ref={trigger}
+                tone="quiet"
+                className="admin-picker"
+                popoverTarget={id}
+                aria-expanded={open}
+                aria-controls={id}
+                aria-label={workspace.area + ' · ' + label}
+            >
+                <span className="truncate">{label}</span>
+                <ChevronDown />
+            </Button>
+            <div
+                ref={panel}
+                id={id}
+                popover="auto"
+                className="file-popover admin-popover"
+                onBeforeToggle={(e) => show(e.newState === 'open')}
+            >
+                <nav
+                    aria-label={workspace.area}
+                    onClick={(e) => {
+                        if ((e.target as Element).closest('a')) close();
+                    }}
+                >
+                    <SettingsLinks {...workspace} />
+                </nav>
+            </div>
+        </>
+    );
+}
+
 export function SettingsLinks({ section, link, hint, modified }: Workspace & { hint?: SidebarHint }) {
     const group = section && personal(section) ? personalSections : sections;
     return (Object.keys(group) as Page[]).map((k) => {

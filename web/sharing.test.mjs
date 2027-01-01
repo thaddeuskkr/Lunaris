@@ -76,6 +76,8 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
     const guest = await makePage({ colorScheme: 'light' });
     await guest.goto(href);
     await guest.getByRole('link', { name: 'A.txt', exact: true }).waitFor();
+    const expiration = await guest.getByText(/^Expires /).innerText();
+    assert.match(expiration, /^Expires .*\b[A-Za-z]{3,}\b.*\d{1,2}:\d{2}/);
     assert.equal(await guest.getByText('Private.txt').count(), 0);
     await shot(guest, 'guest');
     await guest.setViewportSize(mobile);
@@ -88,6 +90,7 @@ await exercise('sharing', async ({ p, storage, url, vid, makePage, api, shot }) 
     await guest.getByText('Contents of A.txt').waitFor();
     await p.goto(url + '/settings/sharing');
     await p.getByRole('button', { name: /^Edit permissions/ }).waitFor();
+    await p.getByText(expiration, { exact: true }).waitFor();
     await capture('settings-mobile');
     await p.getByRole('button', { name: /^Edit permissions/ }).click();
     await dialog.getByLabel('Link expires').selectOption('0');
@@ -167,6 +170,20 @@ await exercise('link-context', async ({ p, storage, url, vid, api, shot }) => {
     await action('Share').click();
     await button('Public link').click();
     const summary = p.locator('.share-decision');
+    await p.getByLabel('Upload new files', { exact: true }).check();
+    await p.getByLabel('Browse and preview', { exact: true }).uncheck();
+    await summary.getByText('Download entire folder · Upload').waitFor();
+    await button('Upload only').click();
+    await summary.getByText('Upload only', { exact: true }).waitFor();
+    assert.deepEqual(
+        await p
+            .locator('.guest-permissions input:checked')
+            .evaluateAll((boxes) => boxes.map((b) => b.ariaLabel)),
+        ['Upload new files'],
+    );
+    await p.getByLabel('Upload new files', { exact: true }).uncheck();
+    await p.getByLabel('Browse and preview', { exact: true }).check();
+    await p.getByLabel('Download', { exact: true }).check();
     await p.getByLabel('Delete files', { exact: true }).check();
     await summary.getByText('Deliverables', { exact: true }).waitFor();
     assert.match(
@@ -187,7 +204,12 @@ await exercise('link-context', async ({ p, storage, url, vid, api, shot }) => {
     await button('Actions for Photo.jpg').click();
     await action('Share').click();
     await button('Copy link').waitFor();
-    await p.getByText('For people who already have drive access').waitFor();
+    await p.getByText('For people with drive access').waitFor();
+    const actions = await p
+        .locator('.existing-links button')
+        .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().top));
+    assert.equal(actions.length, 3);
+    assert(Math.max(...actions) - Math.min(...actions) < 4, 'Private link actions must fit on one row');
     await shot(p, 'private');
     await button('Public link').click();
     await p

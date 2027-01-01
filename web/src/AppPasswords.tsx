@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, KeyRound, Plus } from 'lucide-react';
-import { api, message, type Profile } from './api';
+import { Check, Copy, KeyRound, Plus } from 'lucide-react';
+import { api, message, shortDate, type Profile } from './api';
 import { Button, LoadError, Select } from './controls';
 import { fadeIn } from './motion';
 import { useConfirmation } from './Confirmation';
@@ -14,7 +14,77 @@ type Device = {
     readonly: number;
 };
 type Credential = { password: string; id: string };
-const date = (n: number) => new Date(n * 1000).toLocaleDateString();
+const date = (n: number) => shortDate.format(n * 1000);
+
+function WebDAVConnection({ root, drives }: { root: string; drives: { ID: string; Name: string }[] }) {
+    const [drive, select] = useState('');
+    const [notice, setNotice] = useState('');
+    const field = useRef<HTMLInputElement>(null);
+    const chosen = drives.find((v) => v.ID === drive);
+    const address = location.origin + root + (chosen ? chosen.ID + '/' : '');
+    useEffect(() => {
+        setNotice('');
+        if (field.current) field.current.scrollLeft = 0;
+    }, [address]);
+    useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(''), 3000);
+        return () => window.clearTimeout(timer);
+    }, [notice]);
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText(address);
+            if (field.current?.value === address) setNotice('Address copied');
+        } catch {
+            if (field.current?.value !== address) return;
+            field.current.focus();
+            field.current.select();
+            setNotice('Copy the selected address manually.');
+        }
+    }
+    return (
+        <div className="min-w-0">
+            <div className="stack md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+                <label>
+                    WebDAV drive
+                    <Select value={chosen?.ID ?? ''} onChange={(e) => select(e.target.value)}>
+                        <option value="">All accessible drives</option>
+                        {drives.map((v) => (
+                            <option key={v.ID} value={v.ID}>
+                                {v.Name}
+                            </option>
+                        ))}
+                    </Select>
+                </label>
+                <div className="flex items-end gap-2">
+                    <label className="min-w-0 flex-1">
+                        WebDAV address
+                        <input
+                            ref={field}
+                            value={address}
+                            title={address}
+                            className="text-ellipsis"
+                            readOnly
+                            dir="ltr"
+                            onFocus={(e) => e.target.select()}
+                        />
+                    </label>
+                    <Button tone="secondary" aria-label="Copy WebDAV address" onClick={copy}>
+                        {notice === 'Address copied' ? <Check /> : <Copy />}
+                        Copy
+                    </Button>
+                </div>
+            </div>
+            <small className="mt-2" role="status">
+                {notice || 'In Finder, press ⌘K and paste this address.'}
+            </small>
+            <small className="mt-1">
+                Sign in as <b>lunaris</b> with an app password. For editing, choose <b>File management</b>{' '}
+                when you create it.
+            </small>
+        </div>
+    );
+}
 
 export function AppPasswords({ profile, revision }: { profile: Profile; revision: boolean }) {
     const { ask, dialog } = useConfirmation();
@@ -42,36 +112,32 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
     return (
         <section aria-labelledby="app-passwords" className="mt-6">
             <h2 id="app-passwords">App passwords</h2>
-            <small className="mt-1">
-                Give each command-line client its own password. You can revoke it without signing out of
-                Lunaris.
-            </small>
+            <small className="mt-1">Use one password per app. Revoke it anytime.</small>
             {(profile.protocols?.webdav || profile.protocols?.sftp) && (
                 <details className="my-3">
                     <summary>Connect to this server</summary>
                     <div className="stack my-3 wrap-anywhere">
-                        <p>
-                            Use the username <code>lunaris</code> and an app password. Each drive is listed by
-                            ID.
-                        </p>
                         {profile.protocols.webdav && (
-                            <div>
-                                WebDAV <code>{location.origin + profile.protocols.webdav}</code>
-                            </div>
+                            <WebDAVConnection root={profile.protocols.webdav} drives={drives} />
                         )}
                         {profile.protocols.sftp && (
-                            <div>
-                                SFTP listener <code>{profile.protocols.sftp}</code>
-                                <small>Check the server host key before connecting.</small>
-                                <code>{profile.protocols.fingerprint}</code>
+                            <div className="stack">
+                                <div>
+                                    SFTP listener <code>{profile.protocols.sftp}</code>
+                                    <small>
+                                        Sign in as <b>lunaris</b> with an app password. Check the server host
+                                        key before connecting.
+                                    </small>
+                                    <code>{profile.protocols.fingerprint}</code>
+                                </div>
+                                {drives.map((v) => (
+                                    <div key={v.ID}>
+                                        <strong>{v.Name}</strong>
+                                        <small>{v.ID}</small>
+                                    </div>
+                                ))}
                             </div>
                         )}
-                        {drives.map((v) => (
-                            <div key={v.ID}>
-                                <strong>{v.Name}</strong>
-                                <small>{v.ID}</small>
-                            </div>
-                        ))}
                     </div>
                 </details>
             )}
@@ -216,8 +282,8 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                             </label>
                         </fieldset>
                         <small>
-                            File management includes uploads, replacements and deletions where your account
-                            permits them. App passwords cannot manage accounts or share files with others.
+                            File management allows uploads, replacements and deletions within your
+                            permissions. No sharing or account management.
                         </small>
                         <div className="flex">
                             <Button type="submit" disabled={busy}>

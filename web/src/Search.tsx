@@ -532,10 +532,7 @@ function IndexPane({
                                 />
                                 <span>
                                     Check integrity weekly
-                                    <small>
-                                        Reads the files on this drive again to detect unexpected changes.
-                                        Large drives can take a while.
-                                    </small>
+                                    <small>Rereads files to detect unexpected changes.</small>
                                 </span>
                             </label>
                             <div className="search-actions">

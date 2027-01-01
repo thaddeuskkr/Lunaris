@@ -39,6 +39,7 @@ import {
     parentPath,
     base,
     bytes,
+    shortDate,
     kind,
     markings,
     message,
@@ -54,6 +55,7 @@ import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo,
 import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
 import { ArchivePreview, archiveType } from './ArchivePreview';
 import { TextPreview } from './TextPreview';
+import { LockDeadline, useLockDeadline } from './WebDAVLock';
 
 export function SelectionCount({ count }: { count: number }) {
     const number = useRef<HTMLSpanElement>(null);
@@ -231,8 +233,6 @@ export function navigateFiles(e: KeyboardEvent<HTMLDivElement>) {
     else focusRow(listing, at, control);
 }
 
-const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-
 export function fileDate(item: Item | undefined, captureSort = false) {
     if (captureSort) return item?.Captured ? shortDate.format(new Date(item.Captured)) : '—';
     return item ? shortDate.format(item.Modified) : 'Just now';
@@ -393,9 +393,11 @@ export const FileCells = memo(function FileCells({
     const locked = item.shared?.locked;
     const hintText = locked
         ? 'Link password required'
-        : !Dir && !read
-          ? 'Open details. Preview is unavailable with this level of access.'
-          : description;
+        : item.WebDAVLocked
+          ? 'Locked by WebDAV'
+          : !Dir && !read
+            ? 'Open details. Preview is unavailable with this level of access.'
+            : description;
     const sharing = directShareLabel(access);
     const date = locked ? '—' : fileDate(item, captureSort);
     return (
@@ -406,7 +408,9 @@ export const FileCells = memo(function FileCells({
                 aria-description={
                     hintText && sharing ? hintText + ' · ' + sharing : hintText || sharing || undefined
                 }
-                title={description ? Path + ' · ' + description : Path}
+                title={[Path, description, item.WebDAVLocked && 'Locked by WebDAV']
+                    .filter(Boolean)
+                    .join(' · ')}
             >
                 <FileIcon item={item} grid={grid} read={read} />
                 <span>
@@ -784,6 +788,7 @@ export function Inspector({
 }
 
 type ViewerProps = {
+    watchLocks?: boolean;
     opened: (p: string) => void;
     back: ReactNode;
     drawer: ReactNode;
@@ -866,6 +871,7 @@ export function Viewer({
 }
 
 function ViewerBody({
+    watchLocks,
     listButton,
     file: original,
     opened,
@@ -891,6 +897,8 @@ function ViewerBody({
     const pair = original.Photo?.Pair;
     const file = alternate === original.ID && pair ? pair : original;
     const other = file === original ? pair : original;
+    const present = useIsPresent();
+    const expires = useLockDeadline(file, present && (!!watchLocks || !!file.WebDAVLocked));
     const heading = useChangeMotion<HTMLHeadingElement>(file.ID);
     const zoom = useImageZoom(file.ID);
     const originalAllowed = file.shared?.download !== false;
@@ -904,7 +912,7 @@ function ViewerBody({
                         {[volume, ...file.Path.split('/').slice(0, -1)].join(' / ')}
                     </small>
                     <h1 ref={heading} aria-live="polite" aria-label={file.Name} title={file.Name}>
-                        <FileLabel item={file} compact />
+                        <FileLabel item={{ Name: file.Name, Dir: file.Dir }} compact />
                     </h1>
                 </div>
                 <div className="ml-auto flex items-center gap-2">
@@ -933,6 +941,7 @@ function ViewerBody({
                     {listButton}
                     {drawer}
                 </div>
+                {!!expires && <LockDeadline expires={expires} />}
             </div>
             {originalAllowed && archiveType.test(file.Name) ? (
                 <ArchivePreview
@@ -946,6 +955,7 @@ function ViewerBody({
                 <Preview
                     key={kind(file.Name, true) === 'image' ? 'image' : file.ID}
                     file={file}
+                    locked={!!expires}
                     play={play}
                     source={!originalAllowed ? fileURL(file, '?preview') : undefined}
                     changed={originalAllowed ? changed : undefined}
@@ -1015,6 +1025,7 @@ function ViewerBody({
 
 export function Preview({
     file,
+    locked,
     zoom,
     source,
     play,
@@ -1023,6 +1034,7 @@ export function Preview({
     fallback,
 }: {
     fallback?: ReactNode;
+    locked?: boolean;
     file: Item;
     zoom: ImageZoom;
     source?: string;
@@ -1068,7 +1080,7 @@ export function Preview({
             ) : k === 'video' ? (
                 <SharedVideo src={src} onError={mediaError} />
             ) : k === 'text' && changed && !source ? (
-                <TextPreview key={file.ID} file={file} changed={changed} measure={measure} />
+                <TextPreview key={file.ID} file={file} locked={locked} changed={changed} measure={measure} />
             ) : k === 'text' && !file.Size ? (
                 <p className="muted">This file is empty.</p>
             ) : k === 'text' ? (

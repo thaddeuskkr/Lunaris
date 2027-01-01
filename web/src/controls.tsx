@@ -300,7 +300,7 @@ export function useFilePopover() {
         };
         position();
         el.scrollTop = 0;
-        el.querySelector('button')?.focus({ preventScroll: true });
+        el.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
         window.addEventListener('resize', position);
         return () => window.removeEventListener('resize', position);
     }, [open]);

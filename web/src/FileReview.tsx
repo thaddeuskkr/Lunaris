@@ -10,7 +10,14 @@ import './review.css';
 type Version = { size: number; dir: boolean; modified: number };
 export type Plan = {
     proof: string;
-    conflicts: { index: number; incoming: Version; existing: Version; replace: boolean; pending: boolean }[];
+    conflicts: {
+        index: number;
+        incoming: Version;
+        existing: Version;
+        replace: boolean;
+        pending: boolean;
+        webdavLocked?: boolean;
+    }[];
     warnings: string[];
 };
 type Question = { plan: Plan; paths: string[]; action: string; destination: string; retention?: number };
@@ -122,6 +129,9 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
                         <p className="review-name">
                             <bdi>{paths[conflict.index]}</bdi>
                         </p>
+                        {conflict.webdavLocked && (
+                            <p className="review-warning">The existing file is locked by WebDAV.</p>
+                        )}
                         <div className="file-versions">
                             <Metadata label="Incoming" entry={conflict.incoming} />
                             <Metadata

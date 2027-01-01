@@ -126,6 +126,7 @@ import { ActiveFilters, Finder, IndexHint, contentFilter, filterParams, type Fil
 import {
     useWorkspace,
     isServerSection,
+    AdminPicker,
     SettingsLinks,
     personal,
     leaveAfterLogout,
@@ -759,7 +760,7 @@ export default function Browser({
     const popup = usePresence(menu);
     const [, render] = useState(0);
     const uploads = useUploadHistory(version, queue);
-    const usage = useStorageUsage(version, profile.storageLimit, !settings);
+    const usage = useStorageUsage(version, profile.storageLimit, !settings, volume);
     const storageFull = !!usage && usage.limit > 0 && usage.used >= usage.limit;
     const scopeKey = JSON.stringify([
         id,
@@ -1734,7 +1735,7 @@ export default function Browser({
         say({
             status: 'info',
             title: 'Keep this tab open while uploading',
-            detail: 'To ' + join(drive.Name, dest) + ' · Only recorded uploads can be resumed in Transfers.',
+            detail: 'To ' + join(drive.Name, dest),
         });
     }
     function drop(e: DragEvent, dest: string, destination: Volume = volume) {
@@ -2642,7 +2643,13 @@ export default function Browser({
                                 <ArrowLeft />
                             </ActionLink>
                         )}
-                        {mobile && settings && <strong className="truncate">{workspace.area}</strong>}
+                        {mobile &&
+                            settings &&
+                            (personal(settings) ? (
+                                <strong className="truncate">{workspace.area}</strong>
+                            ) : (
+                                <AdminPicker key={settings} workspace={workspace} current={settings} />
+                            ))}
                         {mobile && detailView && back}
                         {((!hidden && list) ||
                             queue ||
@@ -2676,7 +2683,7 @@ export default function Browser({
                                 <Search />
                                 <input
                                     placeholder={
-                                        mobile && collection
+                                        mobile
                                             ? 'Search'
                                             : collection
                                               ? searchLabel + '…'
@@ -2794,6 +2801,7 @@ export default function Browser({
                     ))}
                 {past && (
                     <DriveHistory
+                        link={link}
                         jobs={jobs.jobs}
                         openJob={(transfer) => followNotice({ transfer })}
                         back={back}
@@ -2876,13 +2884,11 @@ export default function Browser({
                 )}
                 {settings && (
                     <>
-                        <nav
-                            className="admin-tabs"
-                            aria-label={workspace.area}
-                            data-admin={!personal(settings) || undefined}
-                        >
-                            <SettingsLinks {...workspace} />
-                        </nav>
+                        {personal(settings) && (
+                            <nav className="admin-tabs" aria-label={workspace.area}>
+                                <SettingsLinks {...workspace} />
+                            </nav>
+                        )}
                         {personal(settings) ? (
                             <PersonalSettings
                                 key={settings}
@@ -2919,6 +2925,7 @@ export default function Browser({
                 <ViewerLayer key={JSON.stringify([id, path])}>
                     {preview && viewerDrive && (
                         <Viewer
+                            watchLocks={!!profile.protocols?.webdav}
                             opened={(p) => open(p, viewerDrive.ID)}
                             file={preview}
                             back={back}
@@ -3374,7 +3381,8 @@ export default function Browser({
                                                 draggable={
                                                     chosen
                                                         ? write && move
-                                                        : ((f.Rights ?? rights) & 36) === 36
+                                                        : !f.WebDAVLocked &&
+                                                          ((f.Rights ?? rights) & 36) === 36
                                                 }
                                                 onDragStart={(e) => {
                                                     internalDrag.current = {
@@ -3861,7 +3869,7 @@ export default function Browser({
                         privateLinks={
                             sharing.items.length === 1 && (
                                 <div className="existing-links">
-                                    <small>For people who already have drive access</small>
+                                    <small>For people with drive access</small>
                                     <div className="flex flex-wrap gap-1">
                                         <Button
                                             compact
@@ -3877,13 +3885,14 @@ export default function Browser({
                                         <Button
                                             compact
                                             tone="quiet"
+                                            aria-label="Copy download link"
                                             onClick={() => {
                                                 share(undefined);
                                                 copyLink('download', sharing.items[0]);
                                             }}
                                         >
-                                            <FileDown />
-                                            Copy download link
+                                            <Copy />
+                                            Download link
                                         </Button>
                                         <Icon
                                             label="Show private QR code"

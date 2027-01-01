@@ -29,13 +29,17 @@ func (s *Server) resolveStart(uid string, in manifest, key, expected, start stri
 			expected = bound.String
 		}
 	}
-	const match = " FROM uploads WHERE uid=? AND vid=? AND path=? AND key=? AND policy NOT IN ('guest','extract') AND NOT EXISTS (SELECT 1 FROM transient_uploads WHERE id=uploads.id)"
+	const owned = " FROM uploads WHERE uid=? AND policy NOT IN ('guest','extract') AND NOT EXISTS (SELECT 1 FROM transient_uploads WHERE id=uploads.id)"
 	if expected != "" {
-		require(s.exists("SELECT 1"+match+" AND id=? AND state IN ('active','publishing','done')", uid, in.Volume, in.Path, key, expected), 409, "Choose the same file to resume this upload")
+		// Only a live record for this account can be repaired by reselecting the source.
+		var matches bool
+		found := scanOptional(s.db.QueryRow("SELECT vid=? AND path=? AND key=?"+owned+" AND id=? AND state IN ('active','publishing','done')", in.Volume, in.Path, key, uid, expected), &matches)
+		require(found, 409, "Saved upload no longer available")
+		require(matches, 409, "Choose the same file to resume this upload")
 		return expected
 	}
 	var id string
-	scanOptional(s.db.QueryRow("SELECT id"+match+" AND state IN ('active','publishing')", uid, in.Volume, in.Path, key), &id)
+	scanOptional(s.db.QueryRow("SELECT id"+owned+" AND vid=? AND path=? AND key=? AND state IN ('active','publishing')", uid, in.Volume, in.Path, key), &id)
 	return id
 }
 

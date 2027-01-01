@@ -60,8 +60,7 @@ export function AuditLog() {
                     <Icon label="Refresh log" icon={RefreshCw} onClick={reset} />
                 </div>
                 <p className="muted">
-                    Account activity and server changes from the last 90 days, up to 100,000 events. Private
-                    file activity hides names and paths.
+                    Last 90 days, up to 100,000 events. Private filenames and paths are hidden.
                 </p>
                 <input
                     type="search"

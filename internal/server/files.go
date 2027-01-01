@@ -170,20 +170,22 @@ func (v volume) hasSubfolders(ctx context.Context, p string) bool {
 }
 
 type item struct {
-	Marks          *fileMarks `json:",omitempty"`
-	Photo          *fileMarks `json:",omitempty"`
-	Captured       string     `json:",omitempty"`
-	stamp          string
-	folded         string // Local sort key, omitted from the wire format and cursor.
-	Favourite      bool   `json:",omitempty"`
-	ID, Path, Name string
-	Rights         int    `json:",omitempty"`
-	Duplicate      string `json:",omitempty"`
-	Version        string `json:",omitempty"`
-	Dir            bool
-	Size, Modified int64
-	FolderSize     *int64 `json:",omitempty"`
-	HasSubfolders  bool   `json:",omitempty"`
+	WebDAVLockExpires int64      `json:",omitempty"`
+	WebDAVLocked      bool       `json:",omitempty"`
+	Marks             *fileMarks `json:",omitempty"`
+	Photo             *fileMarks `json:",omitempty"`
+	Captured          string     `json:",omitempty"`
+	stamp             string
+	folded            string // Local sort key, omitted from the wire format and cursor.
+	Favourite         bool   `json:",omitempty"`
+	ID, Path, Name    string
+	Rights            int    `json:",omitempty"`
+	Duplicate         string `json:",omitempty"`
+	Version           string `json:",omitempty"`
+	Dir               bool
+	Size, Modified    int64
+	FolderSize        *int64 `json:",omitempty"`
+	HasSubfolders     bool   `json:",omitempty"`
 }
 
 const pageSize = 200
@@ -488,6 +490,7 @@ func (s *Server) listingIDs(ctx context.Context, v volume, uid, folder string, p
 	for i := range page {
 		it := &page[i]
 		it.Rights = v.rightsAt(it.Path)
+		s.markDAVLock(it, v, it.Path)
 		paths = append(paths, it.Path)
 		if it.Photo != nil && it.Photo.Pair != nil {
 			paths = append(paths, it.Photo.Pair.Path)
@@ -552,6 +555,11 @@ func assignedID(t *sql.Tx, res sql.Result, id, vid, p string) string {
 }
 
 func (s *Server) fileRoutes() {
+	s.storageRoute("GET /api/v1/files/{id}/lock", func(w http.ResponseWriter, r *http.Request, u user) {
+		v, p, st := s.linkedItem(u, r.PathValue("id"), List|Read)
+		require(st.Mode().IsRegular(), 400, "Select a file")
+		respond(w, object{"expires": s.davLockExpiry(v, p)})
+	})
 	s.storageRoute("POST /api/v1/files/changes", s.watchFolder)
 	s.compressors = make(chan struct{}, 2)
 	s.storageRoute("GET /api/v1/files/{id}/entries", s.inspectArchive)
@@ -848,6 +856,7 @@ func (s *Server) mutateOne(ctx context.Context, u user, v volume, op, p, dest st
 		s.transferTree(ctx, u, v, v, p, dest, src, false, nil)
 		return ""
 	}
+	s.guardDAV(v, p, src.IsDir())
 	v.checkMove(p, dest)
 	fileWork(ctx).beginPublish(ctx)
 	s.moveEntry(v, p, dest, nil)

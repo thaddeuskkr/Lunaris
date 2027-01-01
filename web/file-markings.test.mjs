@@ -8,7 +8,7 @@ await exercise('file-markings', async ({ p, url, vid, storage, other, volumes, s
     const menu = p.getByRole('dialog', { name: 'Select all', exact: true });
     const open = async () => {
         await button('Select all').click();
-        await button('Blue', menu).waitFor();
+        await menu.getByRole('group', { name: 'Colour' }).waitFor();
     };
     const bar = p.getByRole('group', { name: 'Selection actions' });
     const count = (n) => bar.getByText(n + ' selected', { exact: true }).waitFor();
@@ -79,7 +79,7 @@ await exercise('file-markings', async ({ p, url, vid, storage, other, volumes, s
     await button('Notes.txt').locator('[data-colour=green]').waitFor();
     await open();
     await noFlags();
-    assert.equal(await button('Green', menu).innerText(), '1');
+    assert.match(await button('Green', menu).innerText(), /Green\s*1/);
     assert.equal(await button('Draft', menu).getAttribute('aria-description'), '1 file');
     await shot(p, 'mobile');
     await button('Green', menu).click();
@@ -116,7 +116,8 @@ await exercise('file-markings', async ({ p, url, vid, storage, other, volumes, s
     await button('Budget.csv').waitFor();
     await button('Select all in second pane').click();
     const second = p.getByRole('dialog', { name: 'Select all in second pane' });
-    await button('Green', second).waitFor();
+    await second.getByText('No colours or tags.').waitFor();
+    assert.equal(await second.getByRole('group', { name: 'Colour' }).count(), 0);
     await noFlags();
     await shot(p, 'second');
     await p.setViewportSize({ width: 375, height: 812 });

@@ -219,6 +219,7 @@ func (s *Server) guestPart(w http.ResponseWriter, r *http.Request, g guestTarget
 }
 
 func (s *Server) guestFinish(w http.ResponseWriter, r *http.Request, g guestTarget) {
+	defer s.verifications.acquire(r.Context())()
 	lock := s.lockFor(r.PathValue("id"))
 	lock.Lock()
 	defer lock.Unlock()

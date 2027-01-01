@@ -77,6 +77,8 @@ func (s *Server) taskRoutes() {
 // cross-account view. Unrecognized failures must also be safe to disclose.
 func adminJobFailure(reason string) string {
 	switch reason {
+	case davLockedMessage:
+		return davLockedMessage
 	case "Permission denied", "Folder permission denied", "Destination permission denied", "Folder contains restricted paths", "List permission required", "Read access required":
 		return "Access denied. Check the owner's drive and folder permissions and the server's file access."
 	case "Account no longer active":
@@ -201,8 +203,12 @@ func (s *Server) submitTask(w http.ResponseWriter, r *http.Request, u user) {
 					continue
 				}
 				st := v.inspect(p, false)
+				if op.Op != "copy" {
+					s.guardDAV(v, p, st.IsDir())
+				}
 				plan.Identities[i] = stamp(st)
 				if choices[i] == "replace" {
+					s.guardDAV(to, destinationFor(*op, p), false)
 					plan.Replacements[i] = conflicts[i].identity
 					cost += conflicts[i].Existing.Size
 				}

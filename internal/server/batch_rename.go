@@ -165,6 +165,9 @@ func (s *Server) batchRename(w http.ResponseWriter, r *http.Request, u user) {
 				row.Error = "Destination permission denied"
 			} else if v.inspect(row.After, true) != nil {
 				row.Error = "Destination exists"
+			} else if s.davLocked(v, p, st.IsDir()) {
+				require(in.Apply == "", 423, davLockedMessage)
+				row.Error = davLockedMessage
 			}
 			if st.IsDir() {
 				v.checkTree(ctx, row.After, Write, false)

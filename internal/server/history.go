@@ -67,6 +67,7 @@ func removeEmpty(v volume, p string) {
 // rootsMu and mu held. Rename on the source filesystem, never fall back to
 // permanent deletion if the drive cannot store an item.
 func (s *Server) deleteItem(ctx context.Context, v volume, p, actor string, st fs.FileInfo, emptyOnly bool) string {
+	s.guardDAV(v, p, st.IsDir())
 	s.guardPaths(ctx, v, p)
 	if v.Retention == 0 {
 		fileWork(ctx).beginPublish(ctx)

@@ -46,6 +46,13 @@ dialog.link-dialog .confirmation-title svg {
     font-weight: var(--font-weight-semibold);
     padding-bottom: 0.6rem;
 }
+.guest-permissions legend button {
+    margin-inline-start: 0.5rem;
+    color: var(--link);
+}
+.guest-permissions legend button[aria-pressed='true'] {
+    background: var(--tint);
+}
 .guest-permissions label:has(:disabled) {
     color: var(--muted);
 }
@@ -173,6 +180,9 @@ dialog.link-dialog .confirmation-title svg {
 .guest-heading {
     gap: 0.625rem;
     margin-block: 0.5rem 1rem;
+}
+.guest-directory .lock-deadline {
+    margin-bottom: 1rem;
 }
 .guest-heading > svg {
     width: 1.75rem;
@@ -761,7 +771,7 @@ dialog.link-dialog:has(.link-copy-actions) {
     align-items: center;
 }
 .existing-links .btn.compact {
-    padding-inline: 0.5rem;
+    padding-inline: 0.375rem;
 }
 .sharing-settings {
     container-type: inline-size;

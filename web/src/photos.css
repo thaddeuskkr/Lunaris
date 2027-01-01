@@ -469,40 +469,25 @@ body:has(.viewer-review) .toast {
     display: flex;
     margin-top: 0.5rem;
 }
-.mark-choices,
-.mark-swatches {
+.mark-choices {
     margin-inline: -0.5rem;
 }
-.mark-choices button,
-.mark-swatches button {
+.mark-choices button {
     min-height: var(--compact-height);
     padding: 0.25rem 0.5rem;
     border-radius: 0.5rem;
-}
-.mark-choices button {
     width: 100%;
     text-align: start;
 }
-.mark-choices button > span {
+.mark-choices button > span:last-child {
     margin-left: auto;
     color: var(--muted);
-}
-.mark-swatches {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-}
-.mark-swatches button {
-    flex-direction: column;
-    justify-content: center;
-    gap: 0.25rem;
-    padding-inline: 0;
-    font-size: var(--caption-size);
 }
 .file-select .all-items {
     margin-top: 0.5rem;
     font-weight: var(--font-weight-semibold);
 }
-.file-select :is(.mark-choices, .mark-swatches) button:enabled:hover {
+.file-select .mark-choices button:enabled:hover {
     background: var(--hover);
 }
 .file-select form {
@@ -522,7 +507,7 @@ body:has(.viewer-review) .toast {
     }
 }
 @media (max-height: 540px) {
-    .file-popover {
+    .file-popover:not(.admin-popover) {
         inset-block: 0.75rem auto;
         max-height: calc(100dvh - 1.5rem);
     }

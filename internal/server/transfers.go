@@ -312,6 +312,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 			require(st != nil && st.Mode().IsRegular() && stamp(st) == j.Stamp, 409, "Published file missing or changed")
 		} else {
 			s.checkReview(v, candidate.Path, in.Policy, in.Review)
+			if replaces(j.Policy) {
+				s.guardDAV(v, j.Destination, false)
+			}
 			s.admitUpload(r.Context(), current, v, j.Size, j.ID)
 			s.ensurePart(v, j)
 			s.tx(func(t *sql.Tx) {
@@ -336,6 +339,9 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 			respond(w, object{"id": "", "missing": []int{}, "state": "done", "target": candidate.Path, "skipped": true, "identical": same == stamp(existing)})
 			return
 		}
+	}
+	if replaces(in.Policy) {
+		s.guardDAV(v, candidate.Path, false)
 	}
 	s.admitUpload(r.Context(), current, v, in.Size, "")
 	id = token()
@@ -658,6 +664,7 @@ func (j job) verifyRange(ctx context.Context, f *os.File, hashes string, first, 
 	return bad, nil
 }
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, u user) {
+	defer s.verifications.acquire(r.Context())()
 	lock := s.lockFor(r.PathValue("id"))
 	lock.Lock()
 	defer lock.Unlock()
@@ -762,6 +769,9 @@ func (s *Server) publishVerified(ctx context.Context, u user, v volume, j job, f
 		j.Path = j.Destination
 	}
 	target := j.Path
+	if replaces(j.Policy) {
+		s.guardDAV(v, target, false)
+	}
 	s.checkUploadReview(v, target, j)
 	require(v.permits(target, Write), 403, "Folder permission denied")
 	overwriting := false
@@ -920,6 +930,9 @@ func (s *Server) erase(v volume, j job, expired bool) {
 	st := v.inspect(j.Target, true)
 	if st != nil && stamp(st) == j.Stamp && !st.IsDir() {
 		if expired {
+			if s.davLocked(v, j.Target, false) {
+				return // Retry at the next sweep, including the stamp check.
+			}
 			v.Retention = 0
 		}
 		s.deleteItem(context.Background(), v, j.Target, j.UID, st, true)
@@ -959,6 +972,11 @@ func (s *Server) sweep() {
 		}
 	}()
 	s.attempts.Clear()
+	s.maintain("WebDAV locks", func() {
+		if len(s.protocols.locks) != 0 {
+			s.loadDAVLocks()
+		}
+	})
 	run(s.db, "DELETE FROM audit_log WHERE at<? OR id<=(SELECT max(id)-100000 FROM audit_log)", now()-90*86400)
 	run(s.db, "DELETE FROM transfer_usage WHERE day<?", transferDay()-29)
 	s.expireGuestJobs()

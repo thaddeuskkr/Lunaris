@@ -11,7 +11,7 @@ import {
     UserRoundPlus,
     X,
 } from 'lucide-react';
-import { api, base, message, params, setSharedFavourite, type Item } from './api';
+import { api, base, message, params, setSharedFavourite, shortDate, type Item } from './api';
 import { Button, Icon, LoadError } from './controls';
 import { Avatar, FileIcon } from './ui';
 import { FileLabel } from './FileLabel';
@@ -612,7 +612,7 @@ export function SharedWithMe({
                                         {permissionList(row.rights)}
                                     </span>
                                     <time dateTime={new Date(row.created * 1000).toISOString()}>
-                                        {new Date(row.created * 1000).toLocaleDateString()}
+                                        {shortDate.format(row.created * 1000)}
                                     </time>
                                 </a>
                                 <div className="received-actions">
@@ -863,8 +863,8 @@ export function SharePeople({
             {showHelp && (
                 <small id="share-help" className="share-help">
                     {folder
-                        ? 'View lets people open and download current and future files.'
-                        : 'View includes downloads. Recipients can find shared items in Shared with me.'}
+                        ? 'View includes downloads of current and future files.'
+                        : 'View includes downloads.'}
                 </small>
             )}
             <FoldingBar>

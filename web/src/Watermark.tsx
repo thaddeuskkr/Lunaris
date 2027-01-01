@@ -43,10 +43,7 @@ export function WatermarkFields({ value, change }: { value: Watermark; change: (
                     </label>
                 ))}
             </div>
-            <small>
-                Guests see these details on the image. Missing fields are skipped. An empty watermark reads
-                “Preview”.
-            </small>
+            <small>Missing fields are skipped. Blank watermarks show “Preview”.</small>
             <label>
                 Position
                 <Select
@@ -118,10 +115,7 @@ export function LinkWatermark({
                 )}
             </summary>
             <div className="stack">
-                <small>
-                    Guests see resized, watermarked photos while downloads are off. Original files stay
-                    unchanged.
-                </small>
+                <small>With downloads off, guests see resized, watermarked copies.</small>
                 {error && <small role="alert">Couldn’t load defaults. {error}</small>}
                 {value ? (
                     <>

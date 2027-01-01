@@ -32,6 +32,7 @@ type volume struct {
 	OwnerBrowsing *browseOverrides `json:",omitempty"`
 	privateOwner  string
 	required      int
+	davTokens     map[string]bool // Verified for this WebDAV mutation only.
 	markAccess    *shareMarkAccess
 	prefix        string
 	rules         driveRules

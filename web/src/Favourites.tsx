@@ -306,10 +306,10 @@ export function Favourites({
                                 {term
                                     ? 'Try another file, folder or drive name.'
                                     : recent
-                                      ? 'Open a file or folder or upload a file to see it here.'
+                                      ? 'Open or upload a file to see it here.'
                                       : !favourites
-                                        ? 'Choose Add to collection from a file or folder’s menu.'
-                                        : 'Choose Add to favourites from a file or folder’s menu to keep it here.'}
+                                        ? 'Use Add to collection in the item menu.'
+                                        : 'Use Add to favourites in the item menu.'}
                             </p>
                         </div>
                     ) : (

@@ -105,8 +105,7 @@ export function IncomingTransfers({
                 </div>
             ))}
             <small className="mt-2">
-                The download follows verified blocks as they arrive. It stops if the uploader cancels or
-                stalls for two minutes.
+                Live downloads stop if the uploader cancels or stalls for two minutes.
             </small>
         </section>
     );

@@ -179,30 +179,3 @@
         display: block;
     }
 }
-@media (max-width: 46rem) {
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) {
-        display: grid;
-        grid-template-columns: repeat(5, auto);
-        padding-block: 0;
-    }
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) a {
-        min-height: max(44px, 2.75rem);
-    }
-}
-
-@media (max-width: 26rem) and (min-height: 501px), (max-width: 369px) {
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) {
-        grid-template-columns: repeat(12, minmax(0, 1fr));
-    }
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) a {
-        grid-column: span 4;
-    }
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) a:nth-child(-n + 4) {
-        grid-column: span 3;
-    }
-}
-@media (max-height: 500px) {
-    .admin-tabs[data-admin]:has(a[href='/admin/overview']) a {
-        min-height: 44px;
-    }
-}

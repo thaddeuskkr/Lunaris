@@ -4,14 +4,16 @@ import (
 	"context"
 	"io/fs"
 	"net"
-	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
 type protocolConfig struct {
 	dav         bool
+	locksMu     sync.RWMutex
+	locks       davLocks
 	writers     chan struct{}
 	listings    chan struct{}
 	proxy       net.IP
@@ -45,7 +47,7 @@ func (s *Server) startProtocols() {
 func (s *Server) protocolInfo() object {
 	out := object{}
 	if s.protocols.dav {
-		out["webdav"] = "/dav/"
+		out["webdav"] = "/"
 	}
 	if s.protocols.listener != nil {
 		out["sftp"] = s.protocols.listener.Addr().String()
@@ -209,7 +211,7 @@ func (r *mountReader) readAt(b []byte, off int64) (int, error) {
 	return n, err
 }
 
-func (m mount) mutate(ctx context.Context, op, name, target string, h http.Header) {
+func (m mount) mutate(ctx context.Context, op, name, target string, d *davRequest) (replaced bool) {
 	vid, p := mountPath(name)
 	require(p != "", 403, "Select an item")
 	m.withUser(ctx, true, func(u user) {
@@ -217,8 +219,24 @@ func (m mount) mutate(ctx context.Context, op, name, target string, h http.Heade
 		require(rights != 0, 405, "Unsupported operation")
 		v := m.access(u, vid, p, rights)
 		st := v.inspect(p, op == "mkdir")
-		davConditions(h, st)
+		if d != nil {
+			davConditions(d.header, st)
+		}
+		locks := m.s.activeDAVLocks()
+		accepted := d.evaluate(locks, u, v, p, st)
+		v.davTokens = accepted
+		var release []string
+		if op != "copy" && len(locks) > 0 {
+			src := davKey(vid, p)
+			for key := range locks {
+				if withinPath(src, key) {
+					m.s.requireDAVToken(key, accepted)
+					release = append(release, key)
+				}
+			}
+		}
 		dest := ""
+		previous := ""
 		emptyOnly := false
 		switch op {
 		case "mkdir":
@@ -228,9 +246,13 @@ func (m mount) mutate(ctx context.Context, op, name, target string, h http.Heade
 			require(id == vid && to != "", 403, "Choose a path on the same drive")
 			require(v.permits(to, List|Write), 403, "Permission denied")
 			require(v.inspect(parent(to), false).IsDir(), 409, "Missing parent")
-			require(v.inspect(to, true) == nil, 412, "Destination exists")
-			if op == "copy" && st.IsDir() {
-				require(h.Get("Depth") != "0", 400, "Folder copy requires full depth")
+			m.s.requireDAVToken(davKey(vid, to), accepted)
+			if old := v.inspect(to, true); old != nil {
+				require(op == "move" && d != nil && d.overwrite && st.Mode().IsRegular() && old.Mode().IsRegular(), 412, "Destination exists")
+				previous = linkIdentity(old)
+			}
+			if op == "copy" && st.IsDir() && d != nil {
+				require(d.header.Get("Depth") != "0", 400, "Folder copy requires full depth")
 			}
 			dest = to
 		case "remove", "rmdir":
@@ -239,6 +261,15 @@ func (m mount) mutate(ctx context.Context, op, name, target string, h http.Heade
 			op = "delete"
 		}
 		defer m.s.refreshIndex(vid)
-		m.s.mutateOne(ctx, u, v, op, p, dest, emptyOnly)
+		if previous != "" {
+			m.s.replaceItem(ctx, u, v, v, p, dest, previous, true)
+			replaced = true
+		} else {
+			m.s.mutateOne(ctx, u, v, op, p, dest, emptyOnly)
+		}
+		for _, key := range release {
+			m.s.setDAVLock(key, davLock{})
+		}
 	})
+	return replaced
 }

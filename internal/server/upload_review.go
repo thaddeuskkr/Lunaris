@@ -46,7 +46,8 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 		if st := v.inspect(p, true); st != nil {
 			reviews[i] = uploadReview(v, p, linkIdentity(st))
 			if in.Policy == "ask" {
-				conflicts = append(conflicts, fileConflict{Index: i, Incoming: conflictSide{Size: file.Size, Modified: file.Mtime}, Existing: sideInfo(st), Replace: !st.IsDir() && v.permits(p, Delete)})
+				locked := !st.IsDir() && s.davLocked(v, p, false)
+				conflicts = append(conflicts, fileConflict{Index: i, Incoming: conflictSide{Size: file.Size, Modified: file.Mtime}, Existing: sideInfo(st), Replace: !locked && !st.IsDir() && v.permits(p, Delete), WebDAVLocked: locked})
 			}
 		}
 	}

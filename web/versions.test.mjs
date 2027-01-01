@@ -10,11 +10,15 @@ await exercise('versions', async ({ p, url, vid, api, storage, shot, makePage })
     const history = url + '/history';
     await p.goto(history);
     await p.getByRole('heading', { name: 'No drives are keeping history' }).waitFor();
-    await p.getByText(/Settings → My account/).waitFor();
+    const retention = (page) => page.getByRole('link', { name: 'Set retention for Private files' });
+    await retention(p).waitFor();
     await p.getByText(/Administration → Volumes/).waitFor();
     await hiddenRefresh();
     assert.equal(await p.getByLabel('Search trash and versions').count(), 0);
     await shot(p, 'off');
+    await retention(p).click();
+    await p.waitForURL(url + '/settings/private-files');
+    await p.getByLabel('Keep deleted files and previous versions').waitFor();
 
     const rules = 'rules?volume=' + vid;
     await api(rules, { ...(await api(rules)), Retention: 30 }, 'PUT');
@@ -28,7 +32,7 @@ await exercise('versions', async ({ p, url, vid, api, storage, shot, makePage })
     assert(login.ok());
     await member.goto(history);
     await member.getByText(/Ask an administrator to enable retention/).waitFor();
-    await member.getByText(/Settings → My account/).waitFor();
+    await retention(member).waitFor();
     assert.equal(await member.getByText(/Administration → Volumes/).count(), 0);
     await member.goto(history + '?volume=' + vid);
     await member.getByText(/History for this drive is unavailable/).waitFor();

@@ -11,6 +11,7 @@ await exercise('file-actions', async ({ p, storage, vid, url, shot }) => {
     const archive = join(storage, 'Archives');
     await mkdir(join(archive, 'Nested', 'Deep'), { recursive: true });
     await mkdir(join(storage, longFolder));
+    await mkdir(join(storage, 'Winter selections'));
     for (const name of names) await writeFile(join(archive, name), 'source');
     await writeFile(join(storage, names[0]), 'existing');
     const button = (name) => p.getByRole('button', { name, exact: true });
@@ -23,8 +24,16 @@ await exercise('file-actions', async ({ p, storage, vid, url, shot }) => {
     };
     const trail = button('Full folder path');
     const up = button('Up a folder');
-    await p.setViewportSize({ width: 390, height: 844 });
+    await p.setViewportSize({ width: 375, height: 812 });
     await p.goto(url + '/drive/' + vid);
+    await file('Winter selections').click();
+    const title = p.getByRole('heading', { name: 'Winter selections', exact: true });
+    assert(
+        await title.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
+    );
+    assert.equal(await p.getByLabel('Search files', { exact: true }).getAttribute('placeholder'), 'Search');
+    await up.click();
+    await p.setViewportSize({ width: 390, height: 844 });
     await file(longFolder).click();
     await trail.click();
     await p.locator('.crumbs.expanded').getByText(longFolder).waitFor();

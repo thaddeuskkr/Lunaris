@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { api, pollResource, bytes, message, base } from './api';
+import { api, localTime, pollResource, bytes, message, base } from './api';
 import { Progress, Button, ActionLink, Icon } from './controls';
 import { Download, RotateCw, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -36,7 +36,6 @@ export type Job = {
     updated: number;
 };
 const reference = (job: Job) => '#' + job.id.slice(0, 8);
-const submitted = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
 const active = (j: Job) => j.state === 'running' || j.state === 'queued';
 export function jobName(kind: string) {
     if (kind === 'purge') return 'Permanent deletion';
@@ -252,7 +251,7 @@ function JobStatus({ job: j }: { job: Job }) {
                 </>
             )}
             {j.kind === 'archive' && state === 'done' && (
-                <small>Available until {submitted.format((j.updated + 86400) * 1000)}</small>
+                <small>Available until {localTime.format((j.updated + 86400) * 1000)}</small>
             )}
         </div>
     );
@@ -264,7 +263,7 @@ function JobTime({ job }: { job: Job }) {
         <small className="block muted tabular-nums">
             <bdi>{reference(job)}</bdi> ·{' '}
             <time dateTime={created.toISOString()} title={created.toLocaleString()}>
-                {submitted.format(created)}
+                {localTime.format(created)}
             </time>
             {job.kind === 'private-storage' && (
                 <>

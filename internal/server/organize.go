@@ -32,6 +32,9 @@ func (s *Server) crossDrive(ctx context.Context, u user, from, to volume, src, d
 	s.guardPaths(ctx, from, src)
 	s.guardPaths(ctx, to, dst)
 	st := from.inspect(src, false)
+	if move {
+		s.guardDAV(from, src, st.IsDir())
+	}
 	require(to.inspect(dst, true) == nil, 409, "Destination exists")
 	require(to.inspect(parent(dst), false).IsDir(), 400, "Select a destination folder")
 	if st.IsDir() {

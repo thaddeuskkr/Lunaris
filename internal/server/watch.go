@@ -16,6 +16,7 @@ func (s *Server) watchFolder(w http.ResponseWriter, r *http.Request, u user) {
 			Path           string
 			Size, Modified int64
 			Dir            bool
+			WebDAVLocked   *bool
 			FolderSize     *int64
 		}
 	}
@@ -44,6 +45,9 @@ func (s *Server) watchFolder(w http.ResponseWriter, r *http.Request, u user) {
 		}
 		check(e)
 		changed = st.IsDir() != it.Dir || !st.IsDir() && !st.Mode().IsRegular() || st.Size() != it.Size || st.ModTime().UnixMilli() != it.Modified
+		if !changed && !it.Dir && it.WebDAVLocked != nil {
+			changed = *it.WebDAVLocked != s.davLocked(v, it.Path, false)
+		}
 		if it.Dir && (req.WatchSizes || it.FolderSize != nil) {
 			measured = append(measured, item{Dir: true, Path: it.Path, stamp: stamp(st)})
 			expected = append(expected, it.FolderSize)

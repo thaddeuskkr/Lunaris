@@ -10,6 +10,7 @@ import { TextContent } from './TextContent';
 import './text.css';
 
 type Document = {
+    webdavLocked?: boolean;
     warning?: string;
     text: string;
     revision: string;
@@ -22,11 +23,13 @@ const markdown = (name: string) => /\.(md|markdown)$/i.test(name);
 const lines = (text: string) => text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n');
 
 export const TextPreview = memo(function TextPreview({
+    locked,
     file,
     changed,
     measure,
 }: {
     file: Item;
+    locked?: boolean;
     changed: () => void;
     measure?: (value: { id: string; size: number }) => void;
 }) {
@@ -153,7 +156,7 @@ export const TextPreview = memo(function TextPreview({
                         <>
                             <small role="status">{saved}</small>
                             <Icon icon={RefreshCw} label="Reload text" onClick={() => reload((n) => n + 1)} />
-                            {doc.editable && (
+                            {doc.editable && !locked && (
                                 <Button
                                     compact
                                     tone="secondary"
@@ -172,6 +175,13 @@ export const TextPreview = memo(function TextPreview({
                 </div>
             </div>
             {error && <p role="alert">{error}</p>}
+            {doc.webdavLocked && (
+                <small className="review-warning" role="status">
+                    {locked
+                        ? 'Reload the text after the lock is released to edit it.'
+                        : 'The lock was released. Reload the text to edit it.'}
+                </small>
+            )}
             {editing && doc.warning && (
                 <small className="review-warning" role="note">
                     {doc.warning}

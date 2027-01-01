@@ -171,9 +171,8 @@ func logRoute(r *http.Request) string {
 		return "static"
 	case "/api/":
 		return "unmatched-api"
-	}
-	if withinPath("/dav", r.URL.Path) {
-		return "/dav/{path...}"
+	case "webdav":
+		return "webdav"
 	}
 	return "unmatched"
 }
@@ -210,7 +209,7 @@ func (s *Server) logRequest(r *http.Request, w *loggedResponse, start time.Time)
 	}
 	method := r.Method
 	switch method {
-	case "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PROPFIND", "MKCOL", "COPY", "MOVE":
+	case "GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PROPFIND", "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK":
 	default:
 		method = "OTHER"
 	}
