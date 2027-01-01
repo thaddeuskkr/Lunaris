@@ -317,12 +317,13 @@ async function textStyle(item) {
         return { fontFamily, fontSize, fontWeight };
     });
 }
-async function checkMobileTabs(tabs, count = 4) {
+async function checkMobileTabs(tabs, count) {
     const sizes = await tabs.evaluateAll((items) =>
         items.map((el) => parseFloat(getComputedStyle(el).fontSize)),
     );
+    assert.equal(sizes.length, count, 'Unexpected number of mobile settings tabs');
     assert(
-        sizes.length === count && sizes.every((size) => size >= 13 && size === sizes[0]),
+        sizes.every((size) => size >= 13 && size === sizes[0]),
         'Small or uneven mobile tab labels: ' + sizes.join(', '),
     );
 }
@@ -1076,7 +1077,8 @@ async function openAdministration(p) {
     const menu = p.getByRole('navigation', { name: 'Account menu' });
     await menu.getByRole('link', { name: 'Administration', exact: true }).click();
     await menu.waitFor({ state: 'hidden' });
-    await p.waitForURL(url + '/admin/users');
+    await p.waitForURL(url + '/admin/overview');
+    await p.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
 }
 
 async function checkAdminActions(p) {
@@ -1322,6 +1324,9 @@ async function checkFolderTree(p) {
     await expanded('Design').waitFor();
     await openAdministration(p);
     await p.locator('aside .back-link').waitFor();
+    // Overview limits its content width. Check alignment on the full-width Users page.
+    await p.getByRole('link', { name: 'Users', exact: true }).click();
+    await p.getByRole('button', { name: 'Add user', exact: true }).waitFor();
     const admin = await p.locator('.admin-heading').boundingBox();
     assert.equal(admin.x, x);
     assert.equal(admin.width, width);
@@ -1807,17 +1812,10 @@ async function checkBulkTransfers(p) {
     assert(await warnsOnLeave());
     await openTransfers(p);
     await p
-        .getByText(/Only in this tab/)
-        .first()
-        .waitFor();
-    await p
         .getByText(/Uploading ·/)
         .nth(1)
         .waitFor();
-    await p
-        .getByText(/Queued ·/)
-        .nth(2)
-        .waitFor();
+    await p.getByText('Queued · 7 B', { exact: true }).nth(2).waitFor();
     await screenshot(p, 'bulk-active');
     await button('Pause all').click();
     await p
@@ -2656,7 +2654,7 @@ async function checkAccount(admin) {
         await menu.getByRole('link', { name: 'Settings' }).click();
         await p.getByText('This session').waitFor();
         await screenshot(p, 'account-mobile');
-        await checkMobileTabs(p.locator('.admin-tabs a'));
+        await checkMobileTabs(p.locator('.admin-tabs a'), 6);
         await p.locator('.admin-tabs').getByRole('link', { name: 'Sharing' }).click();
         await p.waitForURL(url + '/settings/sharing');
         await p.reload();
@@ -2993,6 +2991,7 @@ try {
     await screenshot(p, 'collapsed');
     assert((await p.locator('aside').boundingBox()).width <= 75);
     await openAdministration(p);
+    await link('Users').click();
     await p.getByText('Add user').waitFor();
     assert.equal(await p.getByRole('dialog').count(), 0);
     await p.keyboard.press('Control+Shift+n');
@@ -3083,6 +3082,7 @@ try {
     await screenshot(p, 'storage-meter');
     await checkStorageRing(p, 50);
     await openAdministration(p);
+    await link('Users').click();
     await p.locator('.admin-list').getByText('admin', { exact: true }).click();
     await p.getByLabel('Storage unit').selectOption({ label: 'MB' });
     await p.getByLabel('Storage amount').fill('1');
@@ -3094,6 +3094,7 @@ try {
     await screenshot(p, 'storage-over');
     await checkStorageRing(p, 100);
     await openAdministration(p);
+    await link('Users').click();
     await p.locator('.admin-list').getByText('admin', { exact: true }).click();
     await p.getByLabel('Storage limit').selectOption('inherit');
     await saveEntity();

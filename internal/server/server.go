@@ -45,6 +45,7 @@ type Server struct {
 	events                     *eventHook
 	Config                     Config
 	settings                   atomic.Pointer[Settings]
+	privateRules               atomic.Pointer[privateDefaults]
 	settingsMu                 sync.Mutex
 	authMu                     sync.RWMutex
 	provider                   http.Handler
@@ -313,6 +314,7 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 		})
 	}
 	s.loadSettings()
+	s.loadPrivateDefaults()
 	run(s.db, shareSetSchema)
 	if prepare {
 		require(!s.exists("SELECT 1 FROM backup_manifest LIMIT 1"), 409, "Backup already prepared. Start the server to verify it first.")
@@ -365,7 +367,7 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 	s.mux.Handle("/api/", http.NotFoundHandler())
 	s.mux.Handle("GET /settings/appearance", http.RedirectHandler("/settings/account", http.StatusFound))
 	// Only known workspace routes serve the SPA. Admin data stays behind the authenticated API.
-	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/shared", "/shared/{id}", "/download/{id}", "/settings", "/settings/account", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
+	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/shared", "/shared/{id}", "/download/{id}", "/settings", "/settings/account", "/settings/browsing", "/settings/private-files", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
 		"/admin/email", "/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"} {
 		s.mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			u := s.current(r)

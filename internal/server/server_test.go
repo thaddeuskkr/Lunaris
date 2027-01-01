@@ -255,6 +255,8 @@ func TestAuthorization(t *testing.T) {
 	f.cookie = cookie.Value
 	f.call("GET", "uploads/"+mine+"?chunk=0", nil, 403)
 	f.call("PUT", "uploads/"+mine+"/0", b, 403)
+	f.call("POST", "uploads/"+mine+"/finish", nil, 403)
+	f.call("POST", "uploads", m, 403)
 	f.call("GET", "files/"+page.Items[0].ID, nil, 200)
 	f.cookie = admin
 	f.call("POST", "admin/revoke", object{"id": uid}, 200)

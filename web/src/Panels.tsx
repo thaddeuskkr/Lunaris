@@ -1082,9 +1082,13 @@ function AdminSettings({
     const [detailsNotice, savedDetails] = useSaveNotice();
     const [accessNotice, savedAccess] = useSaveNotice();
     const rules = useDriveRules(
-        tab === 'volume' && snapshot?.volumes.some((v) => v.id === id && v.enabled && v.available)
-            ? id
-            : undefined,
+        tab !== 'volume'
+            ? undefined
+            : id === undefined
+              ? 'private-defaults'
+              : snapshot?.volumes.some((v) => v.id === id && v.enabled && v.available)
+                ? id
+                : undefined,
         () => {
             setSaveError('');
             savedDetails('');
@@ -1260,12 +1264,18 @@ function AdminSettings({
     }
     function saveDefault(e: FormEvent) {
         e.preventDefault();
-        if (!locationChanged || busy || !data) return;
+        if ((!locationChanged && !rules.count) || busy || !data) return;
         const expectedHomes = data.users.filter((user) => user.hasHome && !user.personalOverride).length;
         const commit = async () => {
             saving(true);
             setSaveError('');
             try {
+                if (rules.count) {
+                    await rules.save();
+                    refresh();
+                    savedDetails('Private file defaults saved');
+                }
+                if (!locationChanged) return;
                 const result = await api<{ personalBase: string } | { job: string }>(
                     '/admin/private-storage',
                     {
@@ -1284,23 +1294,28 @@ function AdminSettings({
                 refresh();
                 savedDetails('Private storage location saved');
             } catch (e) {
-                if (expectedHomes) throw e;
+                if (locationChanged && expectedHomes) throw e;
                 setSaveError(message(e));
             } finally {
                 saving(false);
             }
         };
-        if (!expectedHomes) return void commit();
+        if (!locationChanged || !expectedHomes) return void commit();
         ask({
             title: 'Move private files?',
             action: 'Move and save',
             icon: HardDrive,
-            children: <MovePrivateFiles count={expectedHomes} from={data.personalBase} to={privatePath} />,
+            children: (
+                <>
+                    <MovePrivateFiles count={expectedHomes} from={data.personalBase} to={privatePath} />
+                    {!!rules.count && <p>Private file defaults will be saved before the move starts.</p>}
+                </>
+            ),
             confirm: commit,
         });
     }
     function openEntity(next: string) {
-        if (!busy && (!locationChanged || confirmDiscard())) edit(next);
+        if (!busy && (!count || confirmDiscard())) edit(next);
     }
     async function post(kind: string, body: object) {
         saving(true);
@@ -1642,7 +1657,8 @@ function AdminSettings({
                                         {...unsaved}
                                         onSubmit={saveDefault}
                                     >
-                                        <fieldset disabled={busy}>
+                                        <h2>Private files</h2>
+                                        <fieldset className="mt-3" disabled={busy}>
                                             <PrivateLocation
                                                 mode="default"
                                                 value={privatePath}
@@ -1651,6 +1667,7 @@ function AdminSettings({
                                                 boundary={data.storageBase}
                                             />
                                         </fieldset>
+                                        <DriveRules defaults={defaults} rules={rules} busy={busy} />
                                     </form>
                                     <h2>Shared volumes</h2>
                                 </>

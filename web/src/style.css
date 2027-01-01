@@ -195,6 +195,10 @@ button,
 button:disabled {
     opacity: 0.5;
 }
+button:disabled[aria-busy='true'] {
+    opacity: 1;
+    cursor: progress;
+}
 .btn {
     @apply inline-flex items-center justify-center whitespace-nowrap;
     border-radius: 0.55rem;
@@ -2842,6 +2846,12 @@ aside .back-link {
         }
         .admin-tabs[data-admin] a:nth-child(n + 5) {
             padding-inline: 0.125rem;
+        }
+    }
+    @container (17rem < width <= 30rem) {
+        .admin-tabs:not([data-admin]) a {
+            flex-basis: 32%;
+            min-height: max(44px, 2.75rem);
         }
     }
     @container (max-width: 18rem) {

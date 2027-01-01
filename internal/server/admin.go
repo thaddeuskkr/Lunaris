@@ -23,12 +23,14 @@ type volume struct {
 	Quota         int64
 	Personal      bool
 	Rights        int
-	HasHistory    bool            `json:",omitempty"`
-	Retention     int             `json:",omitempty"`
-	RulesRevision int             `json:",omitempty"`
-	Live          bool            `json:",omitempty"`
-	HiddenLocked  bool            `json:",omitempty"`
-	Browsing      *BrowseDefaults `json:",omitempty"`
+	HasHistory    bool             `json:",omitempty"`
+	Retention     int              `json:",omitempty"`
+	RulesRevision int              `json:",omitempty"`
+	Live          bool             `json:",omitempty"`
+	HiddenLocked  bool             `json:",omitempty"`
+	Browsing      *BrowseDefaults  `json:",omitempty"`
+	OwnerBrowsing *browseOverrides `json:",omitempty"`
+	privateOwner  string
 	required      int
 	markAccess    *shareMarkAccess
 	prefix        string

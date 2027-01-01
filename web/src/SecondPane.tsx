@@ -1,3 +1,4 @@
+import { mergePages, reconcileSelection, useFileSelection } from './fileSelection';
 import { useBand, focusRow, useFolderWatch } from './Listing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
 import {
@@ -44,7 +45,7 @@ import {
     navigateFiles,
     useStackedGridRow,
 } from './FileViews';
-import { sortFields, useBrowsing } from './Browsing';
+import { folderQuery, sortFields, useBrowsing } from './Browsing';
 import { FileSelect } from './FileSelect';
 import { ViewSwitch } from './FileToolbar';
 import { PathEditor, SelectResults } from './FolderTools';
@@ -88,61 +89,10 @@ export async function readPages(
     }
 }
 
-export function itemIDs(items: Item[]) {
-    const ids = new Set<string>();
-    for (const item of items) ids.add(item.ID);
-    return ids;
-}
-
-export function toggleLoaded(items: Item[], selected: Item[], allLoaded: boolean) {
-    if (!selected.length) return items.slice();
-    const loaded = itemIDs(items);
-    const offPage = selected.filter((item) => !loaded.has(item.ID));
-    return allLoaded ? offPage : offPage.concat(items);
-}
-
 export function commonRights(items: Item[], rights: number, initial = rights) {
     return items.reduce((mask, item) => mask & (item.Rights ?? rights), initial);
 }
 
-// A rename can move an already displayed ID past the page cursor.
-// Prefer its latest name and position, keeping a single selectable row.
-export function mergePages(previous: Item[], incoming: Item[]) {
-    const rows = new Map<string, Item>();
-    for (const file of previous) rows.set(file.ID, file);
-    for (const file of incoming) {
-        rows.delete(file.ID);
-        rows.set(file.ID, file);
-    }
-    return [...rows.values()];
-}
-
-// Swaps and resorting may move selected rows off the visible pages. Keep only
-// the requested IDs, and use fresh metadata and rights before enabling actions.
-export async function reconcileSelection(
-    chosen: Item[],
-    rows: Item[],
-    cursor: string,
-    query: Record<string, string>,
-    signal?: AbortSignal,
-) {
-    if (!chosen.length) return [];
-    const wanted = new Map<string, string>();
-    for (const item of chosen) wanted.set(item.ID, item.Path);
-    const valid = new Map<string, Item>();
-    function collect(items: Item[]) {
-        for (const f of items) if (wanted.get(f.ID) === f.Path) valid.set(f.ID, f);
-    }
-    collect(rows);
-    while (cursor && valid.size < wanted.size) {
-        const page = await api<Page>('/files' + params({ ...query, cursor }), undefined, 'GET', signal);
-        if (signal?.aborted) return [];
-        collect(page.items);
-        if (cursor === page.cursor) throw new Error('The folder changed. Refresh to check the selection.');
-        cursor = page.cursor;
-    }
-    return chosen.flatMap((f) => valid.get(f.ID) ?? []);
-}
 type Clipboard = ReturnType<typeof useFileClipboard>;
 
 export type PaneActions = {
@@ -186,7 +136,7 @@ export function SecondPane({
     swap,
     close,
     version,
-    hidden,
+    hidden: localHidden,
     stacked,
     clipboard,
     drag,
@@ -206,7 +156,7 @@ export function SecondPane({
     submitEdit: (draft: Edit, name: string) => Promise<void>;
     batchRename: (items: Item[]) => void;
     remove: (items: Item[]) => void;
-    setWritable: (allowed: boolean) => void;
+    setWritable: (allowed: boolean | undefined) => void;
     recordVisit: (id: string) => void;
     profile: Profile;
     volume: Volume;
@@ -215,7 +165,7 @@ export function SecondPane({
     swap: (snapshot: PaneSnapshot) => void;
     close: () => void;
     version: number;
-    hidden: boolean;
+    hidden?: boolean;
     stacked: boolean;
     clipboard: Pick<Clipboard, 'copy' | 'clip'> & {
         destination?: string;
@@ -254,30 +204,28 @@ export function SecondPane({
     const anchor = useRef(0);
     const rights = (page?.rights ?? volume.Rights) & volume.Rights;
     const writable = !!page && !!(rights & 4);
+    const checkingWrite = !page && loading && !!(volume.Rights & 4);
     useLayoutEffect(() => {
-        setWritable(writable);
-        return () => setWritable(false);
-    }, [setWritable, writable]);
-    const browsing = useBrowsing(
-        profile.user.ID,
-        id,
-        volume.Browsing ?? profile.browsing,
-        !!(rights & 2),
-        path,
-    );
+        setWritable(checkingWrite ? undefined : writable);
+        return () => setWritable(undefined);
+    }, [setWritable, checkingWrite, writable]);
+    const browsing = useBrowsing(profile, id, volume, !!(rights & 2), path);
+    const hidden = localHidden ?? browsing.defaults.ShowHidden ?? true;
     const { grid, sort, desc, columns, density } = browsing;
     const query = useMemo(
         () => ({
             ...filterParams(filters),
             watch: !q && !filters ? '1' : '0',
-            hidden: hidden && !volume.HiddenLocked ? '1' : '0',
+            ...folderQuery(
+                sort,
+                desc,
+                hidden && !volume.HiddenLocked,
+                browsing.hideRaw,
+                !q && !filters ? browsing.summary : '',
+            ),
             volume: id,
             path,
             q,
-            sort,
-            desc: desc ? '1' : '0',
-            hideRaw: browsing.hideRaw ? '1' : '0',
-            ...(browsing.summary && !q && !filters && { defaults: '1' }),
         }),
         [id, path, q, filters, sort, desc, browsing.hideRaw, browsing.summary, hidden, volume.HiddenLocked],
     );
@@ -285,7 +233,7 @@ export function SecondPane({
     useStackedGridRow(listing, stacked && grid, items);
     const access = useLinkStatus(id, items, path, pauseShareStatus);
     const hints = useListingHints(items);
-    const selected = useMemo(() => itemIDs(chosen), [chosen]);
+    const { selectedSet: selected, mark, selectAll } = useFileSelection(items, chosen, select, anchor);
     const mask = useMemo(() => commonRights(chosen, rights), [chosen, rights]);
     const read = !!(mask & 2),
         move = (mask & 36) === 36;
@@ -307,7 +255,7 @@ export function SecondPane({
     const need = clip?.op === 'copy' ? 2 : clip?.volume === id ? 36 : 46;
     const allowPaste =
         clip &&
-        rights & 4 &&
+        writable &&
         (clip.rights & need) === need &&
         (clip.volume !== id || !pasteProblem(clip.paths, path));
     const defaults = !q && !filters ? browsing.summary : '';
@@ -397,18 +345,15 @@ export function SecondPane({
             else focusRow(el, i, '.filename', true);
         }
     }, [page]);
-    const { displayed, windowed, captureOrder } = useSortedListing(
+    const { displayed, windowed, changeSort } = useSortedListing(
         listing,
-        grid,
+        browsing,
         JSON.stringify([id, path, q, filters, defaults, query.hidden, query.hideRaw, volume.RulesRevision]),
         items,
         page?.total ?? 0,
         loading,
     );
-    function changeSort(field: string, descending: boolean) {
-        captureOrder();
-        browsing.save({ sort: field, desc: descending });
-    }
+
     useEffect(() => {
         search(q);
         toggleSearch(!!q || !!filters);
@@ -473,14 +418,6 @@ export function SecondPane({
                 }}
             />
         );
-    }
-    function mark(f: Item, i: number, shift: boolean) {
-        if (shift) {
-            select(items.slice(Math.min(i, anchor.current), Math.max(i, anchor.current) + 1));
-            return;
-        }
-        anchor.current = i;
-        select(selected.has(f.ID) ? chosen.filter((x) => x.ID !== f.ID) : [...chosen, f]);
     }
     const selectionName =
         chosen.length > 1
@@ -594,13 +531,7 @@ export function SecondPane({
                     field.current?.select();
                 } else if (mod) {
                     if (key === 'a') {
-                        select(
-                            toggleLoaded(
-                                items,
-                                chosen,
-                                items.every((item) => selected.has(item.ID)),
-                            ),
-                        );
+                        selectAll();
                     } else if (key === 'v' && allowPaste) paste();
                     else if (key === 'c' && read && chosen.length) hold('copy');
                     else if (key === 'x' && move && chosen.length) hold('move');
@@ -678,7 +609,8 @@ export function SecondPane({
                     total={page?.total ?? 0}
                     query={query}
                     searching={!!q || !!filters}
-                    disabled={loading || !!failure || !!editing || !page}
+                    loading={loading || !page}
+                    disabled={!!failure || !!editing}
                     pending={pendingEdits}
                     replacing={!!chosen.length}
                     select={select}

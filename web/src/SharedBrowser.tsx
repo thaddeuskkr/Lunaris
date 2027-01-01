@@ -1,10 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     ArrowLeft,
-    ArrowUp,
-    ArrowDown,
-    ArrowUpDown,
-    SlidersHorizontal,
     CloudUpload,
     Download,
     Ellipsis,
@@ -24,40 +20,57 @@ import {
 } from 'lucide-react';
 import {
     api,
-    compactPage,
     base,
     download,
+    isRaw,
     markings,
     message,
     params,
     parentPath,
     request,
-    scopedFile,
     setSharedFavourite,
     withMarkings,
     type FileMarks,
     type Item,
-    type Page,
     type Profile,
 } from './api';
 import { confirmDiscard, type Workspace } from './navigation';
-import { useBrowsing, sortFields } from './Browsing';
-import { Compare } from './Compare';
+import {
+    FolderFilterSummary,
+    ListingHeader,
+    folderQuery,
+    folderVisibility,
+    sortLabel,
+    useBrowsing,
+    viewActions,
+    type useVisibility,
+} from './Browsing';
+import { FolderDescription } from './TextPreview';
+import { Compare, canCompare } from './Compare';
 import type { LibraryState } from './Collections';
-import { Button, Icon, LoadError, MoreFiles } from './controls';
+import { Button, Icon, LoadError, loadingButton, MoreFiles } from './controls';
 import { DialogLayer } from './DialogLayer';
-import { FolderOptions } from './FolderTools';
+import { FileSelect } from './FileSelect';
+import {
+    mergePages,
+    reconcileSelection,
+    sharedPage,
+    useFileSelection,
+    type SharedListing,
+} from './fileSelection';
+import { FolderOptions, SelectResults } from './FolderTools';
 import { accessLabel, permissionNames, SharedStar } from './DirectShares';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
 import { FileToolbar } from './FileToolbar';
 import {
     FileCells,
+    FileEntry,
     FileRows,
     Inspector,
     useListingHints,
     navigateFiles,
     SelectionBar,
-    SelectionCount,
+    SelectionSummary,
     useSortedListing,
     Viewer,
     ViewerLayer,
@@ -65,7 +78,7 @@ import {
 import { guest, UploadResults, useSubmissions, type GuestInfo } from './GuestPage';
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { OpenShare } from './Links';
-import { focusRow } from './Listing';
+import { focusRow, useBand } from './Listing';
 import type { Play } from './Media';
 import { arrive, fadeIn } from './motion';
 import { markingKey, type EditMarkings } from './Photos';
@@ -74,6 +87,7 @@ import { SharedActions, type SharedAction } from './SharedActions';
 import './shared-browser.css';
 
 type Props = {
+    visibility: ReturnType<typeof useVisibility>;
     apiPath: string;
     library: LibraryState;
     recordVisit: (path: string, share: string) => void;
@@ -85,12 +99,6 @@ type Props = {
     query: string;
     clear: () => void;
     favourited: (removed: boolean) => void;
-};
-type Listing = Pick<Page, 'items' | 'cursor' | 'total'> & {
-    folder: boolean;
-    favourite: boolean;
-    rights: number;
-    review: boolean;
 };
 type Position = { folder: string; file?: string };
 const empty: Item[] = [];
@@ -148,6 +156,7 @@ export function SharedBrowser(props: Props) {
 }
 
 function SharedFiles({
+    visibility,
     apiPath,
     library,
     recordVisit,
@@ -176,14 +185,19 @@ function SharedFiles({
         get = !!(info.permissions & guest.get);
     const [{ folder: path, file }, locate] = useState(() => position(info));
     const [term, search] = useState('');
-    const [page, setPage] = useState<Listing & { path: string }>();
+    const [page, setPage] = useState<SharedListing & { path: string }>();
     const [loading, wait] = useState(read);
     const [failure, fail] = useState('');
     const [error, report] = useState('');
     const [notice, notify] = useState('');
     const [version, refresh] = useState(0);
     const [inspecting, inspect] = useState(false);
-    const [chosen, select] = useState<string[]>([]);
+    const [selected, setSelected] = useState<Item[]>([]);
+    const [criterion, setCriterion] = useState('');
+    function select(items: Item[], label = '') {
+        setSelected(items);
+        setCriterion(label);
+    }
     const reveal = useRef<string | undefined>(history.state?.reveal);
     const [target, point] = useState<Item>();
     const [action, show] = useState<SharedAction>();
@@ -200,15 +214,44 @@ function SharedFiles({
     const { menu, trigger, context, close } = useFileMenu();
     const popup = usePresence(menu);
     const [viewOptions, showOptions] = useState(false);
-    const browsing = useBrowsing(profile.user.ID, 'shared', profile.browsing, read);
-    const { grid, desc, columns, density } = browsing;
-    const sort = browsing.sort === 'captured' ? 'modified' : browsing.sort;
-    const items = page?.items ?? empty;
-    const chosenPaths = useMemo(() => new Set(chosen), [chosen]);
-    const selected = useMemo(
-        () => (chosenPaths.size ? items.filter((it) => chosenPaths.has(it.Path)) : empty),
-        [items, chosenPaths],
+    const directFolder = account && read && info.folder;
+    const browsing = useBrowsing(
+        profile,
+        directFolder ? 'share:' + apiPath : 'shared',
+        { Browsing: info.browsing },
+        read,
+        directFolder ? path : '',
+        directFolder,
     );
+    const { grid, desc, columns, density } = browsing;
+    const sort = !directFolder && browsing.sort === 'captured' ? 'modified' : browsing.sort;
+    const [revealing, setRevealing] = useState<string | undefined>(() => reveal.current);
+    const display = folderVisibility(
+        visibility,
+        path,
+        info.hiddenLocked,
+        () => navigate(directory()),
+        directFolder ? browsing.defaults : undefined,
+        revealing,
+    );
+    const { showHidden, toggleDots } = display;
+    const folderFilters = directFolder && !term && !revealing ? browsing.summary : '';
+    const hideRaw = directFolder && browsing.hideRaw && !(revealing && isRaw(revealing));
+    const items = page?.items ?? empty;
+    const { selectedSet, visible, offPage, allLoaded, mark, selectAll } = useFileSelection(
+        items,
+        selected,
+        select,
+        anchor,
+    );
+    const shared = { apiPath, download: get, review: !!page?.review };
+    const listingParams = {
+        path,
+        q: term,
+        ...(directFolder
+            ? folderQuery(sort, desc, showHidden, hideRaw, folderFilters)
+            : { sort, desc: desc ? '1' : '0' }),
+    };
     const fallback = page?.folder === false && (info.folder || file !== undefined);
     const previewing = file !== undefined || fallback;
     const files = useMemo(() => (previewing ? items.filter((it) => !it.Dir) : empty), [items, previewing]);
@@ -218,7 +261,8 @@ function SharedFiles({
     const preview = files[index];
     const folder = info.folder && page?.folder !== false;
     const rights = page?.rights ?? info.rights ?? info.permissions;
-    const upload = folder && !!(rights & (account ? direct.upload : guest.write));
+    const awaitingFolder = read && (!page || page.path !== path);
+    const upload = folder && !awaitingFolder && !!(rights & (account ? direct.upload : guest.write));
     const available = account
         ? permissionNames(rights)
         : [
@@ -254,16 +298,17 @@ function SharedFiles({
         onSearchable(read && folder && !hidden);
         return () => onSearchable(false);
     }, [read, folder, hidden, onSearchable]);
-    const scope = JSON.stringify([path, term]);
-    const { displayed, windowed, captureOrder } = useSortedListing(
+    const scope = JSON.stringify([path, term, folderFilters, hideRaw, directFolder && showHidden]);
+    const { displayed, windowed, changeSort } = useSortedListing(
         scroll,
-        grid,
+        { ...browsing, sort },
         scope,
         items,
         page?.total ?? 0,
         loading,
     );
 
+    useBand(scroll, { items, selected, select, scope, disabled: hidden || !read || !page });
     function navigate(next: Position, replace = false) {
         if (!confirmDiscard()) return;
         reveal.current = undefined;
@@ -280,6 +325,7 @@ function SharedFiles({
             else history.pushState(null, '', href);
         }
         if (next.folder !== path) {
+            setRevealing(undefined);
             clear();
             search('');
         }
@@ -296,7 +342,10 @@ function SharedFiles({
         else navigate({ folder: path, file: it.Path });
     }
     useEffect(() => {
-        const restore = () => locate(position(info));
+        const restore = () => {
+            setRevealing(history.state?.reveal);
+            locate(position(info));
+        };
         window.addEventListener('popstate', restore);
         return () => window.removeEventListener('popstate', restore);
     }, [info]);
@@ -305,10 +354,12 @@ function SharedFiles({
         return () => clearTimeout(timer);
     }, [query, info.folder]);
     useLayoutEffect(() => {
+        anchor.current = 0;
         select([]);
         compare(false);
         inspect(false);
         close();
+        point(undefined);
         report('');
         notify('');
         setPage(undefined);
@@ -335,13 +386,26 @@ function SharedFiles({
         wait(true);
         fail('');
         try {
-            const url =
-                apiPath + '/browser/list' + params({ path, q: term, sort, desc: desc ? '1' : '0', cursor });
-            const result = await api<Listing>(url, undefined, 'GET', signal);
+            const result = await sharedPage(shared, { ...listingParams, cursor }, signal);
             if (signal.aborted) return;
-            const shared = { apiPath, download: get, review: result.review };
-            const next = compactPage(result.items).map((it) => scopedFile(it, shared));
-            setPage((old) => ({ ...result, path, items: cursor && old ? [...old.items, ...next] : next }));
+            const next = result.items;
+            if (!cursor && selected.length) {
+                const verified = await reconcileSelection(
+                    selected,
+                    next,
+                    result.cursor,
+                    listingParams,
+                    signal,
+                    { ...shared, review: result.review },
+                );
+                if (signal.aborted) return;
+                setSelected((old) => (old === selected ? verified : old));
+            }
+            setPage((old) => ({
+                ...result,
+                path,
+                items: cursor && old ? mergePages(old.items, next) : next,
+            }));
             if (advance && from === location.href) {
                 const first = next.find((it) => !it.Dir);
                 if (first) navigate({ folder: path, file: first.Path }, true);
@@ -349,7 +413,12 @@ function SharedFiles({
         } catch (e) {
             if (!signal.aborted) {
                 fail(message(e));
-                if (!cursor) setPage(undefined);
+                if (!cursor) {
+                    close();
+                    point(undefined);
+                    setPage(undefined);
+                    select([]);
+                }
             }
         } finally {
             if (!signal.aborted) wait(false);
@@ -358,7 +427,10 @@ function SharedFiles({
     useEffect(() => {
         void load();
         return () => pending.current?.abort();
-    }, [scope, sort, desc, version, submissions.changed]);
+    }, [scope, sort, desc, version]);
+    useEffect(() => {
+        if (submissions.changed?.path === path) reload();
+    }, [submissions.changed]);
     useEffect(() => {
         if (!page?.folder || file === undefined || preview || loading || failure) return;
         if (page.cursor) void load(page.cursor);
@@ -375,35 +447,23 @@ function SharedFiles({
         reveal.current = undefined;
         if (index >= 0) {
             anchor.current = index;
-            select([items[index].Path]);
+            select([items[index]]);
             focusRow(scroll.current, index);
         }
     }, [page, hidden, loading, failure, term]);
-    function changeSort(field: string) {
-        captureOrder();
-        browsing.save({ sort: field, desc: field === sort ? !desc : false });
-    }
-    function toggle(it: Item, i: number, shift: boolean) {
-        if (shift)
-            select(
-                items
-                    .slice(Math.min(i, anchor.current), Math.max(i, anchor.current) + 1)
-                    .map((it) => it.Path),
-            );
-        else {
-            anchor.current = i;
-            select((old) => (old.includes(it.Path) ? old.filter((p) => p !== it.Path) : [...old, it.Path]));
-        }
-    }
-    const all = !!items.length && selected.length === items.length;
-    function toggleAll() {
-        select(all ? [] : items.map((it) => it.Path));
-    }
+
     function step(by: number) {
         const next = files[index + by];
         if (next) navigate({ folder: path, file: next.Path }, true);
         else if (by > 0 && page?.cursor && !loading) void load(page.cursor, true);
     }
+    const [reviewDirty, markDirty] = useState(false);
+    useEffect(() => {
+        if (reviewDirty && !preview && !inspecting && !comparing) {
+            markDirty(false);
+            if (folderFilters) reload();
+        }
+    }, [reviewDirty, preview, inspecting, comparing, folderFilters]);
     const editMarkings: EditMarkings = (targets, patch, onFailure) => {
         const marks = markings(targets[0])!;
         const run = async () => {
@@ -419,19 +479,18 @@ function SharedFiles({
                     },
                     'PUT',
                 );
-                setPage(
-                    (old) =>
-                        old && {
-                            ...old,
-                            items: old.items.map((it) => {
-                                if (!Object.hasOwn(changes, it.Path)) return it;
-                                return withMarkings(it, {
-                                    ...changes[it.Path],
-                                    Embedded: it.Photo?.Embedded,
-                                });
-                            }),
-                        },
-                );
+                const apply = (rows: Item[]) =>
+                    rows.map((it) =>
+                        Object.hasOwn(changes, it.Path)
+                            ? withMarkings(it, {
+                                  ...changes[it.Path],
+                                  Embedded: it.Photo?.Embedded,
+                              })
+                            : it,
+                    );
+                setPage((old) => old && { ...old, items: apply(old.items) });
+                setSelected(apply);
+                markDirty(true);
                 report('');
                 return true;
             } catch (e) {
@@ -454,14 +513,15 @@ function SharedFiles({
                 return;
             }
             const changed = new Set(paths);
+            const apply = (rows: Item[]) =>
+                rows.map((it) => (changed.has(it.Path) ? { ...it, Favourite: !remove } : it));
+            setSelected(apply);
             setPage(
                 (old) =>
                     old && {
                         ...old,
                         favourite: changed.has(old.path) ? !remove : old.favourite,
-                        items: old.items.map((it) =>
-                            changed.has(it.Path) ? { ...it, Favourite: !remove } : it,
-                        ),
+                        items: apply(old.items),
                     },
             );
             favourited(remove);
@@ -570,6 +630,7 @@ function SharedFiles({
         <Icon
             label={'Actions for ' + it.Name}
             icon={Ellipsis}
+            {...(it === root && loadingButton(awaitingFolder, !!failure && !page))}
             {...trigger('item', 'actions:' + it.ID, () => choose(it))}
         />
     );
@@ -577,27 +638,21 @@ function SharedFiles({
     const menuItem = target ?? root;
     const actions: FileAction[] =
         popup.value?.type === 'sort'
-            ? [
-                  [
-                      grid ? 'Thumbnail size' : 'List columns',
-                      SlidersHorizontal,
-                      () => showOptions(!viewOptions),
-                      true,
-                  ],
-                  ...['name', 'modified', 'size', 'type'].map((key): FileAction => [
-                      sortFields[key as keyof typeof sortFields],
-                      sort === key ? (desc ? ArrowDown : ArrowUp) : ArrowUpDown,
-                      () => changeSort(key),
-                      true,
-                      'order',
-                  ]),
-                  [
-                      desc ? 'Ascending' : 'Descending',
-                      desc ? ArrowUp : ArrowDown,
-                      () => changeSort(sort),
-                      true,
-                  ],
-              ]
+            ? viewActions(
+                  { ...browsing, sort },
+                  changeSort,
+                  () => showOptions(!viewOptions),
+                  directFolder && folder
+                      ? {
+                            read,
+                            list: true,
+                            visibility: display,
+                            hideRaw,
+                            revealing: !!revealing,
+                            clearReveal: () => setRevealing(undefined),
+                        }
+                      : undefined,
+              )
             : popup.value?.type === 'new'
               ? [['New folder', FolderPlus, () => runAction('mkdir', root), account && upload]]
               : [
@@ -606,7 +661,7 @@ function SharedFiles({
                         'Details',
                         Info,
                         () => {
-                            select([menuItem.Path]);
+                            select([menuItem]);
                             inspect(true);
                         },
                         !preview && menuItem.ID !== 'root',
@@ -679,9 +734,17 @@ function SharedFiles({
                 return;
             const k = e.key.toLowerCase();
             if (e.ctrlKey || e.metaKey) {
+                if (!hidden && directFolder && folder && toggleDots && e.shiftKey && e.code === 'Period') {
+                    e.preventDefault();
+                    if (!e.repeat) {
+                        setRevealing(undefined);
+                        toggleDots();
+                    }
+                    return;
+                }
                 if (k === 'a' && !hidden) {
                     e.preventDefault();
-                    toggleAll();
+                    selectAll();
                 }
                 return;
             }
@@ -748,6 +811,9 @@ function SharedFiles({
         />
     );
     const count = page?.total ?? 0;
+    const selectionScope = JSON.stringify([scope, sort, desc, version]);
+    const selectionLoading = loading || !page || page.path !== path || query.trim() !== term;
+    const comparable = canCompare(selected, read);
     const knownItem = { ...root, Path: known, Name: known || info.name, Dir: false };
     const blind = !!info.folder && !read;
     return (
@@ -841,11 +907,29 @@ function SharedFiles({
                     toggleDetails={read ? () => inspect(!inspecting) : undefined}
                     write={account && upload}
                     canUpload={upload}
+                    checkingUpload={awaitingFolder && !failure}
                     uploadFiles={() => picker.current?.click()}
                     storageFull={false}
-                    sortDescription={sort + ' ' + (desc ? 'descending' : 'ascending')}
-                    selectionMenu={null}
-                    navigation={read && folder && page && (get || !info.selection) ? more(root) : undefined}
+                    sortDescription={sortLabel(sort, desc)}
+                    selectionMenu={
+                        read &&
+                        folder && (
+                            <FileSelect
+                                key={selectionScope}
+                                query={listingParams}
+                                shared={shared}
+                                read
+                                total={count}
+                                searching={!!term}
+                                loading={selectionLoading}
+                                disabled={!!failure}
+                                pending={writes}
+                                replacing={!!selected.length}
+                                select={select}
+                            />
+                        )
+                    }
+                    navigation={read && folder && (get || !info.selection) ? more(root) : undefined}
                     status={
                         read && (
                             <small className="muted shared-mode">
@@ -877,6 +961,13 @@ function SharedFiles({
                             save={browsing.save}
                             close={() => showOptions(false)}
                         />
+                    )}
+                </FoldingBar>
+                <FoldingBar>
+                    {folderFilters && folder && (
+                        <div className="search-summary">
+                            <FolderFilterSummary summary={folderFilters} save={browsing.save} />
+                        </div>
                     )}
                 </FoldingBar>
                 {submissions.recoveryError && (
@@ -944,25 +1035,33 @@ function SharedFiles({
                                     : undefined
                             }
                         >
-                            {!grid && (
-                                <div className="row labels">
-                                    <input
-                                        type="checkbox"
-                                        aria-label="Select loaded items"
-                                        checked={all}
-                                        disabled={!items.length}
-                                        onChange={toggleAll}
-                                        ref={(el) => {
-                                            if (el) el.indeterminate = !!selected.length && !all;
+                            {directFolder &&
+                                page?.folder &&
+                                page.path === path &&
+                                !term &&
+                                display.showNotes &&
+                                !failure && (
+                                    <FolderDescription
+                                        key={path}
+                                        url={apiPath + '/browser/description' + params({ path })}
+                                        version={version}
+                                        stacked={false}
+                                        open={(item, button) => {
+                                            origin.current = button;
+                                            if (items.some((it) => it.Path === item.Path))
+                                                navigate({ folder: path, file: item.Path });
+                                            else navigate(directory(item.Path));
                                         }}
                                     />
-                                    {['name', 'modified', 'size', 'type'].map((key) => (
-                                        <button key={key} onClick={() => changeSort(key)}>
-                                            {key}
-                                            {sort === key && <ArrowUp className={desc ? 'descending' : ''} />}
-                                        </button>
-                                    ))}
-                                </div>
+                                )}
+                            {!grid && (
+                                <ListingHeader
+                                    {...{ sort, desc, changeSort }}
+                                    all={allLoaded}
+                                    partial={visible > 0}
+                                    empty={!items.length}
+                                    toggle={selectAll}
+                                />
                             )}
                             <div
                                 ref={scroll}
@@ -988,25 +1087,14 @@ function SharedFiles({
                                     freeze={false}
                                 >
                                     {(it, i) => (
-                                        <div
+                                        <FileEntry
                                             key={it.ID}
-                                            data-file-index={i}
-                                            className={
-                                                'row entry ' + (chosenPaths.has(it.Path) ? 'chosen' : '')
-                                            }
-                                            onClick={(e) => {
-                                                if (
-                                                    (e.target as Element).closest('.filename') &&
-                                                    !e.metaKey &&
-                                                    !e.ctrlKey &&
-                                                    !e.shiftKey
-                                                )
-                                                    open(it);
-                                                else toggle(it, i, e.shiftKey);
-                                            }}
-                                            onDoubleClick={(e) => {
-                                                if (!(e.target as Element).closest('button,input')) open(it);
-                                            }}
+                                            item={it}
+                                            index={i}
+                                            chosen={selectedSet.has(it.ID)}
+                                            searching={!!term}
+                                            mark={mark}
+                                            open={open}
                                             onContextMenu={(e) => {
                                                 e.preventDefault();
                                                 choose(it);
@@ -1014,24 +1102,11 @@ function SharedFiles({
                                             }}
                                             onDrop={it.Dir ? (e) => drop(e, it.Path) : undefined}
                                         >
-                                            <input
-                                                type="checkbox"
-                                                checked={chosenPaths.has(it.Path)}
-                                                aria-label={'Select ' + (term ? it.Path : it.Name)}
-                                                onClick={(e) => e.stopPropagation()}
-                                                onChange={(e) =>
-                                                    toggle(
-                                                        it,
-                                                        i,
-                                                        e.nativeEvent instanceof MouseEvent &&
-                                                            e.nativeEvent.shiftKey,
-                                                    )
-                                                }
-                                            />
                                             <FileCells
                                                 item={it}
                                                 grid={grid}
                                                 read
+                                                captureSort={sort === 'captured'}
                                                 search={!!term}
                                                 hint={hints.get(it.Name)}
                                             />
@@ -1042,7 +1117,7 @@ function SharedFiles({
                                             >
                                                 <Ellipsis />
                                             </button>
-                                        </div>
+                                        </FileEntry>
                                     )}
                                 </FileRows>
                                 {failure ? (
@@ -1054,7 +1129,19 @@ function SharedFiles({
                                 ) : !items.length ? (
                                     <div className="empty" role="status">
                                         <FolderOpen />
-                                        <p>{term ? 'No matching files.' : 'This folder is empty.'}</p>
+                                        <p>
+                                            {term || folderFilters
+                                                ? 'No matching files.'
+                                                : 'This folder is empty.'}
+                                        </p>
+                                        {folderFilters && (
+                                            <Button
+                                                tone="secondary"
+                                                onClick={() => browsing.save({ skipFilters: true })}
+                                            >
+                                                Show all files
+                                            </Button>
+                                        )}
                                     </div>
                                 ) : page?.cursor ? (
                                     <MoreFiles cursor={page.cursor} loading={loading} load={load} />
@@ -1068,9 +1155,29 @@ function SharedFiles({
                                 {!!selected.length && (
                                     <>
                                         <Icon icon={X} label="Clear selection" onClick={() => select([])} />
-                                        <div className="selection-count" role="status">
-                                            <SelectionCount count={selected.length} />
-                                        </div>
+                                        <SelectionSummary
+                                            selected={selected}
+                                            loaded={items.length}
+                                            total={count}
+                                            offPage={offPage}
+                                            criterion={criterion}
+                                            more={!!page?.cursor}
+                                        >
+                                            {page?.cursor &&
+                                                selected.length < count &&
+                                                !selectionLoading &&
+                                                !failure &&
+                                                !hidden && (
+                                                    <SelectResults
+                                                        key={selectionScope + ':' + selected.length}
+                                                        query={listingParams}
+                                                        shared={shared}
+                                                        total={count}
+                                                        select={select}
+                                                        error={(e) => report(message(e))}
+                                                    />
+                                                )}
+                                        </SelectionSummary>
                                         <div className="shared-selection-actions">
                                             <Icon label="Details" icon={Info} onClick={() => inspect(true)} />
                                             {selected.length > 1 &&
@@ -1079,7 +1186,7 @@ function SharedFiles({
                                             {selected.length > 1 &&
                                                 selected.length <= 500 &&
                                                 starButton(selected)}
-                                            {selected.length === 2 && selected.every((it) => it.Photo) && (
+                                            {comparable && (
                                                 <Icon
                                                     label="Compare photos"
                                                     icon={Images}
@@ -1135,7 +1242,7 @@ function SharedFiles({
                 )}
             </DialogLayer>
             <DialogLayer>
-                {comparing && selected.length === 2 && (
+                {comparing && comparable && (
                     <Compare files={selected} edit={editMarkings} close={() => compare(false)} />
                 )}
             </DialogLayer>

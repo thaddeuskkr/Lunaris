@@ -77,7 +77,7 @@ await exercise('shared-browser', async ({ p, api, url, storage, vid, makePage, s
     };
     await open('Proofs');
     await button(browser, 'Empty').click();
-    await browser.getByText('This folder is empty.').waitFor();
+    await browser.locator('.listing').getByText('This folder is empty.').waitFor();
     await button(browser, 'Up a folder').click();
     await browser.getByLabel('Select loaded items').check();
     const zip = reader.waitForEvent('download');
@@ -118,6 +118,12 @@ await exercise('shared-browser', async ({ p, api, url, storage, vid, makePage, s
     await viewer.locator('[aria-label=Reject][aria-pressed=true]').waitFor();
     assert.equal((await senderPhoto()).Flag, 'reject');
     await shot(reader, 'public-review');
+    await button(viewer, 'Back to files').click();
+    await button(browser, 'Select all').click();
+    await button(browser.getByRole('dialog', { name: 'Select all' }), 'Rejected').click();
+    const bar = browser.getByRole('group', { name: 'Selection actions' });
+    await bar.getByText('1 selected', { exact: true }).waitFor();
+    assert.equal(await button(bar, 'Download').count(), 0);
     const guest = await makePage();
     await guest.goto(review.url);
     await guest.getByLabel('Link password').fill(password);
@@ -144,6 +150,7 @@ await exercise('shared-browser', async ({ p, api, url, storage, vid, makePage, s
     await open('Submissions');
     await browser.getByRole('heading', { name: 'Upload only' }).waitFor();
     assert.equal(await browser.locator('.entry,.listing').count(), 0);
+    assert.equal(await button(browser, 'Select all').count(), 0);
     assert(!(await browser.innerText()).includes('secret.txt'));
     const denied = await reader.request.get(
         url + '/api/v1/direct-shares/' + grant('Submissions').id + '/browser/list',

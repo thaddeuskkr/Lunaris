@@ -105,11 +105,17 @@ func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
 // folder page or fetch files referenced by it.
 func (s *Server) description(w http.ResponseWriter, r *http.Request, u user) {
 	v := s.access(u, r.URL.Query().Get("volume"), List|Read)
-	p := r.URL.Query().Get("path")
+	folderDescription(w, v, r.URL.Query().Get("path"), func(it *item) {
+		it.Rights = v.rightsAt(it.Path)
+		s.tx(func(t *sql.Tx) { it.ID = fileID(t, v.ID, it.Path) })
+	})
+}
+
+func folderDescription(w http.ResponseWriter, v volume, p string, prepare func(*item)) {
 	require(v.inspect(p, false).IsDir(), 400, "Choose a folder")
 	for _, name := range []string{"README.md", "readme.md", "Readme.md", "README.markdown", "README.txt", "readme.txt", "Readme.txt", "README", "description.md", "description.txt"} {
 		file := path.Join(p, name)
-		if !v.permits(file, List|Read) {
+		if !v.permits(file, v.required|List|Read) {
 			continue
 		}
 		st, e := sharedFile(v.Root, file)
@@ -122,8 +128,7 @@ func (s *Server) description(w http.ResponseWriter, r *http.Request, u user) {
 		}
 		// The description can be outside the loaded page or current folder filters.
 		it := liveItem(file, st)
-		it.Rights = v.rightsAt(file)
-		s.tx(func(t *sql.Tx) { it.ID = fileID(t, v.ID, file) })
+		prepare(&it)
 		respond(w, object{"name": name, "item": it, "text": string(b), "truncated": st.Size() > descriptionLimit})
 		return
 	}

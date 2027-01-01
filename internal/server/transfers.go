@@ -293,7 +293,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, u user) {
 	defer s.mu.Unlock()
 	current := s.revalidate(r, u)
 	v := s.access(current, in.Volume, Write)
-	require(v.rules.Revision == initial.rules.Revision && v.permits(in.Path, Write), 403, "Drive access changed")
+	require(v.RulesRevision == initial.RulesRevision && v.permits(in.Path, Write), 403, "Drive access changed")
 	id := s.resolveStart(u.ID, in, key, expected, start)
 	if id != "" {
 		j := s.load(id)

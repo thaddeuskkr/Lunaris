@@ -16,6 +16,7 @@ type transferPreferences struct {
 }
 
 type preferences struct {
+	Browsing  browsingPreferences `json:"browsing"`
 	Watermark watermark           `json:"watermark"`
 	Theme     string              `json:"theme"`
 	Transfers transferPreferences `json:"transfers"`
@@ -26,6 +27,8 @@ func (s *Server) preferences(uid string) preferences {
 	for _, row := range s.rows("SELECT kind,value FROM preferences WHERE uid=?", uid) {
 		value := []byte(row["value"].(string))
 		switch row["kind"] {
+		case "browsing":
+			check(json.Unmarshal(value, &p.Browsing))
 		case "watermark":
 			check(json.Unmarshal(value, &p.Watermark))
 		case "theme":
@@ -43,6 +46,11 @@ func (s *Server) preferenceRoutes() {
 		kind := r.PathValue("kind")
 		var value any
 		switch kind {
+		case "browsing":
+			var p browsingPreferences
+			decode(r, &p)
+			p.validate()
+			value = p
 		case "watermark":
 			var mark watermark
 			decode(r, &mark)

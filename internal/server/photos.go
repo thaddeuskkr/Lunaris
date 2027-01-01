@@ -70,6 +70,25 @@ func liveItem(p string, st fs.FileInfo) item {
 	return it
 }
 
+// A pinned folder uses relative names for all filesystem work. Only the
+// index and marking tables use the path from the original drive root.
+func (v volume) indexPath(p string) string {
+	if v.prefix == "" {
+		return p
+	}
+	if p == "" {
+		return v.prefix
+	}
+	return v.prefix + "/" + p
+}
+
+func (v volume) relativeIndexPath(p string) (string, bool) {
+	if v.prefix == "" || p == v.prefix {
+		return strings.TrimPrefix(p, v.prefix), true
+	}
+	return strings.CutPrefix(p, v.prefix+"/")
+}
+
 // Only pair unambiguous, accessible siblings. Read names once per directory
 // per batch, even for a new shoot the background index hasn't reached yet.
 func (s *Server) pairPhotos(ctx context.Context, v volume, items []item) {
@@ -117,13 +136,14 @@ func (s *Server) pairPhotos(ctx context.Context, v volume, items []item) {
 	if s.indexAvailable(v.ID) {
 		names := make([]string, 0, len(dirs))
 		for dir := range dirs {
-			names = append(names, dir)
+			names = append(names, v.indexPath(dir))
 		}
 		var stems []string
 		for _, row := range s.rows(`SELECT path,stamp FROM file_index WHERE vid=? AND dir=1 AND path IN (SELECT value FROM json_each(?))
    UNION ALL SELECT '',rootstamp FROM index_status WHERE vid=?`, v.ID, jsonText(names), v.ID) {
-			dir := row["path"].(string)
-			if dirs[dir] == nil {
+			full := row["path"].(string)
+			dir, ok := v.relativeIndexPath(full)
+			if !ok || dirs[dir] == nil {
 				continue
 			}
 			st, err := v.Root.Lstat(dot(dir))
@@ -132,8 +152,8 @@ func (s *Server) pairPhotos(ctx context.Context, v volume, items []item) {
 			}
 			fresh[dir] = true
 			prefix := ""
-			if dir != "" {
-				prefix = foldPath(dir) + "/"
+			if full != "" {
+				prefix = foldPath(full) + "/"
 			}
 			for stem := range dirs[dir] {
 				stems = append(stems, prefix+stem)
@@ -141,8 +161,8 @@ func (s *Server) pairPhotos(ctx context.Context, v volume, items []item) {
 		}
 		if len(stems) > 0 {
 			for _, p := range s.textColumn("SELECT path FROM file_index WHERE vid=? AND "+pairableFiles+" AND "+stemExpression+" IN (SELECT value FROM json_each(?))", v.ID, jsonText(stems)) {
-				if fresh[parent(p)] {
-					consider(p)
+				if rel, ok := v.relativeIndexPath(p); ok && fresh[parent(rel)] {
+					consider(rel)
 				}
 			}
 		}
@@ -247,9 +267,9 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		}
 		// Only photos and capture-date sorts need indexed media metadata.
 		if it.Photo != nil || dates {
-			paths[it.Path] = it.stamp
+			paths[v.indexPath(it.Path)] = it.stamp
 		} else {
-			paths[it.Path] = ""
+			paths[v.indexPath(it.Path)] = ""
 		}
 	}
 	if len(paths) == 0 {
@@ -261,7 +281,7 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 	for _, it := range items {
 		if it.Photo != nil && it.Photo.Pair != nil {
 			pair := it.Photo.Pair
-			paths[pair.Path] = pair.stamp
+			paths[v.indexPath(pair.Path)] = pair.stamp
 		}
 	}
 	records := make(map[string]photoRecord, len(paths))
@@ -283,7 +303,8 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		if embedded != "[]" {
 			check(json.Unmarshal([]byte(embedded), &rec.embedded))
 		}
-		records[p] = rec
+		rel, _ := v.relativeIndexPath(p)
+		records[rel] = rec
 	}
 	for i := range items {
 		it := &items[i]
@@ -322,6 +343,11 @@ func (s *Server) loadMarkings(ctx context.Context, v volume, uid string, items [
 		info.CanColour, info.CanTag = !info.SharedFlags || writable, !info.SharedTags || writable
 		if it.Photo != nil {
 			info.Flag, info.Embedded, info.CanFlag = rec.flag, rec.embedded, info.CanColour
+			// Preview-only links must not expose source tags through selection
+			// counts or exact matches, even before the response is serialized.
+			if v.markAccess != nil && !v.markAccess.metadata {
+				it.Captured, info.Embedded = "", nil
+			}
 		}
 	}
 }
@@ -454,8 +480,7 @@ func (s *Server) saveMarkings(ctx context.Context, v volume, uid string, files [
 }
 
 type photoQuery struct {
-	s                 *Server
-	uid               string
+	loadMarks         func([]item)
 	flag, colour, tag string
 	hideRaw, dates    bool
 	folder            bool
@@ -464,8 +489,9 @@ type photoQuery struct {
 	sortSizes         func([]item)
 }
 
-func (s *Server) photoQuery(q url.Values, u user, v volume, p string) *photoQuery {
-	f := &photoQuery{s: s, uid: u.ID, flag: q.Get("flag"), colour: q.Get("colour"), tag: strings.TrimSpace(q.Get("tag")), hideRaw: q.Get("hideRaw") == "1", dates: q.Get("sort") == "captured"}
+func (s *Server) photoQuery(ctx context.Context, q url.Values, uid string, v volume, p string) *photoQuery {
+	f := &photoQuery{flag: q.Get("flag"), colour: q.Get("colour"), tag: strings.TrimSpace(q.Get("tag")), hideRaw: q.Get("hideRaw") == "1", dates: q.Get("sort") == "captured"}
+	f.loadMarks = func(items []item) { s.loadMarkings(ctx, v, uid, items, f.dates) }
 	require(validColour(f.colour) && (validFlag(f.flag) || f.flag == "unflagged"), 400, "Invalid flag or colour filter")
 	require(f.tag == "" || validTag(f.tag), 400, "Enter a tag of up to 80 characters")
 	f.tag = foldPath(f.tag)

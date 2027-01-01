@@ -17,6 +17,8 @@ import {
     UserRound,
     ArrowDownUp,
     Contact,
+    FolderOpen,
+    FolderLock,
     Keyboard,
     Share2,
     Star,
@@ -40,11 +42,14 @@ export const sections = {
 };
 export const personalSections = {
     account: { label: 'My account', icon: Contact },
+    browsing: { label: 'Browsing', icon: FolderOpen },
+    'private-files': { label: 'Private files', icon: FolderLock },
     sharing: { label: 'Sharing', icon: Share2 },
     transfers: { label: 'Transfer settings', icon: ArrowDownUp },
     shortcuts: { label: 'Keyboard shortcuts', icon: Keyboard },
 };
 export type Section = keyof typeof sections;
+export const adminHome = 'overview';
 export type ServerSection = keyof typeof serverSections;
 export type PersonalSection = keyof typeof personalSections;
 type Page = Section | PersonalSection | 'shared' | 'queue' | 'favourites' | 'history';
@@ -84,7 +89,8 @@ function current(path = location.pathname): Page | undefined {
     if (path === '/recent' || /^\/collections\/[a-f0-9]+$/.test(path)) return 'favourites';
     if (path === '/settings') return 'account';
     if (path === '/admin/settings') return 'appearance';
-    return path === '/admin' ? 'user' : (Object.keys(pages) as Page[]).find((k) => pathFor(k) === path);
+    if (path === '/admin') return adminHome;
+    return (Object.keys(pages) as Page[]).find((k) => pathFor(k) === path);
 }
 
 export function hasUnsavedChanges() {

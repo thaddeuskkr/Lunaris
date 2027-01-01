@@ -105,10 +105,14 @@ export function withTabStatus(title: string, upload: string, track: string) {
     return [upload, track, title].filter(Boolean).join(' · ');
 }
 
+export function lunarisIcon(scheme: Scheme) {
+    return scheme === 'dark' ? '/moon-dark.svg' : '/moon.svg';
+}
+
 export function branding(a: Appearance, scheme: Scheme) {
     const name = a.AppName.trim() || 'Lunaris';
     const choose = (light: string, dark: string) => (scheme === 'dark' ? dark || light : light || dark);
-    const icon = choose(a.Icon, a.DarkIcon) || choose('/moon.svg', '/moon-dark.svg');
+    const icon = choose(a.Icon, a.DarkIcon) || lunarisIcon(scheme);
     return {
         name,
         icon,

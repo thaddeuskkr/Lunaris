@@ -165,6 +165,24 @@ func (s *Server) sharedReadRoutes(base string, route func(string, int, func(http
 		metadata := object{"name": path.Base(g.root), "folder": g.info.IsDir(), "permissions": g.link.permissions, "expires": g.link.expires}
 		if g.link.direct != 0 {
 			metadata["rights"] = g.link.direct
+			if g.info.IsDir() && g.link.direct&directView != 0 {
+				metadata["hiddenLocked"] = g.drive.HiddenLocked
+				if d := g.drive.Browsing; d != nil {
+					// Apply drive filters on the server without disclosing the
+					// sender's filter text to recipients of a single folder.
+					// Show the inherited filter indicator only for fields that the
+					// viewer has not replaced or explicitly cleared.
+					p := s.browsingPreferences(g.link.recipient)
+					filtered := d.Flag != "" && p.Flag == nil || d.Colour != "" && p.Colour == nil ||
+						d.Tag != "" && p.Tag == nil || d.Extensions != "" && p.Extensions == nil
+					metadata["browsing"] = struct {
+						displayDefaults
+						Sort          string
+						Desc, HideRaw bool
+						Filtered      bool `json:"filtered"`
+					}{d.displayDefaults, d.Sort, d.Desc, d.HideRaw, filtered}
+				}
+			}
 		}
 		if !g.info.IsDir() {
 			metadata["size"] = g.info.Size()

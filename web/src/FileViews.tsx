@@ -1,3 +1,4 @@
+import type { useBrowsing } from './Browsing';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { usePresence } from './Reveal';
 import { DialogLayer, useLayerSession } from './DialogLayer';
@@ -75,6 +76,61 @@ export function SelectionCount({ count }: { count: number }) {
             </span>{' '}
             selected
         </span>
+    );
+}
+
+export function SelectionSummary({
+    selected,
+    loaded,
+    total,
+    offPage,
+    criterion,
+    more,
+    children,
+}: {
+    selected: Item[];
+    loaded: number;
+    total: number;
+    offPage: number;
+    criterion: string;
+    more: boolean;
+    children?: ReactNode;
+}) {
+    const pageSummary =
+        (offPage > 0 ? offPage + ' outside this page · ' : '') +
+        loaded +
+        ' of ' +
+        total +
+        ' loaded · ' +
+        Math.max(0, total - selected.length) +
+        ' unselected';
+    return (
+        <div role="status" className="selection-count">
+            <span className="selection-main">
+                <b>
+                    <SelectionCount count={selected.length} />
+                </b>
+                {selected.every((x) => !x.Dir) && (
+                    <span className="muted">
+                        {' · '}
+                        {bytes(selected.reduce((n, x) => n + x.Size, 0))}
+                    </span>
+                )}
+                {criterion && (
+                    <span className="selection-origin" title={criterion}>
+                        {criterion}
+                    </span>
+                )}
+            </span>
+            {(more || offPage > 0) && (
+                <small>
+                    <span className="selection-summary" title={pageSummary}>
+                        {pageSummary}
+                    </span>
+                    {children}
+                </small>
+            )}
+        </div>
     );
 }
 
@@ -228,7 +284,7 @@ function ResultParent({ path, group }: { path: string; group?: number }) {
 
 export function useSortedListing(
     root: RefObject<HTMLDivElement | null>,
-    grid: boolean,
+    { grid, sort, desc, save }: ReturnType<typeof useBrowsing>,
     location: string,
     items: Item[],
     total: number,
@@ -247,7 +303,11 @@ export function useSortedListing(
         capture();
         if (items.length) retain({ location, items, total });
     }
-    return { displayed, windowed, sorting, captureOrder };
+    function changeSort(field: string, descending = field === sort && !desc) {
+        captureOrder();
+        save({ sort: field, desc: descending });
+    }
+    return { displayed, windowed, sorting, captureOrder, changeSort };
 }
 
 // Keep the mounted rows for scroll and focus restoration, but don't recreate
@@ -257,6 +317,52 @@ export const FileRows = memo(
     WindowedRows,
     (prev, next) => prev.hidden && next.hidden && prev.items === next.items,
 );
+
+// File actions and drag permissions belong to the browser hosting this row.
+export function FileEntry({
+    item,
+    index,
+    chosen,
+    searching,
+    mark,
+    open,
+    children,
+    ...props
+}: ComponentProps<'div'> & {
+    item: Item;
+    index: number;
+    chosen: boolean;
+    searching: boolean;
+    mark: (item: Item, index: number, shift: boolean) => void;
+    open: (item: Item) => void;
+}) {
+    return (
+        <div
+            {...props}
+            data-file-index={index}
+            className={'row entry ' + (chosen ? 'chosen' : '')}
+            onClick={(e) => {
+                if ((e.target as Element).closest('.filename') && !e.metaKey && !e.ctrlKey && !e.shiftKey)
+                    open(item);
+                else mark(item, index, e.shiftKey);
+            }}
+            onDoubleClick={(e) => {
+                if (!(e.target as Element).closest('button,input')) open(item);
+            }}
+        >
+            <input
+                type="checkbox"
+                checked={chosen}
+                aria-label={'Select ' + (searching ? item.Path : item.Name)}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) =>
+                    mark(item, index, e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey)
+                }
+            />
+            {children}
+        </div>
+    );
+}
 
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({

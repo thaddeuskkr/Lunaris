@@ -117,17 +117,22 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
     await p.goto(url + '/admin/volumes');
     await p.locator('.admin-list button').filter({ hasText: 'Projects' }).click();
     await p.locator('summary').filter({ hasText: 'Drive rules' }).click();
-    const override = field('Override server defaults for this drive');
-    await override.check();
-    assert.equal(await by.inputValue(), 'captured');
+    assert.equal(await by.inputValue(), '');
+    assert.match(await by.locator('option:checked').textContent(), /Capture date/);
     await by.selectOption('size');
-    await raw.uncheck();
+    await select('Paired RAWs').selectOption('false');
+    await p.getByText('Folder filters', { exact: true }).click();
     await select('Photo flag').selectOption('');
     await ext.fill('txt');
     await ext.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await shot(p, 'drive');
     await save('Save details');
-    assert.equal((await api('rules?volume=' + vid)).Browsing.Extensions, 'txt');
+    assert.deepEqual((await api('rules?volume=' + vid)).Browsing, {
+        Sort: 'size',
+        HideRaw: false,
+        Flag: '',
+        Extensions: 'txt',
+    });
     await p.goto(drive);
     await listed(['Album', 'README.txt']);
     await order('size, descending');
@@ -156,6 +161,21 @@ await exercise('browsing', async ({ p, api, storage, other, url, vid, shot }) =>
     await api('admin/grant', { id: vid, principal, rights: 3 });
     await api('login', reader);
     await p.goto(drive);
-    await listed(['Album', 'README.txt']);
+    // The drive overrode extensions and flag only. Its new tag and colour
+    // defaults must follow the instance until the viewer clears those fields.
+    await listed(['Album']);
+    await p
+        .locator('.applied-filters')
+        .getByText(/Landscapes/)
+        .waitFor();
     await order('size, descending');
+    await p.goto(url + '/settings/browsing');
+    await select('Default sort').selectOption('name');
+    await select('Colour label').selectOption('');
+    await button('Any tag').click();
+    await save();
+    assert.deepEqual((await api('me')).preferences.browsing, { Sort: 'name', Tag: '', Colour: '' });
+    await p.goto(drive);
+    await listed(['Album', 'README.txt']);
+    await order('name, descending');
 });

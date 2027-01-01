@@ -1,8 +1,8 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Check, Flag, FlagOff, ListChecks, X } from 'lucide-react';
-import { api, colours, message, params, type Item } from './api';
-import { Button, Icon, useFilePopover } from './controls';
-import { collectSelection } from './FolderTools';
+import { api, colours, message, params, type Item, type SharedSource } from './api';
+import { Button, Icon, loadingButton, useFilePopover } from './controls';
+import { collectSelection, listingEndpoint } from './fileSelection';
 import './photos.css';
 
 type Choices = {
@@ -14,7 +14,9 @@ type Choices = {
 
 type Props = {
     query: Record<string, string>;
+    shared?: SharedSource;
     searching: boolean;
+    loading: boolean;
     disabled: boolean;
     total: number;
     read: boolean;
@@ -36,9 +38,11 @@ function describe(count: number, unit = 'file') {
 
 export function FileSelect({
     query,
+    shared,
     total,
     read,
     searching,
+    loading,
     disabled,
     pending,
     replacing,
@@ -47,6 +51,7 @@ export function FileSelect({
 }: Props) {
     const { id, trigger, panel, open, show, close } = useFilePopover();
     const label = secondary ? 'Select all in second pane' : 'Select all';
+    const button = loadingButton(loading, disabled);
     const request = useRef<AbortController | null>(null);
     const [choices, setChoices] = useState<Choices>();
     const [tag, setTag] = useState('');
@@ -54,9 +59,9 @@ export function FileSelect({
     const [progress, report] = useState('');
     useLayoutEffect(() => {
         if (!open) return;
-        if (disabled) close();
+        if (button.disabled) close();
         return () => request.current?.abort();
-    }, [open, disabled]);
+    }, [open, button.disabled]);
 
     function start() {
         request.current?.abort();
@@ -74,7 +79,7 @@ export function FileSelect({
         try {
             await pending.current;
             const data = await api<Choices>(
-                '/files' + params({ ...query, photoSelect: 'options' }),
+                listingEndpoint(shared) + params({ ...query, photoSelect: 'options' }),
                 undefined,
                 'GET',
                 signal,
@@ -97,6 +102,7 @@ export function FileSelect({
                 signal,
                 (count, total) => report('Selecting ' + count + ' of ' + total + '…'),
                 expected,
+                shared,
             );
             if (signal.aborted) return;
             if (!matches.length) throw new Error('No files have that tag.');
@@ -129,7 +135,7 @@ export function FileSelect({
                 aria-expanded={open}
                 aria-label={label}
                 title={label}
-                disabled={disabled}
+                {...button}
             >
                 <ListChecks />
                 {!secondary && <span>Select all</span>}
@@ -227,7 +233,6 @@ export function FileSelect({
                                         onClick={() => choose(label, count, { photoSelect: 'colour', value })}
                                     >
                                         <span className="colour-dot" data-colour={value} />
-                                        <span className="swatch-name">{label}</span>
                                         {count}
                                     </button>
                                 );

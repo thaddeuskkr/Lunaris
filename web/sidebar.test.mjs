@@ -293,11 +293,11 @@ await exercise('sidebar-navigation', async ({ p, url, vid }) => {
     await select('Appearance');
     // Reverse an area switch while the previous selection is still in flight.
     await p.goBack();
-    await link('Users').and(page.locator('[aria-current]')).waitFor();
+    await link('Overview').and(page.locator('[aria-current]')).waitFor();
     await p.goBack();
     await link('Keyboard shortcuts').waitFor();
     await p.goForward();
-    await link('Users').waitFor();
+    await link('Overview').and(page.locator('[aria-current]')).waitFor();
     await sidebar.locator('.sidebar-page[inert]').waitFor({ state: 'detached' });
     await link('Back to files').press('Enter');
     await page.getByRole('navigation', { name: 'Locations' }).waitFor();

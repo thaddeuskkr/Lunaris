@@ -3,6 +3,39 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 
+await exercise('selection-drive-switch', async ({ p, url, vid, storage, volumes }) => {
+    const home = volumes.find((v) => v.Personal).ID;
+    await writeFile(join(storage, 'Shared.txt'), 'shared');
+    await writeFile(join(storage, '.lunaris-homes', home, 'Personal.txt'), 'private');
+    await p.goto(url + '/drive/' + vid);
+    await p.getByLabel('Select Shared.txt', { exact: true }).check();
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const select = button('Select all');
+    const opacity = () => select.evaluate((el) => getComputedStyle(el).opacity);
+    const ready = await opacity();
+
+    // Hold the new listing so even a fast local response exposes the intermediate state.
+    const { promise, resolve } = Promise.withResolvers();
+    await p.route(
+        (u) =>
+            u.pathname === '/api/v1/files' &&
+            u.searchParams.get('volume') === home &&
+            !u.searchParams.has('dirs'),
+        resolve,
+        { times: 1 },
+    );
+    await button('Private files').click();
+    const request = await promise;
+    assert(await select.isDisabled());
+    assert.equal(await opacity(), ready, 'Select all dimmed during navigation');
+    await request.continue();
+    await button('Personal.txt').waitFor();
+    assert.equal(await opacity(), ready);
+    await select.press('Enter');
+    await button('All items').click();
+    await p.locator('.chosen').getByText('Personal.txt', { exact: true }).waitFor();
+});
+
 await exercise('selection', async ({ p, url, storage, other, vid, volumes, shot, makePage }) => {
     const folder = 'Delivery/Final/Client proofs for review';
     await mkdir(join(storage, folder), { recursive: true });

@@ -423,22 +423,22 @@ export function ServerJobs({
                             exit={{ opacity: 0 }}
                             transition={{ duration: 0.16, ease: 'easeOut' }}
                         >
-                            <div className="min-w-0 wrap-anywhere">
-                                {admin || j.kind === 'restore' || j.kind === 'purge' ? (
+                            {admin || j.kind === 'restore' || j.kind === 'purge' ? (
+                                <div>
                                     <strong>
                                         {jobName(j.kind)} · <bdi>{who}</bdi>
                                     </strong>
-                                ) : (
-                                    <TransferPath
-                                        volume={
-                                            jobName(j.kind) + (j.total > 1 ? ' · ' + j.total + ' items' : '')
-                                        }
-                                        path={who ?? ''}
-                                        size={j.size || undefined}
-                                    />
-                                )}
-                                <JobTime job={j} />
-                            </div>
+                                    <JobTime job={j} />
+                                </div>
+                            ) : (
+                                <TransferPath
+                                    volume={jobName(j.kind) + (j.total > 1 ? ' · ' + j.total + ' items' : '')}
+                                    path={who ?? ''}
+                                    size={j.size || undefined}
+                                >
+                                    <JobTime job={j} />
+                                </TransferPath>
+                            )}
                             <JobStatus job={j} />
                             <div className="transfer-controls">
                                 {active(j) ? (

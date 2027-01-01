@@ -1,4 +1,11 @@
-export type BrowseDefaults = {
+export type DisplayDefaults = {
+    ShowHidden?: boolean;
+    ShowDescriptions?: boolean;
+    Grid?: boolean;
+    Columns?: number;
+    Density?: number;
+};
+export type BrowseDefaults = DisplayDefaults & {
     Sort: string;
     Desc: boolean;
     HideRaw: boolean;
@@ -7,8 +14,22 @@ export type BrowseDefaults = {
     Tag: string;
     Extensions: string;
 };
+export type BrowseFilters = Pick<BrowseDefaults, 'Flag' | 'Colour' | 'Tag' | 'Extensions'>;
+export type BrowsingPreferences = Partial<BrowseDefaults>;
+
+// Older accounts saved a complete Filters group, including explicit blanks.
+export function accountBrowsing({
+    Filters,
+    ...choices
+}: Profile['preferences']['browsing']): BrowsingPreferences {
+    return { ...choices, ...Filters };
+}
+export type SharedDefaults = DisplayDefaults &
+    Pick<BrowseDefaults, 'Sort' | 'Desc' | 'HideRaw'> & { filtered: boolean };
 export type Volume = {
     Browsing?: BrowseDefaults;
+    // Only the owner's private drive has overrides above account preferences.
+    OwnerBrowsing?: BrowsingPreferences;
     ID: string;
     Name: string;
     Rights: number;
@@ -69,7 +90,12 @@ export type Profile = {
         Email: string;
         Picture: string;
     };
-    preferences: { watermark: Watermark; theme: Theme; transfers: TransferPreferences };
+    preferences: {
+        watermark: Watermark;
+        theme: Theme;
+        transfers: TransferPreferences;
+        browsing: BrowsingPreferences & { Filters?: BrowseFilters };
+    };
     browsing: BrowseDefaults;
     providerName: string;
     oidc: boolean;

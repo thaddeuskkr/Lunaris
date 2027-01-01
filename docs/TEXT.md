@@ -33,7 +33,7 @@ description.txt
 
 Tap the filename to collapse or expand a description. If the preview cuts off text, choose **Read full README** or **Read full description** to open the file. When **Split view** stacks the panes on a phone, the description starts collapsed. You can reopen it while browsing both panes. Closing the split restores your previous choice for that folder.
 
-**View and sort → Hide folder descriptions** disables fetching them on this browser for your account. Use **Show folder descriptions** in the same menu to re-enable them.
+**View and sort → Hide folder descriptions** disables fetching them on this browser for your account, including in folders under **Shared with me**. Use **Show folder descriptions** in the same menu to re-enable them. Set the starting choice across devices in **Settings → Browsing**.
 
 ## HTTP API
 

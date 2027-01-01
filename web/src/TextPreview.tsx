@@ -219,14 +219,12 @@ export const TextPreview = memo(function TextPreview({
 
 type Description = { name?: string; item?: Item; text?: string; truncated?: boolean };
 export function FolderDescription({
-    volume,
-    path,
+    url,
     version,
     stacked,
     open,
 }: {
-    volume: string;
-    path: string;
+    url: string;
     version: number;
     stacked: boolean;
     open: (item: Item, origin: HTMLButtonElement) => void;
@@ -260,7 +258,7 @@ export function FolderDescription({
     }, []);
     useEffect(() => {
         const c = new AbortController();
-        api<Description>('/description' + params({ volume, path }), undefined, 'GET', c.signal).then(
+        api<Description>(url, undefined, 'GET', c.signal).then(
             (data) => {
                 if (!c.signal.aborted) set(data);
             },
@@ -269,7 +267,7 @@ export function FolderDescription({
             },
         );
         return () => c.abort();
-    }, [volume, path, version]);
+    }, [url, version]);
     if (!doc?.name || !doc.text) return null;
     const item = doc.item;
     return (

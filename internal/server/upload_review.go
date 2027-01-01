@@ -2,7 +2,6 @@ package server
 
 import (
 	"fmt"
-	"io/fs"
 	"net/http"
 )
 
@@ -38,14 +37,14 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 		dir := parent(p)
 		exposed = exposed || links.contains(dir)
 		public = public || insideFolder(links.public, dir)
-		keep[i] = uploadReview(v, p, nil, links)
+		keep[i] = uploadReview(v, p, "")
 		reviews[i] = keep[i]
 		if !reviewExisting {
 			continue
 		}
 		revoked = revoked || links.linked[p]
 		if st := v.inspect(p, true); st != nil {
-			reviews[i] = uploadReview(v, p, st, links)
+			reviews[i] = uploadReview(v, p, linkIdentity(st))
 			if in.Policy == "ask" {
 				conflicts = append(conflicts, fileConflict{Index: i, Incoming: conflictSide{Size: file.Size, Modified: file.Mtime}, Existing: sideInfo(st), Replace: !st.IsDir() && v.permits(p, Delete)})
 			}
@@ -62,25 +61,39 @@ func (s *Server) planUploads(w http.ResponseWriter, r *http.Request, u user) {
 	respond(w, object{"conflicts": conflicts, "warnings": warnings, "reviews": reviews, "keep": keep})
 }
 
-func uploadReview(v volume, p string, st fs.FileInfo, links linkLocations) string {
-	identity := ""
-	if st != nil {
-		identity = linkIdentity(st)
-	}
-	dir := parent(p)
-	return digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%t\x00%d\x00%s", v.ID, p, links.contains(dir), insideFolder(links.public, dir), links.linked[p], v.RulesRevision, identity))
+// Sharing is a warning at planning time. Only the destination, drive rules
+// and identity of a file to be replaced must match when the queue runs.
+func uploadReview(v volume, p, identity string) string {
+	return digest(fmt.Sprintf("%s\x00%s\x00%d\x00%s", v.ID, p, v.RulesRevision, identity))
 }
+
+// Older tabs and persisted jobs also recorded folder exposure and whether the
+// target was linked. Accept those states without relaxing the destination check.
+func matchesLegacyUploadReview(v volume, p, identity, review string) bool {
+	for _, folder := range []struct{ shared, public bool }{{}, {true, false}, {true, true}} {
+		for _, linked := range []bool{false, true} {
+			if review == digest(fmt.Sprintf("%s\x00%s\x00%t\x00%t\x00%t\x00%d\x00%s", v.ID, p, folder.shared, folder.public, linked, v.RulesRevision, identity)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) checkReview(v volume, p, policy, review string) {
 	if review == "" {
 		return
 	}
 	require(v.permits(p, List|Write), 403, "Destination access changed")
-	var st fs.FileInfo
+	identity := ""
 	if replaces(policy) {
-		st = v.inspect(p, true)
+		if st := v.inspect(p, true); st != nil {
+			identity = linkIdentity(st)
+		}
 	}
-	require(uploadReview(v, p, st, s.linkLocations(v.ID)) == review, 409, "Destination or sharing changed. Review the upload again.")
+	require(uploadReview(v, p, identity) == review || matchesLegacyUploadReview(v, p, identity, review), 409, "Destination or drive rules changed. Review the upload again.")
 }
+
 func (s *Server) checkUploadReview(v volume, p string, j job) {
 	var review string
 	if !scanOptional(s.db.QueryRow("SELECT review FROM upload_reviews WHERE id=?", j.ID), &review) {

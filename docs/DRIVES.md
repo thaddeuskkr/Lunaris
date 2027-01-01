@@ -10,13 +10,29 @@ Duplicate results group matching files on one drive. Matching names alone do not
 
 ### Browsing defaults
 
+**Settings → Browsing** saves personal defaults across devices for Private files, shared drives and folders shared directly with you. Choose the sort order, list or grid view, columns, thumbnail size, paired RAW visibility, hidden files and folder descriptions. Choose **Use drive default** for any settings that should follow the drive. Each folder filter inherits independently. Choose **Any tag** or **Any extension** to clear just that filter. Select **Save** to apply changes or **Reset account defaults** and **Save** to return to inherited settings.
+
+Saved folder views in this browser take priority. For each remaining setting, Lunaris uses the first explicit choice in the applicable row.
+
+| Where you browse | Highest priority | Next | Then |
+| --- | --- | --- | --- |
+| Your Private files | Your Private files overrides | Your Browsing preferences | Server private file defaults |
+| Someone else’s private folder in Shared with me | Your Browsing preferences | Owner’s Private files overrides | Server private file defaults |
+| A shared volume or a folder shared from it | Your Browsing preferences | Volume’s drive rules | |
+
+All three fall back to **Administration → Server → Browsing** and then the browser’s built-in defaults. Your account preferences stay private when you share a folder. Shared volumes keep their own defaults even on the same disk as Private files.
+
+A drive restriction on hidden entries always wins. Hidden files and descriptions have separate browser-wide switches in **View and sort**. They apply to your account in this browser across drives and direct shares.
+
 Open **Administration → Server → Browsing** to choose a sort field and direction, hide paired RAW files or filter files by photo flag, colour, tag text and extension. Initially, files appear in ascending name order with no filters and both halves of a pair visible. For a photography drive, try **Capture date**, **Descending** and **Hide paired RAWs**. Open a JPEG and select **View RAW** to see its original.
 
-To change just one drive, open its [Drive rules](#configure-a-drive) and select **Override server defaults for this drive**. This starts with a copy of the server settings. Clear the checkbox and save to follow future server changes again.
+In **Settings → Private files**, change only the settings you want to override. For example, set **Default sort** to **Modified** and leave **Sort direction** inherited. Your files stay sorted by modification time, even if you usually sort by name. Direction follows your account preference when set and otherwise tracks the server. Choose **Use account default** or **Use server default** to restore inheritance for a single setting. The label shows which one applies to your view.
 
-Filters apply together in the current folder and keep subfolders visible. Enter extensions separated by commas, such as `jpg, jpeg, png`. **Tag contains** matches part of a custom or embedded tag. Anyone receiving these defaults can see the filter text. Results use the markings each person can access, so a private pick stays private. Search has its own filters. These choices leave permissions and public links unchanged.
+The same controls appear under **Administration → Volumes → Private file defaults** and in each shared volume’s [Drive rules](#configure-a-drive). Both inherit directly from the instance. Choose **Use server default** to restore one setting or **Reset browsing overrides** to restore them all, then save. Older snapshots keep every value they stored. To keep just one choice from an old snapshot, reset the overrides and select that choice before saving.
 
-Use **View and sort** to change the order or RAW visibility. To see files excluded by the filters, choose **Clear folder filters** beside the filter summary. Lunaris remembers these choices and the view, visible columns and grid density per account, drive and folder in this browser. **View and sort → Reset folder view** clears them and applies the current drive or server settings.
+Filters apply together in the current folder and keep subfolders visible. Enter extensions separated by commas, such as `jpg, jpeg, png`. **Tag contains** matches part of a custom or embedded tag. The filter text is visible to people with access to the drive settings. Recipients of individual folders see only whether a drive filter is active. Results use the markings each person can access, so a private pick stays private. Search has its own filters. These choices leave permissions and public links unchanged.
+
+Use **View and sort** to change the order or RAW visibility. To see files excluded by the filters, choose **Clear folder filters** beside the filter summary. Lunaris remembers these choices and the view, visible columns and grid density per account, drive or share, and folder in this browser. **View and sort → Reset folder view** clears them and reapplies your current defaults.
 
 ### How the index works
 
@@ -28,9 +44,11 @@ In the search panel, open **Index** to check progress. A shared-drive administra
 
 ## Configure a drive
 
-Open **Administration → Volumes**, choose a drive, and expand **Drive rules** in its details. For your own private storage, open **Settings → My account**. The bottom bar counts edits. **Discard** restores the saved values. **Save** commits the draft, including any changes to shared volume details. Reopen the drive if someone else changed its rules first.
+Open **Administration → Volumes**, choose a drive, and expand **Drive rules** in its details. For your own private storage, open **Settings → Private files**. The bottom bar counts edits. **Discard** restores the saved values. **Save** commits the draft, including any changes to shared volume details. Reopen the drive if someone else changed its rules first.
 
-Choose **Restrict a folder** to narrow access for one user or group. Pick the folder with **Browse folders** or type its path after the drive name. For example, to limit access to `Projects / Album / Originals`, select the Projects drive and enter `Album/Originals`. Check the displayed destination before saving. You may set a rule for a future path. Expand the restrictions on the **Access** tab to compare saved access with pending rules and grants. Each user’s preview lists the resulting permissions and the individual and group rules that apply. Choose **Edit folder rule** to jump to its path in **Details**. Each tab saves its changes separately.
+In **Administration → Volumes → Private file defaults**, administrators can set defaults for every private drive, including custom storage locations. Owners can choose **Use server default** separately for retention, deduplication and upload organization. Upload limits follow the server as a group unless the owner selects **Override private upload limits**. Turning off retention or setting a limit to zero explicitly overrides the server value. Existing saved storage rules keep their values on upgrade. Changing defaults leaves existing retained files and hard links in place.
+
+On a shared volume, choose **Restrict a folder** to narrow access for one user or group. Pick the folder with **Browse folders** or type its path after the drive name. For example, to limit access to `Projects / Album / Originals`, select the Projects drive and enter `Album/Originals`. Check the displayed destination before saving. You may set a rule for a future path. Expand the restrictions on the **Access** tab to compare saved access with pending rules and grants. Each user’s preview lists the resulting permissions and the individual and group rules that apply. Choose **Edit folder rule** to jump to its path in **Details**. Each tab saves its changes separately.
 
 - **Access.** User and group grants combine. Every matching folder restriction then removes rights outside its mask. Rules use drive-relative paths and apply to descendants. Moving a directory does not move the path rule. Administrators bypass shared-drive restrictions. Private storage remains owner-only.
 - **Move.** Rename and move require Write and Move. Old Delete grants also receive Move on upgrade. Review those grants if you want to separate the two. Cross-drive moves also require source Read and Delete. See [organizing files](ORGANIZING.md).

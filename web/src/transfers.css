@@ -112,14 +112,18 @@
     min-width: 0;
     overflow-wrap: anywhere;
 }
+.transfer-path {
+    position: relative;
+}
 .transfer-path summary {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     align-items: center;
     cursor: pointer;
     list-style: none;
     padding-block: 0;
-    column-gap: 0.25rem;
+    padding-inline-end: 1.25rem;
+    font-weight: inherit;
 }
 .transfer-path summary::-webkit-details-marker {
     display: none;
@@ -129,22 +133,27 @@
     font-weight: var(--font-weight-medium);
     flex-wrap: nowrap;
 }
-.transfer-path small {
-    grid-column: 1;
+.transfer-location {
+    font-weight: var(--font-weight-label);
+    white-space: pre-wrap;
+}
+.transfer-path:not([open]) summary .transfer-location {
     text-overflow: ellipsis;
     overflow: hidden;
     white-space: nowrap;
 }
 .transfer-path summary > svg {
-    grid-area: 1 / 2 / 3;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin-block: auto;
     color: var(--muted);
 }
 .transfer-path[open] summary > svg {
     rotate: 90deg;
 }
-.transfer-path[open] .file-label,
-.transfer-path[open] .file-label span,
-.transfer-path[open] small {
+:is(div.transfer-path, .transfer-path[open]) .file-label,
+:is(div.transfer-path, .transfer-path[open]) .file-label span {
     display: inline;
     white-space: pre-wrap;
     overflow: visible;
@@ -235,7 +244,7 @@
 }
 .server-jobs .job-row {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(9.75rem, auto);
-    padding-block: 0.625rem;
+    padding: 0.625rem 0;
 }
 .job-row .transfer-issue {
     grid-column: 1 / -1;

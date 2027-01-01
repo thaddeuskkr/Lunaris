@@ -17,7 +17,7 @@ import {
     RefreshCw,
     Upload,
 } from 'lucide-react';
-import { Button, Icon, Segments } from './controls';
+import { Button, Icon, loadingButton, Segments } from './controls';
 
 type LocationProps = {
     volume?: Volume;
@@ -79,6 +79,7 @@ type ToolbarProps = LocationProps & {
     toggleDetails?: () => void;
     write: boolean;
     canUpload: boolean;
+    checkingUpload: boolean;
     uploadDestination?: string;
     storageFull: boolean;
     sortDescription: string;
@@ -109,6 +110,7 @@ export function FileToolbar({
     toggleDetails,
     write,
     canUpload,
+    checkingUpload,
     uploadDestination,
     storageFull,
     sortDescription,
@@ -126,6 +128,13 @@ export function FileToolbar({
     const newAction = triggerNew('new');
     const arrow = useTurn(newAction['aria-expanded'] ? 180 : 0);
     const uploadLabel = uploadDestination ? 'Upload to ' + uploadDestination : 'Upload';
+    // Preserve only the layout while checking a destination. Never reuse its predecessor's grant.
+    const layout = canUpload ? (write || !uploadFiles ? 'both' : 'upload') : write ? 'disabled' : 'hidden';
+    const [lastLayout, rememberLayout] = useState(layout);
+    if (!checkingUpload && lastLayout !== layout) rememberLayout(layout);
+    const creation = checkingUpload ? lastLayout : layout;
+    const readOnly = !checkingUpload && !canUpload;
+    const unavailable = creation === 'disabled';
     const path = parts.join('/');
     const heading = useChangeMotion<HTMLHeadingElement>(
         JSON.stringify([volume?.ID, path, searching]),
@@ -225,15 +234,15 @@ export function FileToolbar({
                     </div>
                 </div>
             )}
-            {(write || canUpload) && (
+            {creation !== 'hidden' && (
                 <div className="create-actions" data-targeted={!!uploadDestination || undefined}>
                     {storageFull && (
                         <small className="capacity-message">Storage full. Free up space to upload.</small>
                     )}
-                    {(write || !uploadFiles) && (
+                    {creation !== 'upload' && (
                         <Button
                             tone="secondary"
-                            disabled={!canUpload}
+                            {...loadingButton(checkingUpload, unavailable)}
                             title={uploadDestination ? 'New in ' + uploadDestination : 'New'}
                             aria-label="New"
                             {...newAction}
@@ -244,16 +253,16 @@ export function FileToolbar({
                         </Button>
                     )}
                     <Button
-                        disabled={storageFull || !canUpload}
+                        {...loadingButton(checkingUpload, storageFull || unavailable)}
                         title={
-                            !canUpload
+                            readOnly
                                 ? uploadDestination + ' is read-only'
                                 : storageFull
                                   ? 'Storage full. Free up space before uploading.'
                                   : uploadLabel
                         }
                         aria-label={uploadLabel}
-                        aria-description={!canUpload ? 'This folder is read-only.' : undefined}
+                        aria-description={readOnly ? 'This folder is read-only.' : undefined}
                         {...(uploadFiles ? { onClick: uploadFiles } : trigger('upload'))}
                     >
                         <Upload />

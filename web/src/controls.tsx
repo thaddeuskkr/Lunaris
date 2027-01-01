@@ -144,6 +144,11 @@ function actionStyle({ tone = 'primary', compact, className }: ActionStyle) {
     return ['btn', tone, compact && 'compact', className].filter(Boolean).join(' ');
 }
 
+// A listing refresh blocks activation without dimming an otherwise available action.
+export function loadingButton(loading: boolean, disabled = false) {
+    return { disabled: disabled || loading, 'aria-busy': loading && !disabled };
+}
+
 export function Button({
     tone,
     compact,

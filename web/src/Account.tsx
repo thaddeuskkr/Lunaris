@@ -10,6 +10,7 @@ import { DriveRules, useDriveRules } from './DriveRules';
 import { AppPasswords } from './AppPasswords';
 import { TransferAlerts, readAlerts, prepareAlerts, saveAlerts } from './TransferAlerts';
 import { Shortcuts } from './Shortcuts';
+import { BrowsingEditor, browsingChanges } from './BrowsingEditor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
     ArrowRight,
@@ -24,9 +25,23 @@ import {
     Shield,
     ShieldCheck,
 } from 'lucide-react';
-import { api, message, type Profile, type TransferPreferences, type Watermark } from './api';
+import {
+    api,
+    accountBrowsing,
+    message,
+    type BrowsingPreferences,
+    type Profile,
+    type TransferPreferences,
+    type Watermark,
+} from './api';
 import { PasswordInput, Button, Select, LoadError } from './controls';
-import { useUnsavedChanges, personalSections, type PersonalSection, type Workspace } from './navigation';
+import {
+    adminHome,
+    useUnsavedChanges,
+    personalSections,
+    type PersonalSection,
+    type Workspace,
+} from './navigation';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import { Avatar, themeChoices } from './ui';
 
@@ -63,7 +78,7 @@ export function AccountMenu({
     const trigger = useRef<HTMLButtonElement>(null);
     const menu = useRef<HTMLElement>(null);
     const { link, section } = workspace;
-    function menuLink(page: 'account' | 'user'): ReturnType<typeof link> {
+    function menuLink(page: 'account' | typeof adminHome): ReturnType<typeof link> {
         const target = link(page);
         return {
             href: target.href,
@@ -178,7 +193,7 @@ export function AccountMenu({
                                 <ChevronRight className="ml-auto" />
                             </button>
                             {user.Admin && (
-                                <a {...menuLink('user')}>
+                                <a {...menuLink(adminHome)}>
                                     <Shield /> Administration
                                 </a>
                             )}
@@ -228,7 +243,7 @@ function device(agent: string) {
                   : '';
     return platform ? browser + ' on ' + platform : browser;
 }
-function Account({ profile, signOut, driveSettings }: Props & { driveSettings: React.ReactNode }) {
+function Account({ profile, signOut }: Props) {
     const { ask, dialog } = useConfirmation();
     type Session = { id: string; current: number; agent: string; expires: number };
     const [sessions, set] = useState<Session[]>();
@@ -410,7 +425,6 @@ function Account({ profile, signOut, driveSettings }: Props & { driveSettings: R
                     )}
                 </div>
             ))}
-            {driveSettings}
             <AppPasswords profile={profile} revision={changed} />
             {dialog}
             <div className="border-t border-(--edge) pt-5">
@@ -584,6 +598,7 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
     const { label, icon: Icon } = personalSections[tab];
     const { ask, dialog } = useConfirmation();
     const [transfers, configure] = useState<TransferPreferences>();
+    const [browsing, setBrowsing] = useState<BrowsingPreferences>();
     const [busy, saving] = useState(false);
     const [footer, setFooter] = useState<HTMLDivElement | null>(null);
     const [saved, notice] = useSaveNotice(),
@@ -592,25 +607,27 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
         fail('');
         notice('');
     }
-    const home = tab === 'account' ? profile.volumes?.find((v) => v.Personal)?.ID : undefined;
+    const home = tab === 'private-files' ? profile.volumes?.find((v) => v.Personal)?.ID : undefined;
     const rules = useDriveRules(home, edited);
     const [savedAlerts, rememberAlerts] = useState(() => readAlerts(profile.user.ID));
     const [alerts, changeAlerts] = useState(savedAlerts);
     const alertChanges = changedFields(alerts, savedAlerts);
     const transferChanges = transfers ? changedFields(transfers, profile.preferences.transfers) : 0;
     const [mark, setMark] = useState<Watermark>();
-    const count =
-        tab === 'account'
-            ? rules.count
-            : tab === 'sharing'
-              ? mark
-                  ? changedFields(mark, profile.preferences.watermark)
-                  : 0
-              : transferChanges + alertChanges;
+    const savedBrowsing = accountBrowsing(profile.preferences.browsing);
+    const count = {
+        browsing: browsing ? browsingChanges(browsing, savedBrowsing) : 0,
+        account: 0,
+        'private-files': rules.count,
+        sharing: mark ? changedFields(mark, profile.preferences.watermark) : 0,
+        transfers: transferChanges + alertChanges,
+        shortcuts: 0,
+    }[tab];
     const unsaved = useUnsavedChanges(count > 0);
     function discard() {
         rules.discard();
         setMark(undefined);
+        setBrowsing(undefined);
         changeAlerts(savedAlerts);
         configure(undefined);
         fail('');
@@ -673,35 +690,77 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                     </div>
                     {tab === 'shortcuts' ? (
                         <Shortcuts />
+                    ) : tab === 'browsing' ? (
+                        <form
+                            id="settings-form"
+                            {...unsaved}
+                            onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (!browsing || busy || !count) return;
+                                saving(true);
+                                edited();
+                                try {
+                                    await api('/preferences/browsing', browsing, 'PUT');
+                                    await reload();
+                                    setBrowsing(undefined);
+                                    notice('Settings saved');
+                                } catch (e) {
+                                    fail(message(e));
+                                } finally {
+                                    saving(false);
+                                }
+                            }}
+                        >
+                            <fieldset className="stack settings" disabled={busy}>
+                                <BrowsingEditor
+                                    value={browsing ?? savedBrowsing}
+                                    change={(value) => {
+                                        edited();
+                                        setBrowsing(value);
+                                    }}
+                                />
+                            </fieldset>
+                        </form>
                     ) : tab === 'account' ? (
-                        <Account
-                            {...{ profile, signOut }}
-                            driveSettings={
-                                home && (
-                                    <form
-                                        id="settings-form"
-                                        {...unsaved}
-                                        onSubmit={async (e) => {
-                                            e.preventDefault();
-                                            if (busy || !count) return;
-                                            saving(true);
-                                            edited();
-                                            try {
-                                                await rules.save();
-                                                await reload();
-                                                notice('Settings saved');
-                                            } catch (e) {
-                                                fail(message(e));
-                                            } finally {
-                                                saving(false);
-                                            }
-                                        }}
-                                    >
-                                        <DriveRules defaults={profile.browsing} rules={rules} busy={busy} />
-                                    </form>
-                                )
-                            }
-                        />
+                        <Account {...{ profile, signOut }} />
+                    ) : tab === 'private-files' ? (
+                        home ? (
+                            <form
+                                id="settings-form"
+                                {...unsaved}
+                                onSubmit={async (e) => {
+                                    e.preventDefault();
+                                    if (busy || !count) return;
+                                    saving(true);
+                                    edited();
+                                    try {
+                                        await rules.save();
+                                        await reload();
+                                        notice('Settings saved');
+                                    } catch (e) {
+                                        fail(message(e));
+                                    } finally {
+                                        saving(false);
+                                    }
+                                }}
+                            >
+                                <p className="muted">
+                                    Browsing choices here override your{' '}
+                                    <a className="text-link" {...workspace.link('browsing')}>
+                                        account defaults
+                                    </a>{' '}
+                                    for Private files. People you share with use their own preferences first.
+                                </p>
+                                <DriveRules
+                                    defaults={profile.browsing}
+                                    rules={rules}
+                                    busy={busy}
+                                    personal={savedBrowsing}
+                                />
+                            </form>
+                        ) : (
+                            <p className="muted">Private storage is unavailable for this account.</p>
+                        )
                     ) : tab === 'sharing' ? (
                         <div className="sharing-settings">
                             <SentShares
@@ -786,7 +845,7 @@ export function PersonalSettings({ workspace, tab, profile, signOut, reload }: S
                     )}
                 </div>
             </div>
-            {(tab === 'transfers' || tab === 'account' || tab === 'sharing') && (
+            {tab !== 'shortcuts' && (
                 <>
                     {dialog}
                     <div className="admin-save" ref={setFooter} />

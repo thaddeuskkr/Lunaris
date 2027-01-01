@@ -22,7 +22,11 @@ func (s *Server) profileVolumes(u user) []volume {
 		used[v.Name] = true
 	}
 	for i, v := range volumes {
-		if v.Personal || (v.Name != "My files" && v.Name != homeName) {
+		if v.Personal {
+			volumes[i].OwnerBrowsing = v.ownerBrowsing(u.ID)
+			continue
+		}
+		if v.Name != "My files" && v.Name != homeName {
 			continue
 		}
 		name := "Shared storage"
@@ -213,5 +217,5 @@ func (s *Server) storedHome(uid string) *volume {
 		root.Close()
 		fail(409, "Personal storage path changed")
 	}
-	return &volume{ID: id, Name: homeName, Rights: All, Root: root, Personal: true}
+	return &volume{ID: id, Name: homeName, Rights: All, Root: root, Personal: true, privateOwner: uid}
 }

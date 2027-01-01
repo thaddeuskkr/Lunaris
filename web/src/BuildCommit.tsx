@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { lunarisIcon, useScheme } from './Branding';
 import { reducedMotion } from './motion';
 
 type CopyStatus = 'copied' | 'manual';
@@ -27,12 +28,16 @@ function BuildCommit({
     status?: CopyStatus;
     onStatus: (status: CopyStatus) => void;
 }) {
+    const scheme = useScheme();
     const short = commit.slice(0, 7);
     const copied = status === 'copied';
     const label = (
-        <>
-            Lunaris <code>{short}</code>
-        </>
+        <span className="inline-flex items-center gap-1.5 align-middle">
+            <img src={lunarisIcon(scheme)} className="size-4" alt="" />
+            <span>
+                Lunaris <code>{short}</code>
+            </span>
+        </span>
     );
     if (commit.length !== 40 && commit.length !== 64) return <small className="build-commit">{label}</small>;
     if (status === 'manual')

@@ -208,8 +208,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 	access := s.access(u, q.Get("volume"), List)
 	v := access
 	p := q.Get("path")
-	v.hide = v.hide || q.Get("hidden") == "0"
 	dirs := q.Get("dirs") == "1"
+	advanced := advancedSearch(q)
+	photos := s.listingOptions(r, q, u.ID, &v, p, advanced)
 	var revision string
 	if !dirs && q.Get("watch") == "1" {
 		revision = digest(stamp(v.inspect(p, false)))
@@ -217,12 +218,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, u user) {
 	var page []item
 	var total int
 	var cursor string
-	advanced := advancedSearch(q)
-	photos := s.listingOptions(r, q, u, v, p, advanced)
-	if by := q.Get("photoSelect"); by != "" {
+	if q.Get("photoSelect") != "" {
 		require(!dirs, 400, "Selection requires a file listing")
 		require(v.permits(p, List|Read), 403, "Read access required")
-		photos.selection = newPhotoSelection(by, strings.TrimSpace(q.Get("value")))
+		photos.selection = listingSelection(q)
 	}
 	// Resolve the same totals for display and sorting. The optional hidden
 	// filter changes the listing, not the caller's visibility in Details.
@@ -431,7 +430,7 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 		var batch []item
 		flush := func() {
 			if scanPhotos {
-				photos.s.loadMarkings(r.Context(), v, photos.uid, batch, photos.dates)
+				photos.loadMarks(batch)
 			}
 			if sortFolders {
 				photos.sortSizes(batch)

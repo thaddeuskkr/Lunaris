@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { exercise } from './testserver.mjs';
 
-async function checkBuildCommit(page, container, action, commit) {
+async function checkBuildCommit(page, container, action, commit, icon) {
     await action.waitFor();
     const label = container.locator('.build-commit');
     if (!commit) {
@@ -10,6 +10,13 @@ async function checkBuildCommit(page, container, action, commit) {
     }
     assert.match(commit, /^[0-9a-f]{7,64}$/);
     assert.equal(await label.textContent(), 'Lunaris ' + commit.slice(0, 7));
+    const mark = label.locator('img');
+    assert.equal(await mark.getAttribute('src'), icon);
+    assert.equal(await mark.getAttribute('alt'), '');
+    const image = await mark.boundingBox();
+    const code = await label.locator('code').boundingBox();
+    assert(image.width > 0 && image.x + image.width < code.x);
+    assert(Math.abs(image.y + image.height / 2 - code.y - code.height / 2) < 3);
     const placement = await label.boundingBox();
     const row = await action.boundingBox();
     assert(placement.x >= row.x + row.width || placement.y >= row.y + row.height);
@@ -105,7 +112,7 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
     const menu = p.locator('#account-menu');
     await p.locator('.person').click();
     const signOut = menu.getByRole('button', { name: 'Sign out', exact: true });
-    await checkBuildCommit(p, menu, signOut, buildCommit);
+    await checkBuildCommit(p, menu, signOut, buildCommit, '/moon-dark.svg');
     if (buildCommit) {
         // Leaving the manual copy field must not move the menu between pointer down and click.
         await menu.getByRole('button', { name: /^Appearance/ }).click();
@@ -153,7 +160,7 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
 });
 
 await exercise('deferred-pages', async ({ p, url, vid, api, makePage }) => {
-    const login = await makePage();
+    const login = await makePage({ colorScheme: 'light' });
     const signedOut = await (await login.request.get(url + '/api/v1/me')).json();
     assert.equal(signedOut.buildCommit, (await api('me')).buildCommit);
     await login.goto(url);
@@ -170,7 +177,13 @@ await exercise('deferred-pages', async ({ p, url, vid, api, makePage }) => {
             assert(box.x >= card.x + card.width || box.y >= card.y + card.height);
         }
     }
-    await checkBuildCommit(login, screen, screen.locator('.login-action').last(), signedOut.buildCommit);
+    await checkBuildCommit(
+        login,
+        screen,
+        screen.locator('.login-action').last(),
+        signedOut.buildCommit,
+        '/moon.svg',
+    );
     const pages = await login.evaluate(() =>
         performance
             .getEntriesByType('resource')
@@ -193,7 +206,7 @@ await exercise('deferred-pages', async ({ p, url, vid, api, makePage }) => {
     await reload.waitFor();
     await p.unroute('**/assets/Panels-*.js');
     await reload.press('Enter');
-    await p.getByRole('button', { name: 'Add user' }).waitFor();
+    await p.getByRole('heading', { name: 'Overview', level: 1 }).waitFor();
     assert.deepEqual(listings, []);
     await p.getByLabel('Back to files', { exact: true }).press('Enter');
     await p.locator('.listing').getByText('Album', { exact: true }).waitFor();

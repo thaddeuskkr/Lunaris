@@ -405,6 +405,7 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 }
 
 type publicShare struct {
+	recipient               string
 	direct                  int
 	watermark               string
 	id, fid, identity, hash string

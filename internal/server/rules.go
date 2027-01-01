@@ -20,8 +20,15 @@ type folderRule struct {
 	Rights          int
 }
 
+// A private drive can follow changes to individual server defaults. Limits
+// form one group so a minimum and maximum can never come from different drafts.
+type privateInheritance struct {
+	Retention, Deduplication, Organize, Limits bool
+}
+
 type driveRules struct {
-	Browsing                                               *BrowseDefaults
+	Inherit                                                *privateInheritance `json:",omitempty"`
+	Browsing                                               *browseOverrides
 	SharePhotoFlags, SharePhotoTags                        bool
 	Revision                                               int
 	Retention                                              int
@@ -60,30 +67,40 @@ func (s *Server) applyRules(volumes []volume, u user) {
 	}
 	// Upload chunk checks run this frequently. Read only rules for the
 	// caller's visible drives, including at most one private drive.
-	rules := s.rows(`SELECT vid,config,EXISTS(
- SELECT 1 FROM retained h WHERE h.vid=r.vid AND h.state='stored' AND h.expires>?
+	rules := s.rows(`SELECT d.value vid,r.config,EXISTS(
+ SELECT 1 FROM retained h WHERE h.vid=d.value AND h.state='stored' AND h.expires>?
  AND (? OR h.actor=? OR h.vid=?)
- ) AS history FROM drive_rules r WHERE vid IN (SELECT value FROM json_each(?))`, now(), u.Admin, u.ID, homeID, jsonText(ids))
-	if len(rules) == 0 {
-		return
-	}
-	principals := map[string]bool{u.ID: true}
-	if !u.Admin {
-		for _, gid := range s.textColumn("SELECT gid FROM members WHERE uid=?", u.ID) {
-			principals[gid] = true
-		}
-	}
+ ) AS history FROM json_each(?) d LEFT JOIN drive_rules r ON r.vid=d.value
+ WHERE r.vid IS NOT NULL OR d.value=?`, now(), u.Admin, u.ID, homeID, jsonText(ids), homeID)
+	var principals map[string]bool
 	for _, row := range rules {
 		v := byID[row["vid"].(string)]
-		check(json.Unmarshal([]byte(row["config"].(string)), &v.rules))
+		if raw, ok := row["config"].(string); ok {
+			check(json.Unmarshal([]byte(raw), &v.rules))
+		} else {
+			v.rules.Inherit = &privateInheritance{Retention: true, Deduplication: true, Organize: true, Limits: true}
+		}
+		v.RulesRevision = v.rules.Revision
+		var base *browseOverrides
+		if v.Personal {
+			defaults := s.privateRules.Load()
+			v.rules.applyPrivateDefaults(defaults.driveRules)
+			base = defaults.Browsing
+			v.RulesRevision += defaults.StorageRevision
+		}
+		v.Browsing = s.driveBrowsing(base, v.rules.Browsing)
 		v.Retention = v.rules.Retention
 		v.HasHistory = v.Retention > 0 || row["history"].(int64) != 0
-		v.RulesRevision = v.rules.Revision
-		v.Browsing = v.rules.Browsing
 		v.Live = v.rules.Live && !v.Personal
 		if !u.Admin && !v.Personal {
 			v.HiddenLocked = v.rules.HideHidden
 			v.hide = v.HiddenLocked
+			if len(v.rules.Folders) > 0 && principals == nil {
+				principals = map[string]bool{u.ID: true}
+				for _, gid := range s.textColumn("SELECT gid FROM members WHERE uid=?", u.ID) {
+					principals[gid] = true
+				}
+			}
 			for _, rule := range v.rules.Folders {
 				if principals[rule.Principal] {
 					rule.Path = foldPath(rule.Path)
@@ -114,13 +131,15 @@ func (v volume) rightsAt(p string) int {
 	if !v.hide && len(v.restricted) == 0 {
 		return rights
 	}
-	if v.prefix != "" {
-		p = path.Join(v.prefix, p)
-	}
-	if v.hide && hiddenPath(p) {
+	// A viewer's display filter is relative to the shared root. Drive
+	// restrictions still cover the full path, including its ancestors.
+	if v.hide && (hiddenPath(p) || v.HiddenLocked && hiddenPath(v.prefix)) {
 		return 0
 	}
 	if len(v.restricted) > 0 {
+		if v.prefix != "" {
+			p = path.Join(v.prefix, p)
+		}
 		p = foldPath(p)
 		for _, rule := range v.restricted {
 			if rule.covers(p) {
@@ -168,6 +187,7 @@ func (v volume) checkMove(src, dst string) {
 }
 
 func (s *Server) ruleRoutes() {
+	s.privateRuleRoutes()
 	// Evaluate an unsaved grant and its applicable restrictions in isolation.
 	// Never use the caller-supplied mask or principals to authorize a request.
 	s.route("POST /api/v1/rules/preview", func(w http.ResponseWriter, r *http.Request, u user) {
@@ -231,18 +251,24 @@ func (s *Server) ruleRoutes() {
 				if v.rules.Deduplication == "" {
 					v.rules.Deduplication = "automatic"
 				}
-				respond(w, v.rules)
+				s.respondRules(w, v, v.rules)
 				return
 			}
-			var in driveRules
-			decode(r, &in)
+			var draft rulesDraft
+			decode(r, &draft)
+			in := draft.driveRules
+			if v.Personal {
+				defaults := s.privateRules.Load()
+				require(draft.Defaults == nil || draft.Defaults.Revision == defaults.Revision, 409, "Private file defaults changed. Reopen to refresh.")
+				in.applyPrivateDefaults(defaults.driveRules)
+			}
 			s.validateRules(v, in)
 			s.tx(func(t *sql.Tx) { storeRules(t, v.ID, &in) })
 			if boundaryKey(sizeBoundaries(in)) != boundaryKey(sizeBoundaries(v.rules)) {
 				s.refreshIndex(v.ID)
 			}
 			s.auditFile(v, u.ID, "Change drive rules", "", "")
-			respond(w, in)
+			s.respondRules(w, v, in)
 		})
 	}
 }
@@ -250,6 +276,7 @@ func (s *Server) ruleRoutes() {
 // Both entry points hold mu across revision checking and commit.
 func (s *Server) validateRules(v volume, in driveRules) {
 	require(in.Revision == v.rules.Revision, 409, "Drive rules changed. Reopen to refresh.")
+	require(in.Inherit == nil || v.Personal, 400, "Only private drives can inherit private defaults")
 	if in.Browsing != nil {
 		in.Browsing.validate()
 	}

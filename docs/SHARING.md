@@ -20,6 +20,10 @@ Open **Share** from the item's **…** menu or by right-clicking the selection. 
 
 For a drop-off folder, turn off **View**. Lunaris keeps **Upload** on and clears the other permissions. The recipient can add items at the top level and see progress for their own submissions. Folder contents, final filenames and download controls stay hidden. To let someone add files and browse without changing existing files, select **View** and **Upload**. Existing folder editors keep both **Upload** and **Edit** on upgrade.
 
+With **View**, you can use **View and sort** in a shared folder, including capture date, paired RAWs, hidden files and folder descriptions. Your [browsing defaults](DRIVES.md#browsing-defaults) apply independently of the sender’s personal view. Inherited drive filters appear as **Drive defaults** to keep the filter text private. Choose **Clear folder filters** to see other accessible files. Each shared folder remembers its own view in your browser. Your changes only affect your view.
+
+Choose **Select all → All items** to select across every page of the current folder or search. You can also select by photo flag, colour or tag. The list header checkbox and Ctrl+A (⌘A on Mac) toggle only loaded items. Select two to four photos to compare them. Downloads, favourites, collections and marking edits keep their existing permissions and batch limits.
+
 With **View**, files and folders you open appear in **Recent**. You can save the shared item itself or items inside a shared folder.
 
 - Select the star in **Shared with me** or choose **Add to favourites** in the item’s menu.

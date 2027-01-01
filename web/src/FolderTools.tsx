@@ -1,7 +1,8 @@
+import { collectSelection } from './fileSelection';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Folder, FolderInput, X } from 'lucide-react';
 import { Button, Icon, Slider } from './controls';
-import { api, ApiError, message, params, type Item, type Page } from './api';
+import { api, ApiError, message, params, type Item, type Page, type SharedSource } from './api';
 import type { Choices } from './Browsing';
 import { usePresence } from './Reveal';
 import './folder-tools.css';
@@ -243,6 +244,23 @@ export function PathEditor({
     );
 }
 
+export function ColumnFields({ columns, change }: { columns: number; change: (columns: number) => void }) {
+    return (
+        <>
+            {['Date', 'Size', 'Type'].map((label, i) => (
+                <label key={label}>
+                    <input
+                        type="checkbox"
+                        checked={!!(columns & (1 << i))}
+                        onChange={() => change(columns ^ (1 << i))}
+                    />
+                    {label}
+                </label>
+            ))}
+        </>
+    );
+}
+
 export function FolderOptions({
     columns,
     grid,
@@ -276,16 +294,7 @@ export function FolderOptions({
                             Date and Type are hidden at this width. Size appears below filenames in folders.
                         </span>
                     </small>
-                    {['Date', 'Size', 'Type'].map((label, i) => (
-                        <label key={label}>
-                            <input
-                                type="checkbox"
-                                checked={!!(columns & (1 << i))}
-                                onChange={() => save({ columns: columns ^ (1 << i) })}
-                            />
-                            {label}
-                        </label>
-                    ))}
+                    <ColumnFields columns={columns} change={(columns) => save({ columns })} />
                 </>
             )}
             <Button tone="quiet" compact onClick={() => save(grid ? { density: 100 } : { columns: 7 })}>
@@ -296,41 +305,15 @@ export function FolderOptions({
     );
 }
 
-// Replace a selection only after all its pages agree. A cancelled request,
-// changed total or overlapping page must leave the previous selection intact.
-export async function collectSelection(
-    query: Record<string, string>,
-    signal: AbortSignal,
-    report: (count: number, total: number) => void,
-    total?: number,
-) {
-    const rows = new Map<string, Item>();
-    let cursor = '';
-    do {
-        const page = await api<Page>('/files' + params({ ...query, cursor }), undefined, 'GET', signal);
-        signal.throwIfAborted();
-        total ??= page.total;
-        const before = rows.size;
-        for (const item of page.items) rows.set(item.ID, item);
-        if (
-            page.total !== total ||
-            rows.size !== before + page.items.length ||
-            (page.cursor ? !page.items.length || rows.size >= total : rows.size !== total)
-        )
-            throw new Error('The folder changed. Refresh and select again.');
-        report(rows.size, total);
-        cursor = page.cursor;
-    } while (cursor);
-    return [...rows.values()];
-}
-
 export function SelectResults({
     query,
+    shared,
     total,
     select,
     error,
 }: {
     query: Record<string, string>;
+    shared?: SharedSource;
     total: number;
     select: (items: Item[]) => void;
     error: (e: unknown) => void;
@@ -343,7 +326,7 @@ export function SelectResults({
         controller.current = current;
         report(0);
         try {
-            const rows = await collectSelection(query, current.signal, report, total);
+            const rows = await collectSelection(query, current.signal, report, total, shared);
             if (!current.signal.aborted) select(rows);
         } catch (e) {
             if (!current.signal.aborted) error(e);

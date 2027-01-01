@@ -74,7 +74,7 @@ func (s *Server) directShareRoutes() {
 // exceed their parent's current rights or outlive it.
 func (s *Server) withDirect(id string, u user, need int, fn func(guestTarget)) {
 	var grant publicShare
-	grant.id = id
+	grant.id, grant.recipient = id, u.ID
 	check(s.db.QueryRow(`SELECT d.uid,a.admin,d.fid,d.identity,
  CASE WHEN d.via IS NULL THEN d.rights ELSE d.rights & parent.rights & ?3 END
  FROM direct_shares d JOIN users a ON a.id=d.uid
@@ -87,6 +87,12 @@ func (s *Server) withDirect(id string, u user, need int, fn func(guestTarget)) {
 		defer grant.owner.home.Root.Close()
 	}
 	v, p, st := s.linkedItem(grant.owner, grant.fid, List|Read|Share)
+	// An administrator sharing a folder cannot give a non-admin viewer
+	// a way to switch on entries hidden by the drive.
+	if !u.Admin && v.rules.HideHidden {
+		require(!hiddenPath(p), 404, "Shared item unavailable")
+		v.HiddenLocked, v.hide = true, true
+	}
 	require(linkIdentity(st) == grant.identity, 404, "Shared item unavailable")
 	grant.direct &= allowedDirect(v.Rights)
 	require(grant.direct != 0 && grant.direct&need == need, 403, "Permission denied")
@@ -293,7 +299,7 @@ func (s *Server) directShares(w http.ResponseWriter, r *http.Request, u user) {
 		}
 		rows = rows[len(group):]
 		owner := user{ID: group[0]["uid"].(string), Admin: group[0]["admin"].(int64) != 0}
-		items := s.directShareGroup(owner, group, sent)
+		items := s.directShareGroup(owner, group, sent, u.Admin)
 		if sent && owner.ID != u.ID {
 			for _, item := range items {
 				if item["name"] != nil {
@@ -308,7 +314,7 @@ func (s *Server) directShares(w http.ResponseWriter, r *http.Request, u user) {
 	respond(w, result)
 }
 
-func (s *Server) directShareGroup(owner user, group []object, sent bool) []object {
+func (s *Server) directShareGroup(owner user, group []object, sent, admin bool) []object {
 	owner.home = s.openHome(owner.ID)
 	if owner.home != nil {
 		defer owner.home.Root.Close()
@@ -329,6 +335,9 @@ func (s *Server) directShareGroup(owner user, group []object, sent bool) []objec
 		}
 		v, ok := drives[row["vid"].(string)]
 		p, identity := row["path"].(string), row["identity"].(string)
+		if !sent && !admin && v.rules.HideHidden && hiddenPath(p) {
+			continue
+		}
 		if ok && shareAvailable(v, p, identity, false) != 0 {
 			available := allowedDirect(v.rightsAt(p))
 			if !strings.HasPrefix(identity, "dir:") {

@@ -26,6 +26,7 @@ import {
     request as send,
     download,
     type Profile,
+    type SharedDefaults,
     type Item,
     type Page,
 } from './api';
@@ -40,6 +41,8 @@ import { recoverGuestCancellations, submitGuest } from './guestUpload';
 
 export const guest = { read: 1, get: 2, write: 4, delete: 8, review: 16 };
 export type GuestInfo = {
+    browsing?: SharedDefaults;
+    hiddenLocked?: boolean;
     locked?: false;
     rights?: number;
     permissions: number;

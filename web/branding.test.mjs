@@ -99,6 +99,8 @@ await exercise('branding', async ({ p, url, api, makePage, shot }) => {
         await guest.getByLabel(theme + ' theme', { exact: true }).click();
         await expectImage(guest, '.login-mark img', app);
         await expectImage(guest, '.login-action img', provider);
+        if (publicProfile.buildCommit)
+            await expectImage(guest, '.build-commit img', theme === 'light' ? '/moon.svg' : '/moon-dark.svg');
         await expectImage(guest, touch, app);
     }
     await button('Reset application icon (light)').click();

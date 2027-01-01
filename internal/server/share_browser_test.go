@@ -19,6 +19,8 @@ func TestSharedBrowserMarkings(t *testing.T) {
 	jpg := strings.TrimPrefix(mediaFile(f, "Proofs/Frame.jpg", taggedPhoto()), "files/")
 	raw := strings.TrimPrefix(mediaFile(f, "Proofs/Frame.NEF", []byte("raw")), "files/")
 	folder := strings.TrimPrefix(mediaFile(f, "Proofs", nil), "files/")
+	f.call("POST", "index", object{"volume": f.vid}, 200)
+	waitForIndex(f, "SELECT 1 FROM file_index WHERE vid=? AND path='Proofs/Frame.jpg' AND tags LIKE '%night sky%'", f.vid)
 	id := f.shareItem(f.vid, reader, directView)
 	route := "direct-shares/" + id
 	f.call("POST", "direct-shares", object{"ids": []string{jpg}, "recipients": []string{reader}}, 200)
@@ -42,8 +44,26 @@ func TestSharedBrowserMarkings(t *testing.T) {
 	if data := list(route); strings.Contains(data, "Proofs/") || strings.Contains(data, jpg) || !strings.Contains(data, "Mine") || !strings.Contains(data, "Frame.NEF") {
 		t.Fatal(data)
 	}
+	choices := func(base, filters string) photoOptions {
+		var options photoOptions
+		check(json.Unmarshal(f.call("GET", base+"/browser/list?photoSelect=options"+filters, nil, 200).Body.Bytes(), &options))
+		return options
+	}
+	if options := choices(route, "&hideRaw=1"); options.Tags["Mine"] != 1 || options.Flags["reject"] != 1 || options.Tags["Owner"] != 0 || options.Tags["Night sky"] != 1 {
+		t.Fatal(options)
+	}
+	if options := choices(link, ""); options.Tags["Mine"] != 2 || options.Tags["Night sky"] != 0 || options.Tags["Owner"] != 0 {
+		t.Fatal(options)
+	}
+	f.call("GET", file+"/browser/list?photoSelect=options", nil, 400)
+	f.call("GET", route+"/browser/list?photoSelect=flag&value=invalid", nil, 400)
+	if data := f.call("GET", link+"/browser/list?photoSelect=tag&value=Night+sky", nil, 200).Body.String(); !strings.Contains(data, `"total":0`) {
+		t.Fatal(data)
+	}
 	f.call("GET", route+"/browser/list?path=../", nil, 400)
 	f.call("GET", route+"/browser/thumbnail?path=Frame.jpg", nil, 200)
+	f.call("GET", file+"/browser/description", nil, 403)
+	f.call("GET", link+"/browser/description", nil, 403)
 	f.call("GET", link+"/browser/thumbnail?path=Frame.jpg", nil, 403)
 	f.call("GET", link+"/browser/metadata?path=Frame.jpg", nil, 403)
 	if data := list(link); strings.Contains(data, "Owner") || !strings.Contains(data, "Mine") || strings.Contains(data, "Embedded") {
@@ -59,6 +79,9 @@ func TestSharedBrowserMarkings(t *testing.T) {
 	f.cookie = cookie
 	if !strings.Contains(list(link), "Owner") {
 		t.Fatal("review did not use sender markings")
+	}
+	if options := choices(link, ""); options.Tags["Owner"] != 2 || options.Tags["Mine"] != 0 {
+		t.Fatal(options)
 	}
 	edit := object{"paths": []string{"Frame.jpg"}, "colour": "red"}
 	f.call("PUT", link+"/browser/markings", edit, 409)
@@ -110,9 +133,10 @@ func TestDirectUploadOnly(t *testing.T) {
 	if data := f.call("GET", base, nil, 200).Body.String(); !strings.Contains(data, `"permissions":4`) {
 		t.Fatal(data)
 	}
-	for _, url := range []string{"/files", "/preview?path=secret.txt", "/download", "/text?path=secret.txt", "/browser/list", "/browser/text?path=secret.txt"} {
+	for _, url := range []string{"/files", "/preview?path=secret.txt", "/download", "/text?path=secret.txt", "/browser/list", "/browser/description", "/browser/text?path=secret.txt"} {
 		f.call("GET", base+url, nil, 403)
 	}
+	f.call("GET", base+"/browser/list?photoSelect=options", nil, 403)
 	f.call("PUT", base+"/content?path=secret.txt", []byte("new"), 403)
 	f.call("PUT", base+"/content?path=sub&name=test", []byte("new"), 403)
 	f.call("POST", base+"/action", object{"op": "mkdir", "to": "sub"}, 200)
@@ -194,6 +218,9 @@ func TestSharedBrowserSelection(t *testing.T) {
 	f.call("GET", route+"/text?path=original/notes.txt", nil, 404)
 	f.call("PUT", route+"/markings", object{"paths": []string{"notes (2).txt"}, "addTags": []string{"Selected"}}, 200)
 	if data := list(); strings.Count(data, "Selected") != 1 {
+		t.Fatal(data)
+	}
+	if data := f.call("GET", route+"/list?photoSelect=tag&value=selected", nil, 200).Body.String(); !strings.Contains(data, `"Path":"notes (2).txt"`) || !strings.Contains(data, `"total":1`) || strings.Contains(data, "alternate") || strings.Contains(data, ids[1]) {
 		t.Fatal(data)
 	}
 	f.cookie = ""

@@ -1,15 +1,27 @@
 import { useState, useEffect, useLayoutEffect, useId, useRef } from 'react';
 import { ArrowLeft, ChevronRight, Folder as FolderIcon, FolderOpen, Plus, Trash2 } from 'lucide-react';
-import { api, parentPath, join, message, params, type BrowseDefaults, type Page } from './api';
-import { BrowseFields } from './Browsing';
+import {
+    api,
+    parentPath,
+    join,
+    message,
+    params,
+    type BrowseDefaults,
+    type BrowsingPreferences,
+    type Page,
+} from './api';
+import { BrowsingEditor, browsingChanges } from './BrowsingEditor';
 import { Button, Icon, LoadError, Select } from './controls';
 import { FieldReveal, FoldingBar } from './Reveal';
 import { finishMotion, useChangeMotion } from './motion';
 
 type Principal = { id: string; name: string; admin?: number };
 export type FolderRule = { Principal: string; Path: string; Rights: number };
+type Inheritance = Record<'Retention' | 'Deduplication' | 'Organize' | 'Limits', boolean>;
 type Rules = {
-    Browsing: BrowseDefaults | null;
+    Inherit?: Inheritance;
+    Defaults?: Rules;
+    Browsing: BrowsingPreferences | null;
     Revision: number;
     Retention: number;
     Deduplication: 'automatic' | 'hardlink' | 'disabled';
@@ -39,16 +51,15 @@ const counts = [
 
 function differences(a: Rules, b: Rules) {
     const fields = Object.keys(a) as (keyof Rules)[];
-    let count = fields.filter(
-        (k) => k !== 'Revision' && k !== 'Folders' && k !== 'Browsing' && a[k] !== b[k],
-    ).length;
-    const before = a.Browsing,
-        after = b.Browsing;
-    if (before && after) {
-        count += (Object.keys(before) as (keyof BrowseDefaults)[]).filter(
-            (k) => before[k] !== after[k],
-        ).length;
-    } else if (before !== after) count++;
+    let count = fields.filter((k) => {
+        if (k === 'Inherit' || k === 'Defaults' || k === 'Revision' || k === 'Folders' || k === 'Browsing')
+            return false;
+        if (k === 'Retention' || k === 'Deduplication' || k === 'Organize')
+            return !!a.Inherit?.[k] !== !!b.Inherit?.[k] || a[k] !== b[k];
+        return a[k] !== b[k];
+    }).length;
+    if (!!a.Inherit?.Limits !== !!b.Inherit?.Limits) count++;
+    count += browsingChanges(a.Browsing ?? {}, b.Browsing ?? {});
     const from = a.Folders ?? [],
         to = b.Folders ?? [];
     for (let i = 0; i < Math.max(from.length, to.length); i++) {
@@ -70,7 +81,8 @@ export function useDriveRules(id: string | undefined, edited: () => void) {
     const [reset, resetInputs] = useState(0),
         [error, fail] = useState(''),
         [retry, reload] = useState(0);
-    const endpoint = '/rules' + params({ volume: id ?? '' });
+    const endpoint =
+        id === 'private-defaults' ? '/admin/private-rules' : '/rules' + params({ volume: id ?? '' });
     useEffect(() => {
         const c = new AbortController();
         set(undefined);
@@ -335,7 +347,9 @@ export function DriveRules({
     users,
     groups,
     busy,
+    personal,
 }: {
+    personal?: BrowsingPreferences;
     drive?: Drive;
     defaults: BrowseDefaults;
     rules: ReturnType<typeof useDriveRules>;
@@ -360,29 +374,68 @@ export function DriveRules({
         patch({ Folders: folders.map((f, i) => (i === index ? { ...f, ...changes } : f)) });
     }
     const accounts = users?.filter((u) => !u.admin) ?? [];
-    return (
-        <details className="review drive-rules my-5">
-            <summary className="font-semibold">
-                {users ? 'Drive rules' : 'Private files · Drive rules'}
-                {rules.count > 0 ? ' · ' + rules.count : ''}
-            </summary>
+    const inherited = draft?.Defaults;
+    function inherit(key: keyof Inheritance, useDefault: boolean) {
+        if (!inherited) return undefined;
+        return {
+            Retention: false,
+            Deduplication: false,
+            Organize: false,
+            Limits: false,
+            ...draft?.Inherit,
+            [key]: useDefault,
+        };
+    }
+    function storageSelect(key: Exclude<keyof Inheritance, 'Limits'>, options: Record<string, string>) {
+        if (!draft) return;
+        return (
+            <Select
+                {...(key === 'Deduplication' && {
+                    ref: deduplication,
+                    'aria-describedby': deduplicationHint,
+                })}
+                value={draft.Inherit?.[key] ? 'inherit' : draft[key]}
+                onChange={(e) => {
+                    const next = e.target.value;
+                    const follow = next === 'inherit' && !!inherited;
+                    patch({
+                        [key]: follow ? inherited[key] : key === 'Retention' ? +next : next,
+                        Inherit: inherit(key, follow),
+                    });
+                }}
+            >
+                {inherited && <option value="inherit">Use server default · {options[inherited[key]]}</option>}
+                {Object.entries(options).map(([value, label]) => (
+                    <option key={value} value={value}>
+                        {label}
+                    </option>
+                ))}
+            </Select>
+        );
+    }
+    const content = (
+        <>
             {!draft && !error && <p role="status">Loading rules…</p>}
             {draft && (
                 <fieldset className="stack mt-4" disabled={busy}>
+                    {!users && !personal && (
+                        <small>
+                            These defaults apply to all private drives, including those with a custom
+                            location. Owners can override them in Settings → Private files. Shared volumes
+                            have separate rules.
+                        </small>
+                    )}
                     <h2>Trash and versions</h2>
                     <label>
                         Keep deleted files and previous versions
-                        <Select
-                            value={draft.Retention}
-                            onChange={(e) => patch({ Retention: +e.target.value })}
-                        >
-                            <option value="0">Off · Delete permanently</option>
-                            {[...new Set([7, 30, 90, 365, draft.Retention])].filter(Boolean).map((days) => (
-                                <option value={days} key={days}>
-                                    {days} days
-                                </option>
-                            ))}
-                        </Select>
+                        {storageSelect('Retention', {
+                            0: 'Off · Delete permanently',
+                            ...Object.fromEntries(
+                                [7, 30, 90, 365, draft.Retention, inherited?.Retention]
+                                    .filter(Boolean)
+                                    .map((days) => [days, days + ' days']),
+                            ),
+                        })}
                     </label>
                     <small>
                         History takes space on this drive. Changing this period affects future changes only.
@@ -416,39 +469,22 @@ export function DriveRules({
                             </small>
                         </>
                     )}
-                    <h2>File browsing defaults</h2>
-                    <label className="check">
-                        <input
-                            type="checkbox"
-                            checked={!!draft.Browsing}
-                            onChange={(e) =>
-                                patch({
-                                    Browsing: e.target.checked ? (rules.saved?.Browsing ?? defaults) : null,
-                                })
-                            }
-                        />
-                        Override server defaults for this drive
-                    </label>
-                    <FieldReveal>
-                        {draft.Browsing && (
-                            <BrowseFields value={draft.Browsing} change={(Browsing) => patch({ Browsing })} />
-                        )}
-                    </FieldReveal>
+                    <BrowsingEditor
+                        value={draft.Browsing ?? {}}
+                        defaults={{ ...defaults, ...inherited?.Browsing, ...personal }}
+                        account={personal}
+                        change={(Browsing) =>
+                            patch({ Browsing: browsingChanges(Browsing, {}) ? Browsing : null })
+                        }
+                    />
                     <h2>Uploads</h2>
                     <label>
                         Deduplication
-                        <Select
-                            ref={deduplication}
-                            aria-describedby={deduplicationHint}
-                            value={draft.Deduplication}
-                            onChange={(e) =>
-                                patch({ Deduplication: e.target.value as Rules['Deduplication'] })
-                            }
-                        >
-                            <option value="automatic">Automatic</option>
-                            <option value="hardlink">Hard links</option>
-                            <option value="disabled">Disabled</option>
-                        </Select>
+                        {storageSelect('Deduplication', {
+                            automatic: 'Automatic',
+                            hardlink: 'Hard links',
+                            disabled: 'Disabled',
+                        })}
                     </label>
                     <small ref={hint} id={deduplicationHint} className="scroll-mb-24" aria-live="polite">
                         {draft.Deduplication === 'hardlink' ? (
@@ -470,11 +506,11 @@ export function DriveRules({
                     </small>
                     <label>
                         Organize browser and guest uploads
-                        <Select value={draft.Organize} onChange={(e) => patch({ Organize: e.target.value })}>
-                            <option value="">Keep the chosen folder</option>
-                            <option value="month">Add year / month</option>
-                            <option value="day">Add year / month / day</option>
-                        </Select>
+                        {storageSelect('Organize', {
+                            '': 'Keep the chosen folder',
+                            month: 'Add year / month',
+                            day: 'Add year / month / day',
+                        })}
                     </label>
                     <FoldingBar>
                         {draft.Organize && <small>Dates use UTC when an upload starts.</small>}
@@ -495,7 +531,26 @@ export function DriveRules({
                             Leave fields empty for no limit. Guest uploads count toward the link owner’s
                             limits.
                         </small>
-                        <div className="field-pair mt-3">
+                        {inherited && (
+                            <label className="check mt-2">
+                                <input
+                                    type="checkbox"
+                                    checked={!draft.Inherit?.Limits}
+                                    onChange={(e) => {
+                                        const follow = !e.target.checked;
+                                        const values = follow ? inherited : rules.saved!;
+                                        patch({
+                                            Inherit: inherit('Limits', follow),
+                                            ...Object.fromEntries(
+                                                [...counts, ...sizes].map(([key]) => [key, values[key]]),
+                                            ),
+                                        });
+                                    }}
+                                />
+                                Override private upload limits
+                            </label>
+                        )}
+                        <fieldset className="field-pair mt-3" disabled={draft.Inherit?.Limits}>
                             {counts.map(([key, title]) => (
                                 <label key={key}>
                                     {title}
@@ -518,7 +573,7 @@ export function DriveRules({
                                         min="0"
                                         step="any"
                                         max={Number.MAX_SAFE_INTEGER / 1048576}
-                                        key={draft.Revision + '-' + reset}
+                                        key={draft.Revision + '-' + reset + '-' + draft.Inherit?.Limits}
                                         defaultValue={draft[key] ? draft[key] / 1048576 : ''}
                                         onChange={(e) =>
                                             patch({ [key]: Math.round(Number(e.target.value) * 1048576) })
@@ -526,7 +581,7 @@ export function DriveRules({
                                     />
                                 </label>
                             ))}
-                        </div>
+                        </fieldset>
                     </details>
                     {users && drive && (
                         <>
@@ -620,6 +675,16 @@ export function DriveRules({
                 </fieldset>
             )}
             {error && <LoadError retry={rules.retry}>{error}</LoadError>}
+        </>
+    );
+    if (personal) return <section className="drive-rules my-5">{content}</section>;
+    return (
+        <details className="review drive-rules my-5">
+            <summary className="font-semibold">
+                {users ? 'Drive rules' : 'Private file defaults'}
+                {rules.count > 0 ? ' · ' + rules.count : ''}
+            </summary>
+            {content}
         </details>
     );
 }

@@ -2,7 +2,7 @@ import { fadeIn, useChangeMotion, useTabIndicator } from './motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { History, RotateCcw, Trash2, RefreshCw, Folder, File, X } from 'lucide-react';
 import { api, bytes, message, params, type Volume } from './api';
-import { Button, Icon, LoadError, Select } from './controls';
+import { Button, Icon, LoadError, loadingButton, Select } from './controls';
 import { watchJob, type Job } from './Jobs';
 import { useConfirmation } from './Confirmation';
 
@@ -97,7 +97,24 @@ function PurgeReview({ review, drive, query }: { review: Targets; drive: string;
     );
 }
 
-export function DriveHistory({
+type HistoryActions = { restore: boolean; purge: boolean };
+
+export function DriveHistory(props: HistoryProps) {
+    // Keep the toolbar steady across drives, but reset requests, rows and selections together.
+    const [previousActions, rememberActions] = useState<HistoryActions | null>();
+    return (
+        <HistoryView
+            key={JSON.stringify([props.requested || props.volume?.ID, props.file])}
+            {...props}
+            previousActions={previousActions}
+            rememberActions={rememberActions}
+        />
+    );
+}
+
+function HistoryView({
+    previousActions,
+    rememberActions,
     back,
     volumes,
     volume,
@@ -109,12 +126,15 @@ export function DriveHistory({
     refresh,
     jobs,
     openJob,
-}: HistoryProps) {
+}: HistoryProps & {
+    previousActions?: HistoryActions | null;
+    rememberActions: (actions: HistoryActions | null) => void;
+}) {
     const [page, results] = useState<HistoryPage>(),
         [kind, filter] = useState(''),
         [error, fail] = useState<{ message: string; before?: number; restore?: string }>(),
         [status, notify] = useState(''),
-        [loading, fetching] = useState(false),
+        [loading, fetching] = useState(!!volume),
         [submitting, working] = useState(false);
     const [batch, track] = useState<Batch>();
     const job = batch && jobs.find((j) => j.id === batch.id);
@@ -189,7 +209,8 @@ export function DriveHistory({
             if (!c.signal.aborted) fetching(false);
         }
     }
-    useEffect(() => {
+    useLayoutEffect(() => {
+        fetching(!!volume);
         results(undefined);
         track(undefined);
         remember(undefined);
@@ -278,7 +299,6 @@ export function DriveHistory({
     const missingSelection =
         !snapshot && selected.size > 0 && selected.size > actionable.filter((x) => selected.has(x.id)).length;
     function canApply(action: HistoryAction) {
-        if (busy || loading) return false;
         if (!selected.size) return !!page?.before || actionable.some((item) => item[action]);
         return (
             missingSelection ||
@@ -286,6 +306,18 @@ export function DriveHistory({
             actionable.some((item) => item[action] && selected.has(item.id))
         );
     }
+    const restoreAllowed = canApply('restore');
+    const purgeAllowed = canApply('purge');
+    const currentActions = useMemo(
+        () => (hasActions ? { restore: restoreAllowed, purge: purgeAllowed } : null),
+        [hasActions, restoreAllowed, purgeAllowed],
+    );
+    const waitingForPage = !page && loading;
+    useLayoutEffect(() => {
+        if (!waitingForPage) rememberActions(currentActions);
+    }, [waitingForPage, currentActions, rememberActions]);
+    const actions = waitingForPage ? previousActions : currentActions;
+    const rowButton = loadingButton(loading, busy);
     const filters = useTabIndicator(kind);
     const count = useChangeMotion<HTMLSpanElement>(selected.size);
     const allBox = useRef<HTMLInputElement>(null);
@@ -442,7 +474,7 @@ export function DriveHistory({
     const counts = new Map<string, number>();
     for (const item of visible) counts.set(copyKey(item), (counts.get(copyKey(item)) ?? 0) + 1);
     return (
-        <div ref={fadeIn} className="admin-page" tabIndex={-1}>
+        <div ref={previousActions === undefined ? fadeIn : undefined} className="admin-page" tabIndex={-1}>
             <div className="admin-content drive-history" ref={content}>
                 <div className="titlebar">
                     <div className="heading">
@@ -480,7 +512,7 @@ export function DriveHistory({
                             <Icon
                                 label="Refresh history"
                                 icon={RefreshCw}
-                                disabled={loading || submitting}
+                                {...loadingButton(loading, submitting)}
                                 onClick={() => {
                                     track(undefined);
                                     void load();
@@ -529,12 +561,12 @@ export function DriveHistory({
                                     )}
                                 </div>
                             )}
-                            {hasActions && (
+                            {actions && (
                                 <div className="history-actions" role="group" aria-label="History actions">
                                     <Button
                                         compact
                                         tone="secondary"
-                                        disabled={!canApply('restore')}
+                                        {...loadingButton(loading, busy || !actions.restore)}
                                         onClick={() => prepare('restore')}
                                     >
                                         <RotateCcw />
@@ -544,7 +576,7 @@ export function DriveHistory({
                                         compact
                                         tone="secondary"
                                         className="destructive"
-                                        disabled={!canApply('purge')}
+                                        {...loadingButton(loading, busy || !actions.purge)}
                                         onClick={() => prepare('purge')}
                                     >
                                         <Trash2 />
@@ -574,7 +606,7 @@ export function DriveHistory({
                                                 type="button"
                                                 className="history-count"
                                                 aria-label="Clear selection"
-                                                disabled={busy || loading}
+                                                {...rowButton}
                                                 onClick={() => select(new Set())}
                                             >
                                                 <span ref={count} aria-live="polite">
@@ -701,7 +733,7 @@ export function DriveHistory({
                                             <Icon
                                                 icon={RotateCcw}
                                                 label={error?.restore === entry.id ? 'Try again' : 'Restore'}
-                                                disabled={busy || loading}
+                                                {...rowButton}
                                                 data-action="restore"
                                                 aria-describedby={'history-drive ' + description}
                                                 onClick={() => restore(entry, index)}
@@ -711,7 +743,7 @@ export function DriveHistory({
                                             <Icon
                                                 icon={Trash2}
                                                 label={'Delete permanently · ' + entry.path}
-                                                disabled={busy || loading}
+                                                {...rowButton}
                                                 data-action="purge"
                                                 aria-describedby={'history-drive ' + description}
                                                 onClick={() =>

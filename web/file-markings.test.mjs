@@ -69,6 +69,7 @@ await exercise('file-markings', async ({ p, url, vid, storage, other, volumes, s
     await add('Draft');
     await shot(p, 'viewer');
     await p.setViewportSize({ width: 375, height: 812 });
+    assert.equal(await button('Green label').innerText(), '');
     await shot(p, 'mobile-viewer');
     await p.keyboard.press('Escape');
     await button('Close markings').waitFor({ state: 'hidden' });
@@ -78,6 +79,7 @@ await exercise('file-markings', async ({ p, url, vid, storage, other, volumes, s
     await button('Notes.txt').locator('[data-colour=green]').waitFor();
     await open();
     await noFlags();
+    assert.equal(await button('Green', menu).innerText(), '1');
     assert.equal(await button('Draft', menu).getAttribute('aria-description'), '1 file');
     await shot(p, 'mobile');
     await button('Green', menu).click();

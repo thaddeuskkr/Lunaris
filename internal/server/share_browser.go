@@ -12,8 +12,9 @@ import (
 // Only a folder grant includes adjacent RAW/JPEG partners. A file grant or
 // flat selection must never read or change markings on an unshared sibling.
 type shareMarkAccess struct {
-	pairs bool
-	write int
+	pairs    bool
+	write    int
+	metadata bool
 }
 
 type shareBrowser struct {
@@ -35,7 +36,7 @@ func (s *Server) shareBrowserRoutes() {
 
 func (s *Server) withShareBrowser(w http.ResponseWriter, r *http.Request, u user, fn func(shareBrowser)) {
 	open := func(g guestTarget, members map[string]shareMember) {
-		access := &shareMarkAccess{pairs: g.info != nil && g.info.IsDir()}
+		access := &shareMarkAccess{pairs: g.info != nil && g.info.IsDir(), metadata: g.link.permissions&guestGet != 0}
 		uid := u.ID
 		if g.link.direct&directEdit != 0 {
 			access.write = Write | Delete
@@ -145,6 +146,15 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 			s.shareListing(w, r, b, rel, u.ID)
 			return
 		}
+		if action == "description" {
+			require(b.link.direct&directView != 0 && b.info.IsDir(), 403, "Choose a shared folder")
+			v := folderScope(b.drive, b.root, b.info)
+			defer v.Root.Close()
+			folderDescription(w, v, rel, func(it *item) {
+				it.Rights = b.rights(path.Join(b.root, it.Path))
+			})
+			return
+		}
 		p, st := b.resolve(rel)
 		v := b.drive
 		if action == "size" {
@@ -219,16 +229,29 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 
 func (s *Server) shareListing(w http.ResponseWriter, r *http.Request, b shareBrowser, rel, viewer string) {
 	q := r.URL.Query()
+	selection := listingSelection(q)
 	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
 	v := b.drive
 	var page []item
 	var cursor string
 	var total int
 	folder := false
+	scopedMarks := false
 	rights := b.rights(b.root)
 	if b.members != nil && rel == "" {
 		folder = true
-		page, total, cursor = v.selectPage(r, false, nil, func(visit func(item)) {
+		// Keep the normal batch, filter and cursor logic. Only the lookup
+		// uses real paths. Names and paths are both aliases on a flat link.
+		photos := &photoQuery{selection: selection, loadMarks: func(batch []item) {
+			for i, it := range batch {
+				batch[i].Path = b.members[it.Path].p
+			}
+			s.loadMarkings(r.Context(), v, b.uid, batch, false)
+			for i := range batch {
+				batch[i].Path = batch[i].Name
+			}
+		}}
+		page, total, cursor = v.selectPage(r, false, photos, func(visit func(item)) {
 			for name, f := range b.members {
 				if strings.Contains(strings.ToLower(name), search) {
 					visit(f.item(v))
@@ -242,8 +265,22 @@ func (s *Server) shareListing(w http.ResponseWriter, r *http.Request, b shareBro
 		if folder {
 			scoped := folderScope(v, b.root, b.info)
 			defer scoped.Root.Close()
-			page, total, cursor = scoped.listPage(r, rel, search, false, nil)
+			var photos *photoQuery
+			if b.link.direct != 0 {
+				require(q.Get("dirs") != "1", 400, "Choose a file listing")
+				photos = s.listingOptions(r, q, viewer, &scoped, rel, false)
+			} else {
+				// Public links allow selection but do not inherit personal filters.
+				photos = s.photoQuery(r.Context(), nil, b.uid, scoped, rel)
+			}
+			photos.selection = selection
+			scopedMarks = true
+			page, total, cursor = scoped.listPage(r, rel, search, false, photos)
+			if !photos.scan() {
+				photos.loadMarks(page)
+			}
 		} else {
+			require(selection == nil, 400, "Selection requires a folder")
 			it := liveItem(p, st)
 			it.Path = rel
 			if b.members != nil {
@@ -252,6 +289,10 @@ func (s *Server) shareListing(w http.ResponseWriter, r *http.Request, b shareBro
 			page = []item{it}
 			total = 1
 		}
+	}
+	if selection != nil && selection.options != nil {
+		respond(w, selection.options)
+		return
 	}
 	files := make([]item, len(page))
 	for i, it := range page {
@@ -263,20 +304,25 @@ func (s *Server) shareListing(w http.ResponseWriter, r *http.Request, b shareBro
 		}
 	}
 	favourite := s.shareStars(b, viewer, files, page, rel)
-	s.loadMarkings(r.Context(), v, b.uid, files, false)
+	if !scopedMarks && selection == nil {
+		s.loadMarkings(r.Context(), v, b.uid, files, false)
+	}
 	for i, it := range files {
 		out := &page[i]
 		out.Rights = b.rights(it.Path)
 		out.Photo, out.Marks = it.Photo, it.Marks
+		if b.link.permissions&guestGet != 0 {
+			out.Captured = it.Captured
+		}
 		if out.Photo != nil {
 			if b.link.permissions&guestGet == 0 {
 				out.Photo.Embedded = nil
-			} else {
-				out.Captured = it.Captured
 			}
 			if pair := out.Photo.Pair; pair != nil {
-				pair.Rights = b.rights(pair.Path)
-				pair.Path = b.relative(pair.Path)
+				if !scopedMarks {
+					pair.Path = b.relative(pair.Path)
+				}
+				pair.Rights = b.rights(path.Join(b.root, pair.Path))
 			}
 		}
 	}

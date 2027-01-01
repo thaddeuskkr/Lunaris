@@ -97,35 +97,24 @@ await exercise('settings', async ({ p, api, url, vid, volumes, shot }) => {
     await focused(sound);
     assert.equal((await stored()).sound, false);
     await p.goto(url + '/settings/account');
-    const privateRules = p.locator('summary').filter({ hasText: 'Private files' });
-    // Keep the disclosure near the start of its animation until the keyboard edit.
-    await privateRules.evaluate((summary) => {
-        const panel = summary.parentElement;
-        panel.addEventListener(
-            'toggle',
-            () => {
-                for (const animation of document.getAnimations()) {
-                    if (animation.effect?.target !== panel) continue;
-                    animation.pause();
-                    animation.currentTime = 15;
-                }
-            },
-            { once: true },
-        );
-    });
-    await privateRules.click();
-    assert.equal(await dedup.inputValue(), 'automatic');
+    await p.getByText('This session').waitFor();
+    assert.equal(await p.locator('.drive-rules').count(), 0);
+    await p.getByRole('link', { name: 'Private files', exact: true }).click();
+    await p.waitForURL(url + '/settings/private-files');
+    await p.reload();
+    await retention.waitFor();
+    assert.equal(await dedup.inputValue(), 'inherit');
     await chooseHardLinks();
     await shot(p, 'private-hard-links');
     await dismiss();
-    assert.equal(await dedup.inputValue(), 'automatic');
+    assert.equal(await dedup.inputValue(), 'inherit');
     await retention.selectOption('90');
     await organize.selectOption('month');
     await waitChanges(2);
     assert.equal((await rules(home)).Retention, 0);
     await dismiss();
-    assert.equal(await retention.inputValue(), '0');
-    assert.equal(await organize.inputValue(), '');
+    assert.equal(await retention.inputValue(), 'inherit');
+    assert.equal(await organize.inputValue(), 'inherit');
     await retention.selectOption('7');
     await dedup.selectOption('disabled');
     await waitChanges(2);

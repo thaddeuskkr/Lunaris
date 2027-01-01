@@ -51,6 +51,18 @@
     .shared-selection-actions {
         gap: 0;
     }
+    .shared-browser .selection:has(.shared-selection-actions > :nth-child(4)) {
+        grid-template-columns: auto minmax(0, 1fr);
+        .shared-selection-actions {
+            grid-column: 1 / -1;
+            order: 2;
+            margin-inline: 0;
+            justify-content: space-evenly;
+        }
+        .selection-count small {
+            padding-block-end: 0;
+        }
+    }
 }
 .shared-star svg {
     transform-origin: center;

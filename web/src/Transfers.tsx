@@ -235,7 +235,7 @@ function confirmed(received: number, size: number) {
 }
 
 function taskProgress(t: Task, received: number) {
-    if (!t.source && !t.id) return (t.state === 'Hashing' ? '' : bytes(t.size) + ' · ') + 'Only in this tab';
+    if (!t.source && !t.id) return t.state === 'Hashing' ? '' : bytes(t.size);
     if (!t.source && t.state === 'Failed' && received === t.size)
         return bytes(received) + ' received · Completion unconfirmed';
     if (!t.source)
@@ -298,7 +298,7 @@ const TaskRow = memo(function TaskRow({
                     <div className="transfer-metrics">
                         <span>
                             <b data-failed={retry || undefined}>{stage}</b>
-                            {' · ' + progress}
+                            {progress && ' · ' + progress}
                         </span>
                         {t.speed > 0 && running && (
                             <span>
@@ -934,8 +934,7 @@ export function Transfers({
                                         <div className="transfer-status" role="status">
                                             <b data-failed={!!failure || undefined}>
                                                 {failure ? 'Upload not started' : 'Checking files…'}
-                                            </b>{' '}
-                                            · Only in this tab
+                                            </b>
                                         </div>
                                         {failure && (
                                             <>

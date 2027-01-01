@@ -1,5 +1,17 @@
 package server
 
+import (
+	"net/url"
+	"strings"
+)
+
+func listingSelection(q url.Values) *photoSelection {
+	if by := q.Get("photoSelect"); by != "" {
+		return newPhotoSelection(by, strings.TrimSpace(q.Get("value")))
+	}
+	return nil
+}
+
 // Selection narrows the current listing after its own filters. In particular,
 // selecting a tag in a folder must not turn that listing into a recursive search.
 type photoSelection struct {

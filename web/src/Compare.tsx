@@ -176,6 +176,15 @@ function Frame({
     );
 }
 
+export function canCompare(selected: Item[], canRead: boolean) {
+    return (
+        canRead &&
+        selected.length >= 2 &&
+        selected.length <= 4 &&
+        selected.every((it) => !it.Dir && kind(it.Name, true) === 'image')
+    );
+}
+
 export function Compare({ files, edit, close }: { files: Item[]; edit?: EditMarkings; close: () => void }) {
     const ref = useRef<HTMLDialogElement>(null);
     const prefix = useId();

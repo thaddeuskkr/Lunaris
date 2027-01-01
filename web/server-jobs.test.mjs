@@ -123,6 +123,23 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
         await rows.getByText('100 GB of 200 GB', { exact: true }).waitFor();
         await rows.getByText(/Waiting for another job/).waitFor();
         await rows.getByText(/Waiting for a transfer slot/).waitFor();
+        if (view === 'transfers') {
+            const job = rows.locator('.job-row').filter({ hasText: 'Checking partial copy' });
+            const summary = job.locator('summary');
+            const centered = async () => {
+                const arrow = await summary.locator('svg').boundingBox();
+                const controls = await job.locator('.transfer-controls').boundingBox();
+                assert(Math.abs(arrow.y + arrow.height / 2 - controls.y - controls.height / 2) < 1);
+            };
+            await centered();
+            await summary.press('Enter');
+            await job.getByText(/bytes$/).waitFor();
+            await job.evaluate((el) =>
+                Promise.allSettled(el.getAnimations({ subtree: true }).map((a) => a.finished)),
+            );
+            await centered();
+            await summary.press('Enter');
+        }
         await shot(p, view === 'transfers' ? 'pair' : 'admin-pair');
     }
     await p.unroute(jobsURL);
@@ -135,11 +152,13 @@ await exercise('server-jobs', async ({ p, api, url, vid, storage, other, shot })
     await p.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
     await p.getByText('Deleted', { exact: true }).waitFor();
     await p.goto(url + '/transfers');
-    await p
-        .locator('.server-jobs .line')
-        .filter({ hasText: 'Delete' })
-        .getByText(/Completed/)
-        .waitFor();
+    const deletion = p.locator('.server-jobs .line').filter({ hasText: 'Delete' });
+    await deletion.getByText(/Completed/).waitFor();
+    assert.equal(await deletion.locator('details').count(), 0, 'No empty disclosure for a deletion');
+    assert.equal(
+        (await deletion.locator('.file-label').boundingBox()).x,
+        (await p.locator('.server-jobs h2').boundingBox()).x,
+    );
     await p.setViewportSize({ width: 375, height: 812 });
     await shot(p, 'phone');
     assert((await api('jobs')).every((j) => j.state === 'done'));

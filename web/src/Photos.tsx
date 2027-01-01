@@ -375,7 +375,6 @@ export function MarkingEditor({
                                 <span data-colour={colour} className="colour-dot">
                                     {selected && <Check ref={arrive} />}
                                 </span>
-                                <span className="swatch-name">{title(colour)}</span>
                             </button>
                         );
                     })}

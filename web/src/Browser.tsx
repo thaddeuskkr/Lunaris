@@ -1,20 +1,17 @@
+import { mergePages, reconcileSelection, useFileSelection } from './fileSelection';
 import { motion } from 'motion/react';
 import { SidebarHighlight, SidebarNavigation } from './SidebarNavigation';
 import { DialogLayer } from './DialogLayer';
 import { useTurn } from './motion';
 import { UndoList, useUndoList } from './UndoList';
-import { Compare } from './Compare';
+import { Compare, canCompare } from './Compare';
 import { Images } from 'lucide-react';
 import { pairType, markingKey, type EditMarkings } from './Photos';
 import { useFileReview, type Plan } from './FileReview';
 import {
     SecondPane,
     commonRights,
-    itemIDs,
-    mergePages,
     readPages,
-    toggleLoaded,
-    reconcileSelection,
     type PaneActions,
     type PaneDetails,
     type PaneLocation,
@@ -22,9 +19,17 @@ import {
 } from './SecondPane';
 import { Columns2, Rows2 } from 'lucide-react';
 import { FolderOptions, PathEditor, SelectResults } from './FolderTools';
-import { SlidersHorizontal } from 'lucide-react';
 import { FileSelect } from './FileSelect';
-import { browseLabels, sortFields, useBrowsing } from './Browsing';
+import {
+    FolderFilterSummary,
+    ListingHeader,
+    folderQuery,
+    folderVisibility,
+    sortLabel,
+    useBrowsing,
+    useVisibility,
+    viewActions,
+} from './Browsing';
 import { markings, withMarkings, type FileMarks } from './api';
 import { Library as LibraryIcon, FolderSearch } from 'lucide-react';
 import { CollectionEditor, LibraryLinks, useLibrary } from './Collections';
@@ -58,7 +63,6 @@ import {
 import {
     CircleAlert,
     Eye,
-    EyeOff,
     LogOut,
     Link2,
     Share2,
@@ -68,11 +72,8 @@ import {
     FileDown,
     ListMusic,
     Play,
-    ArrowUpDown,
     RotateCcw,
     Keyboard,
-    ArrowUp,
-    ArrowDown,
     ChevronDown,
     ChevronRight,
     ArrowLeft,
@@ -103,7 +104,6 @@ import {
     api,
     ApiError,
     request,
-    bytes,
     isRaw,
     parentPath,
     join,
@@ -151,10 +151,11 @@ import { Confirmation } from './Confirmation';
 import {
     navigateFiles,
     FileCells,
+    FileEntry,
     FileRows,
     useSortedListing,
     SelectionBar,
-    SelectionCount,
+    SelectionSummary,
     useStackedGridRow,
     FileLabel,
     useListingHints,
@@ -438,13 +439,14 @@ export default function Browser({
     const volume = byVolume.get(vid) || sharedDrives.find((v) => v.Rights & 1) || home || sharedDrives[0],
         id = volume?.ID || '',
         driveRights = volume?.Rights || 0;
-    const [folderAccess, setFolderAccess] = useState<{ id: string; path: string; rights: number }>();
-    const [includeHidden, showDots] = useState(
-        () => localStorage.getItem('hidden:' + profile.user.ID) !== '0',
-    );
-    const showHidden = includeHidden && !volume?.HiddenLocked;
-    const noteSetting = 'readme:' + profile.user.ID;
-    const [showNotes, setNotes] = useState(() => localStorage.getItem(noteSetting) !== '0');
+    const [folderAccess, setFolderAccess] = useState<{
+        id: string;
+        path: string;
+        rulesRevision?: number;
+        rights: number;
+    }>();
+    const visibility = useVisibility(profile);
+    const { includeHidden, showDots } = visibility;
     const [folderLink, setFolderLink] = useState<{ volume: string; path: string; id: string }>();
     const [playback, setPlayback] = useState<Queue | undefined>(() => restoreQueue(profile.user.ID));
     function play(tracks: Item[], index = 0, converted = false, volume = fromFavourite || id) {
@@ -471,23 +473,32 @@ export default function Browser({
         [q, query] = useState(''),
         [filters, filter] = useState<Filters>();
     const searching = !!(q || filters);
-    const rights =
-        driveRights &
-        (folderAccess?.id === id && folderAccess.path === path ? folderAccess.rights : driveRights);
-    const list = !!(driveRights & 1),
-        read = !!(rights & 2),
-        write = !!(rights & 4);
-    const browsing = useBrowsing(profile.user.ID, id, volume?.Browsing ?? profile.browsing, read, path);
+    const folderRights =
+        folderAccess?.id === id &&
+        folderAccess.path === path &&
+        folderAccess.rulesRevision === volume?.RulesRevision
+            ? folderAccess.rights
+            : undefined;
+    const rights = driveRights & (folderRights ?? driveRights);
+    // Folder rules can narrow the drive grant. Upload-only drives have no listing to wait for.
+    const list = !!(driveRights & 1);
+    const checkingWrite = list && !!path && !!(driveRights & 4) && folderRights === undefined;
+    const read = !!(rights & 2);
+    const write = !checkingWrite && !!(rights & 4);
+    const browsing = useBrowsing(profile, id, volume, read, path);
     const { sort, desc } = browsing;
     // Show in folder must be able to reveal a file hidden by this view.
     const [revealing, setRevealing] = useState<'raw' | 'file'>();
     const folderFilters = searching || revealing ? '' : browsing.summary;
     const hideRaw = browsing.hideRaw && revealing !== 'raw';
-    function toggleDots() {
-        if (showHidden && path.split('/').some((n) => n.startsWith('.'))) open('');
-        localStorage.setItem('hidden:' + profile.user.ID, showHidden ? '0' : '1');
-        showDots(!showHidden);
-    }
+    const display = folderVisibility(
+        visibility,
+        path,
+        volume?.HiddenLocked,
+        () => open(''),
+        browsing.defaults,
+    );
+    const { showHidden, toggleDots, showNotes } = display;
     const workspace = useWorkspace(
         profile.user.Admin,
         profile.appearance,
@@ -505,7 +516,7 @@ export default function Browser({
             : libraryID === 'recent'
               ? 'Recent'
               : (library.rows.find((c) => c.id === libraryID)?.name ?? 'Collection');
-    const savedView = useBrowsing(profile.user.ID, 'library:' + libraryID, profile.browsing, true);
+    const savedView = useBrowsing(profile, 'library:' + libraryID, undefined, true);
 
     const fromFavourite = fileView && 'preview' in fileView ? fileView.fromFavourite : undefined;
     const viewerDrive = fromFavourite ? byVolume.get(fromFavourite) : volume;
@@ -605,11 +616,11 @@ export default function Browser({
     );
     const secondMenu = useFileMenu();
     const [secondActive, activateSecond] = useState(false);
-    const [secondWritable, setSecondWritable] = useState(false);
+    const [secondWritable, setSecondWritable] = useState<boolean>();
     const secondaryUpload = split && secondActive;
     const uploadDrive = secondaryUpload ? otherDrive : volume;
     const uploadPath = secondaryUpload ? second.path : path;
-    const canUpload = secondaryUpload ? secondWritable : write;
+    const canUpload = secondaryUpload ? secondWritable === true : write;
     const uploadName = join(uploadDrive?.Name ?? '', uploadPath);
     const uploadTarget = useRef<{ drive: Volume; path: string } | undefined>(undefined);
     function focusPane(event: { target: EventTarget }) {
@@ -805,7 +816,6 @@ export default function Browser({
         drawerOpen.current = side;
     }, [side, mobile]);
     const hidden = !!(section || preview || detailView);
-    const sortArrow = useTurn(desc ? 180 : 0);
     useStackedGridRow(scroll, showingSplit && stacked && grid && !hidden, items);
     useLayoutEffect(() => {
         if (!hidden && scroll.current) scroll.current.scrollTop = scrollPosition.current;
@@ -832,9 +842,9 @@ export default function Browser({
             if (index >= 0) focusRow(root, index, '.filename', true);
         }
     }, [loadedScope, scopeKey, loading, items, hidden, revealTarget]);
-    const { displayed, windowed, sorting, captureOrder } = useSortedListing(
+    const { displayed, windowed, sorting, captureOrder, changeSort } = useSortedListing(
         scroll,
-        grid,
+        browsing,
         JSON.stringify([
             id,
             path,
@@ -1067,26 +1077,16 @@ export default function Browser({
         window.addEventListener('paste', onPaste);
         return () => window.removeEventListener('paste', onPaste);
     });
-    const selectedSet = useMemo(() => itemIDs(selected), [selected]);
-    const visible = useMemo(
-        () =>
-            selectedSet.size ? items.reduce((count, item) => count + Number(selectedSet.has(item.ID)), 0) : 0,
-        [items, selectedSet],
+    const { selectedSet, visible, offPage, allLoaded, mark, selectAll } = useFileSelection(
+        items,
+        selected,
+        select,
+        last,
     );
-    const offPage = selected.length - visible;
-    const pageSummary =
-        (offPage > 0 ? offPage + ' outside this page · ' : '') +
-        items.length +
-        ' of ' +
-        total +
-        ' loaded · ' +
-        Math.max(0, total - selected.length) +
-        ' unselected';
     useLayoutEffect(() => {
         if (!selectionCriterion) return;
         scroll.current?.querySelector('.entry.chosen')?.scrollIntoView({ block: 'nearest' });
     }, [selectionCriterion]);
-    const allLoaded = items.length > 0 && visible === items.length;
     const active = engine.tasks.filter((t) => t.state !== 'Completed');
     const nextCheck = useRef(0);
     const [checks, setChecks] = useState<UploadCheck[]>([]);
@@ -1099,14 +1099,10 @@ export default function Browser({
     const listingParams: Record<string, string> = useMemo(
         () => ({
             ...filterParams(filters),
-            ...(folderFilters && { defaults: '1' }),
-            hidden: showHidden ? '1' : '0',
-            hideRaw: hideRaw ? '1' : '0',
+            ...folderQuery(sort, desc, showHidden, hideRaw, folderFilters),
             volume: id,
             path,
-            sort,
             q,
-            desc: desc ? '1' : '0',
         }),
         [filters, folderFilters, showHidden, hideRaw, id, path, sort, q, desc],
     );
@@ -1142,7 +1138,12 @@ export default function Browser({
                     signal,
                     (page) => {
                         setRevision(page.revision ?? '');
-                        setFolderAccess({ id, path, rights: page.rights ?? driveRights });
+                        setFolderAccess({
+                            id,
+                            path,
+                            rulesRevision: volume?.RulesRevision,
+                            rights: page.rights ?? driveRights,
+                        });
                         if (page.folderID) setFolderLink({ volume: id, path, id: page.folderID });
                     },
                 );
@@ -1617,14 +1618,6 @@ export default function Browser({
             />
         );
     }
-    function mark(f: Item, i: number, shift = false) {
-        if (shift) {
-            select(items.slice(Math.min(last.current, i), Math.max(last.current, i) + 1));
-            return;
-        }
-        last.current = i;
-        select(selectedSet.has(f.ID) ? selected.filter((x) => x.ID !== f.ID) : [...selected, f]);
-    }
     function previewFile(f: Item) {
         scrollPosition.current = scroll.current?.scrollTop ?? 0;
         returnFocus.current =
@@ -1978,9 +1971,6 @@ export default function Browser({
         edits.current = edits.current.then(submit);
         return edits.current;
     };
-    function selectAll() {
-        select(toggleLoaded(items, selected, allLoaded));
-    }
     // Switch the shortcut targets with the rendered frame. A quick flag key
     // during a viewer transition must never edit the previous photo.
     useLayoutEffect(() => {
@@ -2010,7 +2000,7 @@ export default function Browser({
                 mod &&
                 e.shiftKey &&
                 e.code === 'Period' &&
-                !volume?.HiddenLocked
+                toggleDots
             ) {
                 e.preventDefault();
                 toggleDots();
@@ -2124,10 +2114,7 @@ export default function Browser({
             refresh();
         },
     };
-    function changeSort(k: string) {
-        captureOrder();
-        browsing.save({ sort: k, desc: k === sort ? !desc : false });
-    }
+
     const [sharing, share] = useState<{
         items: Item[];
         rights: number;
@@ -2189,14 +2176,6 @@ export default function Browser({
                 ? 'In ' + destination
                 : undefined;
     const existingAccess = 'Only people who already have access can open this link.';
-    function canCompare(selected: Item[], canRead: boolean) {
-        return (
-            canRead &&
-            selected.length >= 2 &&
-            selected.length <= 4 &&
-            selected.every((it) => !it.Dir && kind(it.Name, true) === 'image')
-        );
-    }
     // Bind every command to the listing that supplied the selection. Both panes
     // can have checked files, even at identical relative paths on different drives.
     function actionsFor(pane: PaneActions): FileAction[] {
@@ -2404,11 +2383,7 @@ export default function Browser({
             ],
         ];
     }
-    const sortDescription =
-        'Sorted by ' +
-        (sort === 'captured' ? 'capture date' : sort) +
-        ', ' +
-        (desc ? 'descending' : 'ascending');
+    const sortDescription = sortLabel(sort, desc);
     const options: FileAction[] =
         popup.value?.type === 'item'
             ? actionsFor({
@@ -2432,60 +2407,14 @@ export default function Browser({
                     ['Upload folder', FolderUp, () => pickUpload(folder.current), canUpload],
                 ]
               : popup.value?.type === 'sort'
-                ? [
-                      [
-                          grid ? 'Thumbnail size' : 'List columns',
-                          SlidersHorizontal,
-                          () => showOptions(!viewOptions),
-                          true,
-                      ],
-                      ...Object.entries(sortFields).map(([k, label]): FileAction => [
-                          label,
-                          sort === k ? (desc ? ArrowDown : ArrowUp) : ArrowUpDown,
-                          () => changeSort(k),
-                          k !== 'captured' || read,
-                          'order',
-                          k === sort ? sortDescription : undefined,
-                      ]),
-                      [
-                          hideRaw ? 'Show paired RAWs' : browseLabels.HideRaw,
-                          hideRaw ? Eye : EyeOff,
-                          () => {
-                              setRevealing(undefined);
-                              browsing.save({ hideRaw: !hideRaw });
-                          },
-                          read && list,
-                      ],
-                      [
-                          showHidden ? 'Hide hidden files' : 'Show hidden files',
-                          showHidden ? EyeOff : Eye,
-                          toggleDots,
-                          !volume?.HiddenLocked,
-                      ],
-                      [
-                          showNotes ? 'Hide folder descriptions' : 'Show folder descriptions',
-                          showNotes ? EyeOff : Eye,
-                          () => {
-                              localStorage.setItem(noteSetting, showNotes ? '0' : '1');
-                              setNotes(!showNotes);
-                          },
-                          read && list,
-                      ],
-                      [
-                          'Reset folder view',
-                          RotateCcw,
-                          () => {
-                              setRevealing(undefined);
-                              browsing.save();
-                          },
-                          list &&
-                              (browsing.overridden ||
-                                  hideRaw !== browsing.hideRaw ||
-                                  !!(revealing && browsing.summary)),
-                          undefined,
-                          'Restore the default layout, sort order, RAW visibility and filters for this folder.',
-                      ],
-                  ]
+                ? viewActions(browsing, changeSort, () => showOptions(!viewOptions), {
+                      read,
+                      list,
+                      visibility: display,
+                      hideRaw,
+                      revealing: !!revealing,
+                      clearReveal: () => setRevealing(undefined),
+                  })
                 : [
                       ['New folder', FolderPlus, () => beginEdit({ op: 'mkdir' }), write],
                       ['New file', FilePlus2, () => beginEdit({ op: 'create' }), write],
@@ -2843,6 +2772,7 @@ export default function Browser({
                         <SharedBrowser
                             key={sharePath}
                             apiPath={sharePath}
+                            visibility={visibility}
                             library={library}
                             recordVisit={visits.record}
                             onSearchable={setSharedSearchable}
@@ -2864,7 +2794,6 @@ export default function Browser({
                     ))}
                 {past && (
                     <DriveHistory
-                        key={JSON.stringify([historyID, workspace.retained.file])}
                         jobs={jobs.jobs}
                         openJob={(transfer) => followNotice({ transfer })}
                         back={back}
@@ -2926,7 +2855,7 @@ export default function Browser({
                             }
                             localStorage.setItem('volume:' + profile.user.ID, volume);
                             if (!showHidden && item.Path.split('/').some((n) => n.startsWith('.')))
-                                showDots(true);
+                                showDots(true, false);
                             if (!parent && item.Dir) open(item.Path, volume);
                             else showInFolder(item.Path, volume);
                         }}
@@ -3051,6 +2980,9 @@ export default function Browser({
                         volume={volume}
                         triggerNew={secondaryUpload ? secondMenu.trigger : trigger}
                         uploadDestination={split ? uploadName : undefined}
+                        checkingUpload={
+                            secondaryUpload ? secondWritable === undefined : checkingWrite && !loadError
+                        }
                         inspecting={inspecting}
                         navigation={
                             list && (
@@ -3075,13 +3007,8 @@ export default function Browser({
                                 key={scopeKey}
                                 query={listingParams}
                                 searching={searching}
-                                disabled={
-                                    loading ||
-                                    !!loadError ||
-                                    !!editing ||
-                                    !!section ||
-                                    loadedScope !== scopeKey
-                                }
+                                loading={loading || loadedScope !== scopeKey}
+                                disabled={!!loadError || !!editing || !!section}
                                 pending={edits}
                                 replacing={!!selected.length}
                                 select={select}
@@ -3091,7 +3018,7 @@ export default function Browser({
                         refresh={props.refresh}
                         status={
                             <>
-                                {!write && list && !searching && (
+                                {!checkingWrite && !write && list && !searching && (
                                     <small className="shrink-0 muted" role="status">
                                         {rights & 8 ? 'No uploads' : !read ? 'List only' : 'Read only'}
                                     </small>
@@ -3124,16 +3051,7 @@ export default function Browser({
                         {(filters || folderFilters || sort === 'captured') && list && (
                             <div className="search-summary">
                                 {folderFilters && (
-                                    <div className="applied-filters">
-                                        <span className="truncate pl-3" title={folderFilters}>
-                                            Folder filters · {folderFilters}
-                                        </span>
-                                        <Icon
-                                            label="Clear folder filters"
-                                            icon={X}
-                                            onClick={() => browsing.save({ skipFilters: true })}
-                                        />
-                                    </div>
+                                    <FolderFilterSummary summary={folderFilters} save={browsing.save} />
                                 )}
                                 {filters && (
                                     <ActiveFilters filters={filters} clear={() => filter(undefined)} />
@@ -3367,8 +3285,7 @@ export default function Browser({
                                 !loadError && (
                                     <FolderDescription
                                         key={JSON.stringify([id, path, volume.RulesRevision])}
-                                        volume={id}
-                                        path={path}
+                                        url={'/description' + params({ volume: id, path })}
                                         version={version}
                                         stacked={stacked && showingSplit}
                                         open={(item, origin) => {
@@ -3379,44 +3296,13 @@ export default function Browser({
                                     />
                                 )}
                             {!grid && list && (
-                                <div className="row labels">
-                                    <input
-                                        type="checkbox"
-                                        disabled={!items.length}
-                                        ref={(box) => {
-                                            if (box) box.indeterminate = visible > 0 && !allLoaded;
-                                        }}
-                                        checked={allLoaded}
-                                        aria-label="Select loaded items"
-                                        onChange={selectAll}
-                                    />
-                                    {[
-                                        'name',
-                                        sort === 'captured' ? 'captured' : 'modified',
-                                        'size',
-                                        'type',
-                                    ].map((k) => (
-                                        <button
-                                            key={k}
-                                            aria-description={
-                                                sort === k
-                                                    ? desc
-                                                        ? 'Sorted descending'
-                                                        : 'Sorted ascending'
-                                                    : undefined
-                                            }
-                                            onClick={() => changeSort(k)}
-                                        >
-                                            {k}
-                                            {sort === k && (
-                                                <ArrowUp
-                                                    ref={sortArrow}
-                                                    className={desc ? 'descending' : ''}
-                                                />
-                                            )}
-                                        </button>
-                                    ))}
-                                </div>
+                                <ListingHeader
+                                    {...{ sort, desc, changeSort }}
+                                    all={allLoaded}
+                                    partial={visible > 0}
+                                    empty={!items.length}
+                                    toggle={selectAll}
+                                />
                             )}
                             <div
                                 key={JSON.stringify([id, path, q, filters])}
@@ -3470,9 +3356,17 @@ export default function Browser({
                                             return editor(editing);
                                         const chosen = selectedSet.has(f.ID);
                                         return (
-                                            <div
+                                            <FileEntry
                                                 key={f.ID}
-                                                data-file-index={i}
+                                                item={f}
+                                                index={i}
+                                                chosen={chosen}
+                                                searching={searching}
+                                                mark={mark}
+                                                open={(file) => {
+                                                    closeMenu();
+                                                    enter(file);
+                                                }}
                                                 onFocus={() => {
                                                     position.focused = f.ID;
                                                 }}
@@ -3495,42 +3389,12 @@ export default function Browser({
                                                 }}
                                                 onDragEnd={() => (internalDrag.current = null)}
                                                 onDrop={f.Dir ? (e) => drop(e, f.Path) : undefined}
-                                                className={'row entry ' + (chosen ? 'chosen' : '')}
                                                 onContextMenu={(e) => {
                                                     e.preventDefault();
                                                     e.stopPropagation();
                                                     context('item', e, targetForMenu(f));
                                                 }}
-                                                onClick={(e) => {
-                                                    if (
-                                                        (e.target as Element).closest('.filename') &&
-                                                        !e.metaKey &&
-                                                        !e.shiftKey &&
-                                                        !e.ctrlKey
-                                                    ) {
-                                                        closeMenu();
-                                                        enter(f);
-                                                    } else mark(f, i, e.shiftKey);
-                                                }}
-                                                onDoubleClick={(e) => {
-                                                    if (!(e.target as Element).closest('button,input'))
-                                                        enter(f);
-                                                }}
                                             >
-                                                <input
-                                                    type="checkbox"
-                                                    aria-label={'Select ' + (searching ? f.Path : f.Name)}
-                                                    checked={chosen}
-                                                    onClick={(e) => e.stopPropagation()}
-                                                    onChange={(e) =>
-                                                        mark(
-                                                            f,
-                                                            i,
-                                                            e.nativeEvent instanceof MouseEvent &&
-                                                                e.nativeEvent.shiftKey,
-                                                        )
-                                                    }
-                                                />
                                                 <FileCells
                                                     captureSort={sort === 'captured'}
                                                     access={access[f.Path]}
@@ -3559,7 +3423,7 @@ export default function Browser({
                                                 >
                                                     <Ellipsis />
                                                 </button>
-                                            </div>
+                                            </FileEntry>
                                         );
                                     }}
                                 </FileRows>
@@ -3683,55 +3547,30 @@ export default function Browser({
                                 {first && !editing && (
                                     <>
                                         <Icon label="Clear selection" icon={X} onClick={clearSelection} />
-                                        <div role="status" className="selection-count">
-                                            <span className="selection-main">
-                                                <b>
-                                                    <SelectionCount count={selected.length} />
-                                                </b>
-                                                {selected.every((x) => !x.Dir) && (
-                                                    <span className="muted">
-                                                        {' · '}
-                                                        {bytes(selected.reduce((n, x) => n + x.Size, 0))}
-                                                    </span>
+                                        <SelectionSummary
+                                            selected={selected}
+                                            loaded={items.length}
+                                            total={total}
+                                            offPage={offPage}
+                                            criterion={selectionCriterion}
+                                            more={!!cursor}
+                                        >
+                                            {cursor &&
+                                                selected.length < total &&
+                                                !loading &&
+                                                !loadError &&
+                                                loadedScope === scopeKey &&
+                                                !hidden &&
+                                                !deleting && (
+                                                    <SelectResults
+                                                        key={scopeKey + ':' + version + ':' + selected.length}
+                                                        query={listingParams}
+                                                        total={total}
+                                                        select={select}
+                                                        error={error}
+                                                    />
                                                 )}
-                                                {selectionCriterion && (
-                                                    <span
-                                                        className="selection-origin"
-                                                        title={selectionCriterion}
-                                                    >
-                                                        {selectionCriterion}
-                                                    </span>
-                                                )}
-                                            </span>
-                                            {(cursor || offPage > 0) && (
-                                                <small>
-                                                    <span className="selection-summary" title={pageSummary}>
-                                                        {pageSummary}
-                                                    </span>
-                                                    {cursor &&
-                                                        selected.length < total &&
-                                                        !loading &&
-                                                        !loadError &&
-                                                        loadedScope === scopeKey &&
-                                                        !hidden &&
-                                                        !deleting && (
-                                                            <SelectResults
-                                                                key={
-                                                                    scopeKey +
-                                                                    ':' +
-                                                                    version +
-                                                                    ':' +
-                                                                    selected.length
-                                                                }
-                                                                query={listingParams}
-                                                                total={total}
-                                                                select={select}
-                                                                error={error}
-                                                            />
-                                                        )}
-                                                </small>
-                                            )}
-                                        </div>
+                                        </SelectionSummary>
                                         <div className="selection-actions">
                                             {canCompare(selected, canRead) && (
                                                 <Button
