@@ -2684,10 +2684,6 @@ aside .back-link {
         position: relative;
         height: 1.45em;
     }
-    .shell:not(.collapsed) #sidebar:not([data-moving]) .storage-drive {
-        margin-inline-end: -0.75rem;
-        letter-spacing: -0.025em;
-    }
     .storage .progress-ring {
         visibility: hidden;
         left: -0.5625rem;

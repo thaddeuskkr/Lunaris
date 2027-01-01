@@ -760,7 +760,7 @@ export default function Browser({
     const popup = usePresence(menu);
     const [, render] = useState(0);
     const uploads = useUploadHistory(version, queue);
-    const usage = useStorageUsage(version, profile.storageLimit, !settings, volume);
+    const usage = useStorageUsage(version, profile.storageLimit, !settings);
     const storageFull = !!usage && usage.limit > 0 && usage.used >= usage.limit;
     const scopeKey = JSON.stringify([
         id,

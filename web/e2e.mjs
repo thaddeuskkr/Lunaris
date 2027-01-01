@@ -1650,7 +1650,7 @@ async function checkStorageColours(p) {
     const colours = [];
     for (const used of [79, 80, 90, 100, 101]) {
         await p.route(
-            '**/api/v1/usage*',
+            '**/api/v1/usage',
             (route) => route.fulfill({ json: { used, total: 100, limit: 100, reserved: 0 } }),
             { times: 1 },
         );
@@ -1713,7 +1713,7 @@ async function checkCollapsedSidebar(p) {
     await p.keyboard.press('Tab');
     await tip.getByText('Favourites', { exact: true }).waitFor();
     await p.keyboard.press('Tab');
-    await tip.getByText('Storage · Shared storage', { exact: true }).waitFor();
+    await tip.getByText('Storage', { exact: true }).waitFor();
     await p.keyboard.press('Escape');
 }
 
@@ -2774,26 +2774,21 @@ try {
     await p.mouse.move(0, 0);
     const meter = () => p.locator('aside .storage progress');
     await meter().waitFor();
-    await p.locator('aside .storage').getByText('Storage · Shared storage', { exact: true }).waitFor();
     const storagePanel = p.locator('aside .storage');
+    await storagePanel.getByText('Storage', { exact: true }).waitFor();
     assert(await storagePanel.locator('.flex > span').evaluate((el) => el.scrollWidth <= el.clientWidth));
     await storagePanel.getByText(/ free of /).waitFor();
-    assert.match(await meter().getAttribute('aria-valuetext'), /Shared storage/);
-    // Disk usage includes other users' files. Account usage stays separate.
+    assert.match(await meter().getAttribute('aria-valuetext'), /Private files disk/);
+    // A shared drive must still use the private disk and the account-wide usage endpoint.
     for (const available of [0, 25]) {
         await p.route(
-            '**/api/v1/usage?volume=*',
-            (route) => {
-                const volume = new URL(route.request().url()).searchParams.get('volume');
-                return route.fulfill({
-                    json: { volume, used: 6, total: 100, available, limit: 0, reserved: 4 },
-                });
-            },
+            '**/api/v1/usage',
+            (route) => route.fulfill({ json: { used: 6, total: 100, available, limit: 0, reserved: 4 } }),
             { times: 1 },
         );
         await p.getByLabel('Refresh', { exact: true }).click();
         await storagePanel.getByText(available + ' B free of 100 B', { exact: true }).waitFor();
-        assert.equal(await storagePanel.locator('.flex > span').innerText(), 'Storage · Shared storage');
+        assert.equal(await storagePanel.locator('.flex > span').innerText(), 'Storage');
         await storagePanel.getByText('6 B used · No account limit', { exact: true }).waitFor();
         assert.equal(await meter().evaluate((el) => el.value), 100 - available);
         assert.equal(await storagePanel.getAttribute('data-level'), available === 0 ? 'full' : null);
@@ -2828,7 +2823,8 @@ try {
         .click();
     await shared.click();
     await p.getByLabel('Select Documents', { exact: true }).waitFor();
-    await storagePanel.getByText('Storage · Shared storage', { exact: true }).waitFor();
+    assert.equal(await storagePanel.locator('.flex > span').innerText(), 'Storage');
+    assert.match(await meter().getAttribute('aria-valuetext'), /Private files disk/);
     await p.mouse.move(0, 0);
     await screenshot(p, 'desktop');
     const navBox = await p.locator('aside').boundingBox();

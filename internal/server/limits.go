@@ -23,17 +23,11 @@ func (s *Server) storageLimit(uid string) int64 {
 }
 
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, u user) {
-	disk := u.home
-	if id := r.URL.Query().Get("volume"); id != "" {
-		v := s.access(u, id, List)
-		require(v.permits("", List), 403, "Permission denied")
-		disk = &v
-	}
 	used := s.used(r.Context(), u)
 	limit := s.storageLimit(u.ID)
 	result := object{"used": used, "total": limit, "limit": limit, "reserved": s.accountReservations(u.ID, "")}
 	if limit == 0 {
-		dir, e := disk.Root.Open(".")
+		dir, e := u.home.Root.Open(".")
 		check(e)
 		defer dir.Close()
 		var st syscall.Statfs_t
@@ -42,9 +36,6 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, u user) {
 		// the filesystem's available blocks, excluding space reserved by the OS.
 		result["total"] = st.Blocks * uint64(st.Bsize)
 		result["available"] = min(st.Blocks, uint64(max(0, int64(st.Bavail)))) * uint64(st.Bsize)
-		if !disk.Personal {
-			result["volume"] = disk.ID
-		}
 	}
 	respond(w, result)
 }

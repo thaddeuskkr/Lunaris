@@ -301,7 +301,7 @@ Set the **Default storage limit** under **Administration → Server → General*
 
 **Storage** in the sidebar shows your account usage and any pending upload reservations. What the bar and collapsed ring measure depends on your account limit.
 
-- **Unlimited** shows free space on the selected shared drive’s disk when you have List access. Otherwise it shows the **Private files** disk. The meter includes space used by other accounts and applications. Your account usage appears separately.
+- **Unlimited** always shows free space on the **Private files** disk, even on shared drives. The meter includes space used by other accounts and applications. Your account usage appears separately.
 - **With a limit**, the meter shows your account usage plus the full size of pending uploads as a share of your limit.
 
 The meter refreshes after changes and every minute while the file browser is visible. It uses the app accent below 80%, turns amber at 80%, orange at 90% and red at 100%.
