@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { exercise } from './testserver.mjs';
+import { exercise, scrollToEntry } from './testserver.mjs';
 
 await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }) => {
     const viewport = { width: 375, height: 664 };
@@ -48,7 +48,8 @@ await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }
     await list.getByRole('button', { name: 'Album', exact: true }).click();
     await more(p).waitFor();
     const albumURL = p.url();
-    const image = (i) => entries.nth(i).locator('img');
+    const entry = (i) => list.locator('[data-file-index="' + i + '"]');
+    const image = (i) => entry(i).locator('img');
     const width = (i) =>
         image(i).evaluate(async (el) => {
             await el.decode();
@@ -57,18 +58,18 @@ await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }
     try {
         await list.locator('img[src]').nth(3).waitFor();
         assert.equal(await list.locator('img[src]').count(), 4, 'Limit in-flight thumbnails');
-        assert.equal(await image(100).getAttribute('src'), null, 'Distant thumbnails should wait');
+        assert.equal(await entry(100).count(), 0, 'Distant thumbnails should wait');
         await entries.first().locator('input[type=checkbox]').check();
-        await entries.nth(100).evaluate((el) => el.scrollIntoView({ block: 'center' }));
-        await entries.nth(100).locator('img[src]').waitFor();
+        await scrollToEntry(list, 100);
+        await entry(100).locator('img[src]').waitFor();
         assert.equal(await width(100), 128, 'Visible images must bypass stalled requests');
-        assert.equal(await image(70).getAttribute('src'), null, 'Skipped rows should not queue');
-        assert.equal(await image(0).getAttribute('src'), null, 'Release requests that scrolled away');
+        assert.equal(await entry(70).count(), 0, 'Skipped rows should not queue');
+        assert.equal(await entry(0).count(), 0, 'Release requests that scrolled away');
     } finally {
         stalled.resolve();
     }
     await list.evaluate((el) => (el.scrollTop = 0));
-    await entries.first().locator('img[src]').waitFor();
+    await entry(0).locator('img[src]').waitFor();
     assert.equal(await width(0), 128, 'Retry unfinished thumbnails when scrolling back');
     assert.equal(pages, 0);
     await nearEnd(list);
@@ -77,7 +78,7 @@ await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }
     await list.evaluate((el) => (el.scrollTop = el.scrollHeight));
     await shot(p, 'retry');
     assert.equal(pages, 1, 'A failed page must not loop');
-    assert.equal(await entries.count(), 200);
+    assert.equal(await list.getAttribute('data-loaded'), '200');
     await retry.click();
     await list.getByRole('button', { name: 'Loading…' }).waitFor();
     await nearEnd(list);
@@ -85,18 +86,20 @@ await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }
     const top = await list.evaluate((el) => el.scrollTop);
     assert.equal(pages, 2);
     release.resolve();
-    await entries.nth(399).waitFor();
+    await p.locator('.listing[data-loaded="400"]').waitFor();
     assert.equal(await list.evaluate((el) => el.scrollTop), top);
-    assert(await entries.first().locator('input[type=checkbox]').isChecked());
+    await scrollToEntry(list, 0);
+    assert(await entry(0).locator('input[type=checkbox]').isChecked());
     await nearEnd(list);
-    await entries.nth(404).waitFor();
-    assert.equal(await entries.count(), 405);
+    await p.locator('.listing[data-loaded="405"]').waitFor();
+    await scrollToEntry(list, 404);
+    assert((await entries.count()) < 40);
     assert.equal(pages, 3);
     assert.equal(await more(p).count(), 0);
     await p.getByRole('button', { name: 'Clear selection' }).click();
     await list.evaluate((el) => (el.scrollTop = 0));
     await p.getByRole('button', { name: 'Grid view' }).click();
-    await entries.first().locator('img[src]').waitFor();
+    await entry(0).locator('img[src]').waitFor();
     assert.equal(await width(0), 320);
 
     const guest = await makePage({ viewport });
@@ -112,5 +115,6 @@ await exercise('scrolling', async ({ p, storage, vid, url, api, makePage, shot }
     });
     await manual.goto(albumURL);
     await more(manual).press('Enter');
-    await manual.locator('.listing .entry').nth(399).waitFor();
+    await manual.locator('.listing[data-loaded="400"]').waitFor();
+    await scrollToEntry(manual.locator('.listing'), 399);
 });

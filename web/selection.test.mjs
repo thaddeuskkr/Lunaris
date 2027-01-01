@@ -1,4 +1,4 @@
-import { exercise } from './testserver.mjs';
+import { exercise, scrollToEntry } from './testserver.mjs';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -153,7 +153,9 @@ await exercise('selection', async ({ p, url, storage, other, vid, volumes, shot,
             await btn('Clear selection').click();
             assert.deepEqual(await geometry(), before);
             await listing.evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 320));
-            const last = listing.locator('.entry').nth(251);
+            await p.locator('.listing[data-loaded="252"]').waitFor();
+            await scrollToEntry(listing, 251);
+            const last = listing.locator('[data-file-index="251"]');
             await last.locator('input[type=checkbox]').check();
             await listing.evaluate((el) => (el.scrollTop = el.scrollHeight));
             const row = await last.boundingBox();

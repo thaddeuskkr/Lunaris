@@ -1,5 +1,5 @@
 import { DialogLayer } from './DialogLayer';
-import { arrive } from './motion';
+import { fadeIn } from './motion';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import {
@@ -175,7 +175,7 @@ export function GuestPreview({
         return () => window.removeEventListener('keydown', key);
     });
     return (
-        <div ref={arrive} className="preview-layout guest-preview">
+        <div ref={fadeIn} className="preview-layout guest-preview">
             <div className="guest-canvas">
                 <Preview
                     file={current}

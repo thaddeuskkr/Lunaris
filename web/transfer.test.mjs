@@ -12,12 +12,41 @@ await exercise('transfers', async ({ p, api, shot, url, makePage, storage, vid }
     await p.locator('[name=volume]').selectOption(vid);
     await shot(p, 'device');
     await button('Generate password').click();
-    await p
-        .getByText('Password copied')
-        .or(p.getByText(/Save this password now/))
-        .waitFor();
-    const secret = await p.locator('input[readonly]').first().inputValue();
-    assert(secret.startsWith('lun_'));
+    const secret = p.getByLabel('App password', { exact: true });
+    assert((await secret.inputValue()).startsWith('lun_'));
+    const copy = button('Copy password');
+    assert.equal(await copy.innerText(), '');
+    assert.equal(await copy.getAttribute('title'), 'Copy password');
+    const field = await secret.boundingBox();
+    const icon = await copy.boundingBox();
+    assert(icon.x >= field.x + field.width);
+    assert.equal(icon.y, field.y);
+    assert.equal(icon.height, field.height);
+    await p.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async (text) => (window.copiedPassword = text) },
+        });
+    });
+    const copyStarted = performance.now();
+    await copy.press('Enter');
+    await copy.locator('[data-state="copied"]').waitFor();
+    assert(await secret.evaluate((input) => window.copiedPassword === input.value));
+    assert(await p.getByText(/Save this password now/).isVisible());
+    await copy.locator('[data-state="copy"]').waitFor({ timeout: 2000 });
+    assert(performance.now() - copyStarted >= 950, 'Keep the copy confirmation for one second');
+    await p.evaluate(() => {
+        delete window.copiedPassword;
+        Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    });
+    await copy.click();
+    await p.getByText('Copy the selected password manually.').waitFor();
+    assert(
+        await secret.evaluate(
+            (input) => input.selectionStart === 0 && input.selectionEnd === input.value.length,
+        ),
+    );
+    await p.evaluate(() => delete navigator.clipboard);
     await button('Done').click();
     await button('Revoke password for Office laptop').click();
     await button('Revoke password').click();

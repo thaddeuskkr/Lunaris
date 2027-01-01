@@ -314,18 +314,22 @@ await exercise('sidebar-navigation', async ({ p, url, vid }) => {
     // Inspect the first frames, before the incoming rows have settled.
     for (const selector of ['.account-links button', 'button[aria-label^="Appearance"]']) {
         const overflow = await menu.evaluate(async (panel, selector) => {
+            await Promise.all(panel.getAnimations().map((animation) => animation.finished));
             panel.querySelector(selector).click();
             await Promise.resolve();
-            const animations = panel.querySelector('.account-links').getAnimations({ subtree: true });
+            const animations = panel.getAnimations({ subtree: true });
             for (const animation of animations) {
                 animation.pause();
                 animation.currentTime = 0;
             }
-            const extra = panel.scrollWidth - panel.clientWidth;
+            const horizontal = panel.scrollWidth - panel.clientWidth;
+            const scrollbar =
+                panel.scrollHeight > panel.clientHeight && getComputedStyle(panel).overflowY === 'auto';
             for (const animation of animations) animation.finish();
-            return extra;
+            return { horizontal, scrollbar };
         }, selector);
-        assert.equal(overflow, 0, 'The account popup should never scroll sideways');
+        assert.equal(overflow.horizontal, 0, 'The account popup should never scroll sideways');
+        assert(!overflow.scrollbar, 'The account popup should not show a scrollbar while expanding');
     }
     await p.keyboard.press('Escape');
     await menu.waitFor({ state: 'hidden' });
@@ -333,12 +337,83 @@ await exercise('sidebar-navigation', async ({ p, url, vid }) => {
     await select('Recent', true);
     await p.setViewportSize({ width: 1000, height: 245 });
     await account.click();
-    await appearance.click();
-    assert(
-        await menu.evaluate((el) => {
-            el.scrollTop = el.scrollHeight;
-            return el.scrollTop > 0 && el.scrollWidth === el.clientWidth;
-        }),
-        'The popup should scroll vertically on very short screens',
-    );
+    for (const reducedMotion of ['reduce', 'no-preference']) {
+        await p.emulateMedia({ reducedMotion });
+        await appearance.click();
+        assert(
+            await menu.evaluate(async (el) => {
+                await Promise.all(el.getAnimations().map((animation) => animation.finished));
+                el.scrollTop = el.scrollHeight;
+                return el.scrollTop > 0 && el.scrollWidth === el.clientWidth;
+            }),
+            'The popup should scroll vertically on very short screens',
+        );
+    }
+});
+
+await exercise('sidebar-alignment', async ({ p, api, url, vid }) => {
+    await api('rules?volume=' + vid, { Retention: 7 }, 'PUT');
+    await api('collections', { name: 'Proofs' });
+    for (let i = 0; i < 12; i++) await api('collections', { name: 'Client ' + i });
+    await p.setViewportSize({ width: 1200, height: 660 });
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const page of ['/drive/' + vid, '/admin/appearance']) {
+        await p.goto(url + page);
+        await p
+            .locator(page.startsWith('/admin') ? '.admin-links a' : '.nav a[aria-label="Proofs"]')
+            .first()
+            .waitFor();
+        await p.waitForFunction(() => !document.getAnimations().length);
+        const sidebar = p.locator('#sidebar');
+        if (page.startsWith('/drive')) {
+            await sidebar.locator('.sidebar-scroll').evaluate(async (el) => {
+                el.scrollTop = 15;
+                await new Promise((resolve) => el.addEventListener('scroll', resolve, { once: true }));
+            });
+            await p.waitForFunction(() => !document.getAnimations().length);
+        }
+        for (const action of ['collapse', 'expand']) {
+            const samples = await sidebar.evaluate(async (el) => {
+                const icons = el.querySelectorAll(
+                    '.brand img, .nav > a > svg, .nav > button > svg, .drive-icon, .person .avatar, .storage svg, .back-link svg',
+                );
+                const read = () =>
+                    Array.from(icons, (icon) => {
+                        const rect = icon.getBoundingClientRect();
+                        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+                    });
+                const frames = [read()];
+                el.querySelector('.sidebar-heading button').click();
+                await Promise.resolve();
+                const effects = el
+                    .getAnimations({ subtree: true })
+                    .filter((a) => a.effect.getTiming().duration >= 240);
+                for (const progress of [0, 0.45, 0.9999]) {
+                    for (const effect of effects) {
+                        effect.pause();
+                        effect.currentTime = progress * effect.effect.getTiming().duration;
+                    }
+                    frames.push(read());
+                }
+                for (const effect of effects) effect.finish();
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                frames.push(read());
+                return frames;
+            });
+            assert.equal(await sidebar.getAttribute('data-moving'), null);
+            const [start, first, middle, last, end] = samples;
+            assert(start.length > 5);
+            for (const [i, before] of start.entries()) {
+                const label = action + ' icon ' + i;
+                for (const axis of ['x', 'y']) {
+                    assert(Math.abs(before[axis] - first[i][axis]) < 0.5, label + ' jumped on start');
+                    assert(Math.abs(end[i][axis] - last[i][axis]) < 0.5, label + ' jumped on finish');
+                }
+                if (page.startsWith('/drive') || Math.abs(before.x - end[i].x) < 1)
+                    for (const frame of [middle, end])
+                        assert(Math.abs(before.x - frame[i].x) < 0.5, label + ' drifted sideways');
+            }
+        }
+    }
 });

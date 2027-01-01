@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usePresence } from './Reveal';
 import { Undo2, X } from 'lucide-react';
 import { Button, Icon } from './controls';
 
@@ -52,15 +53,20 @@ export function UndoList({
     undo: (id: string) => void;
 }) {
     const list = useRef<HTMLDivElement>(null);
+    const { value, props } = usePresence(actions.length ? actions : undefined);
     const [open, toggle] = useState(false);
     const [time, tick] = useState(Date.now);
+    useLayoutEffect(() => {
+        if (props.inert) list.current?.hidePopover();
+    }, [props.inert]);
     useEffect(() => {
         if (!open) return;
         const timer = setInterval(() => tick(Date.now()), 1000);
         return () => clearInterval(timer);
     }, [open]);
+    if (!value) return null;
     return (
-        <div className="undo-menu">
+        <div className="undo-menu" {...props}>
             <Icon label="Recent actions" icon={Undo2} popoverTarget="recent-actions" aria-expanded={open} />
             <div
                 id="recent-actions"
@@ -80,7 +86,7 @@ export function UndoList({
                         popoverTargetAction="hide"
                     />
                 </div>
-                {actions.map((a) => {
+                {value.map((a) => {
                     const seconds = Math.max(0, Math.ceil((a.expires - time) / 1000));
                     return (
                         <div key={a.id} className="line">

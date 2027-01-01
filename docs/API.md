@@ -59,7 +59,9 @@ Use a signed-in browser session to manage your own credentials. `GET /devices` r
 
 Send `Authorization: Bearer <app password>` over HTTPS with the usual mutation header. Credentials grant at most the account's current file rights without Share. Read-only credentials are restricted to List and Read. The server checks app passwords against an explicit list of method and route pairs. It includes GET /me, /index, /size, /usage, file listing and mutations, read-only file details and previews, upload operations, archives and conditional pruning. HEAD uses the corresponding GET permission. Administrative, account, sharing and credential operations require an interactive session. See [WebDAV and SFTP](PROTOCOLS.md) for mount authentication.
 
-With WebDAV enabled, the signed-in `GET /me` response includes `protocols.webdav` set to `/`. Resolve it against the site origin. A drive-specific mount uses `/<drive-id>/`.
+With WebDAV enabled, the signed-in `GET /me` response includes `protocols.webdav` set to `/`. Each listable drive in `volumes` includes its URL-escaped `WebDAVPath`, for example `/Private%20files/`. Resolve either path against the site origin. Use the supplied path because a drive name may need disambiguation. The stable `/<drive-id>/` address also works across renames.
+
+With SFTP enabled, `GET /me` includes `protocols.sftp` and `protocols.fingerprint`. Each listable drive includes `SFTPPath`, the literal path with spaces and Unicode preserved, for example `/Private files/`. SFTP accepts both the named path and `/<drive-id>/`.
 
 ### Test a draft OIDC configuration
 

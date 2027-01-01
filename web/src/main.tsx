@@ -1,11 +1,11 @@
 import { FoldingBar } from './Reveal';
 import { useBuildCommit } from './BuildCommit';
 import { MotionConfig } from 'motion/react';
-import { arrive, play, reducedMotion } from './motion';
+import { fadeIn, play, preference, ReducedMotion, reducedMotion } from './motion';
 import { installInteractions } from './interactions';
 import { paletteStyle, wallpaperStyle } from './palette';
 import { LoginHeading, applyMetadata, branding, ProviderLabel, SchemeProvider, useScheme } from './Branding';
-import { Button, Icon, ActionLink, LoadError } from './controls';
+import { Button, Icon, ActionLink, LoadError, useMediaQuery } from './controls';
 import { createRoot } from 'react-dom/client';
 import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { Eye, EyeOff, ArrowRight, LockKeyhole, UserRound } from 'lucide-react';
@@ -52,7 +52,7 @@ function Login({
             <div className="absolute top-6 right-6">
                 <Themes />
             </div>
-            <div ref={arrive} className="glass login-card">
+            <div ref={fadeIn} className="glass login-card">
                 <LoginHeading brand={brand} />
                 {initialName !== undefined && (
                     <p role="status" className="setup-complete">
@@ -310,10 +310,17 @@ window.setTimeout(() => {
     else void play(status, { opacity: ['0', '1'] }, 0.16, { retain: true });
 }, 450);
 
-createRoot(document.getElementById('root')!).render(
-    <MotionConfig reducedMotion="user">
-        <SchemeProvider>
-            <App />
-        </SchemeProvider>
-    </MotionConfig>,
-);
+function Root() {
+    const reduced = useMediaQuery(preference.media);
+    return (
+        <MotionConfig reducedMotion="user">
+            <ReducedMotion value={reduced}>
+                <SchemeProvider>
+                    <App />
+                </SchemeProvider>
+            </ReducedMotion>
+        </MotionConfig>
+    );
+}
+
+createRoot(document.getElementById('root')!).render(<Root />);

@@ -9,6 +9,19 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 
+// Scroll by logical index, independent of the number of mounted rows.
+export async function scrollToEntry(listing, index) {
+    await listing.locator('[data-file-index]').first().waitFor();
+    await listing.evaluate((el, index) => {
+        const style = getComputedStyle(el);
+        const cols = style.display === 'grid' ? style.gridTemplateColumns.split(' ').length : 1;
+        const height = parseFloat(getComputedStyle(el.querySelector('[data-file-index]')).height);
+        const stride = height + (parseFloat(style.rowGap) || 0);
+        el.scrollTop = Math.floor(index / cols) * stride - (el.clientHeight - height) / 2;
+    }, index);
+    await listing.locator('[data-file-index="' + index + '"]').waitFor();
+}
+
 export function envEnabled(name) {
     const value = process.env[name];
     return value === '1' || value?.toLowerCase() === 'true';
@@ -23,7 +36,7 @@ export async function setUploadConcurrency(api, values) {
     );
 }
 
-export async function exercise(name, fn, { webdav = false } = {}) {
+export async function exercise(name, fn, { webdav = false, sftp = false } = {}) {
     const tmp = await mkdtemp(join(tmpdir(), 'lunaris-' + name + '-'));
     const storage = join(tmp, 'data-drive'),
         other = join(tmp, 'second-drive');
@@ -47,7 +60,7 @@ export async function exercise(name, fn, { webdav = false } = {}) {
                     LUNARIS_PUBLIC_URL: url,
                     LUNARIS_DATA_DIR: join(tmp, 'data'),
                     LUNARIS_STORAGE_BASE: tmp,
-                    LUNARIS_SFTP_LISTEN: '',
+                    LUNARIS_SFTP_LISTEN: sftp ? '127.0.0.1:0' : '',
                     LUNARIS_WEBDAV: String(webdav),
                     LUNARIS_EVENT_HOOK: '',
                 },

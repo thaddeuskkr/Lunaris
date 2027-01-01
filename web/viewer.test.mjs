@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { exercise } from './testserver.mjs';
+import { exercise, scrollToEntry } from './testserver.mjs';
 
 async function checkImageZoom(page, shot, name) {
     const area = page.locator('.zoom-area');
@@ -283,6 +283,7 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
     await current(122);
     const last = await path();
     await p.goBack();
+    await scrollToEntry(p.locator('.directory .listing'), 122);
     await tile(frame(122)).waitFor();
     await p.goForward();
     await current(122);
@@ -293,6 +294,7 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
         (route) => route.fulfill({ status: 503, json: { error: 'Listing unavailable' } }),
         { times: 1 },
     );
+    await scrollToEntry(p.locator('.directory .listing'), 199);
     await tile(frame(199)).click();
     await button('Retry loading files').click();
     await current(199);

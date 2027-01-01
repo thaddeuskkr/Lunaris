@@ -42,10 +42,10 @@ type mountWriter struct {
 }
 
 func (m mount) newWriter(ctx context.Context, name string, o mountWriteOptions) *mountWriter {
-	vid, p := mountPath(name)
+	drive, p := mountPath(name)
 	require(p != "" && !strings.HasSuffix(name, "/"), 403, "Select a file")
 	require(o.size >= -1 && o.size <= 8<<40, 413, "File is too large")
-	w := &mountWriter{mount: m, ctx: ctx, mountWriteOptions: o, job: job{ID: token(), Path: p, Volume: vid, Policy: "fail", State: "guest"}, rights: Write, incoming: sha256.New(), pending: map[int64][]byte{}}
+	w := &mountWriter{mount: m, ctx: ctx, mountWriteOptions: o, job: job{ID: token(), Path: p, Policy: "fail", State: "guest"}, rights: Write, incoming: sha256.New(), pending: map[int64][]byte{}}
 	if o.readable {
 		w.rights |= Read
 	}
@@ -62,6 +62,8 @@ func (m mount) newWriter(ctx context.Context, name string, o mountWriteOptions) 
 	}()
 	var source *os.File
 	m.withUser(ctx, true, func(u user) {
+		vid := m.s.mountDrives(u).id(drive)
+		w.job.Volume = vid
 		v := m.access(u, vid, p, w.rights)
 		dir := v.inspect(parent(p), false)
 		require(dir.IsDir(), 409, "Missing parent folder")

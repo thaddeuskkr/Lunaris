@@ -37,6 +37,7 @@ async function checkBuildCommit(page, container, action, commit, icon) {
     assert.equal(await page.evaluate(() => window.copiedSHA), commit);
     assert(await container.isVisible());
     assert.equal(await page.getByRole('dialog').count(), 0);
+    await label.getByText('Copied', { exact: true }).waitFor({ state: 'detached', timeout: 2000 });
 
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
     await copy.press('Enter');
@@ -108,6 +109,28 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
         'rgb(206, 104, 58)',
     );
     assert.deepEqual(wallpaper, []);
+
+    // Exercise the actual embedded build, including the Vite-generated gzip files.
+    for (const selector of ['script[type=module]', 'link[rel=stylesheet]']) {
+        const href = await p
+            .locator(selector)
+            .first()
+            .evaluate((el) => el.src || el.href);
+        const asset = (encoding) => p.request.get(href, { headers: { 'Accept-Encoding': encoding } });
+        const [gzip, plain] = await Promise.all([asset('gzip'), asset('identity')]);
+        assert.equal(gzip.headers()['content-encoding'], 'gzip');
+        assert.equal(plain.headers()['content-encoding'], undefined);
+        assert.equal(gzip.headers()['content-type'], plain.headers()['content-type']);
+        assert.match(gzip.headers()['cache-control'], /immutable/);
+        assert.match(plain.headers()['vary'], /Accept-Encoding/);
+        // Playwright decodes the response bodies, but keeps the original wire lengths.
+        assert(Number(gzip.headers()['content-length']) < Number(plain.headers()['content-length']));
+        assert.deepEqual(await gzip.body(), await plain.body());
+    }
+    for (const path of ['/', '/api/v1/me']) {
+        const response = await p.request.get(url + path);
+        assert.match(response.headers()['cache-control'], /no-store/);
+    }
 
     const { buildCommit } = await api('me');
     // CI exercises the binary copied out of the verification image.

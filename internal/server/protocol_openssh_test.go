@@ -19,6 +19,7 @@ func TestMountOpenSSH(t *testing.T) {
 		t.Skip("Set LUNARIS_TEST_OPENSSH=1 to run the OpenSSH client integration")
 	}
 	t.Setenv("LUNARIS_SFTP_LISTEN", "127.0.0.1:0")
+	t.Setenv("LUNARIS_WEBDAV", "")
 	f := setup(t)
 	work := t.TempDir()
 	_, port, e := net.SplitHostPort(f.s.protocols.listener.Addr().String())
@@ -33,9 +34,19 @@ func TestMountOpenSSH(t *testing.T) {
 	cmd := exec.CommandContext(ctx, "sftp", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=known_hosts", "-o", "GlobalKnownHostsFile=/dev/null", "-o", "PreferredAuthentications=password", "-P", port, "lunaris@127.0.0.1")
 	cmd.Dir = work
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "SSH_ASKPASS_REQUIRE=force", "SSH_ASKPASS=" + filepath.Join(work, "askpass"), "LUNARIS_TEST_SECRET=" + f.mountPassword(false).Password}
-	cmd.Stdin = strings.NewReader("cd " + f.vid + "\nmkdir upload\nput send.txt upload/file.txt\nrename upload/file.txt upload/renamed.txt\nls -la upload\nget upload/renamed.txt received.txt\nrm upload/renamed.txt\nrmdir upload\nbye\n")
+	cmd.Stdin = strings.NewReader(`ls -1
+cd "Shared storage"
+mkdir upload
+put send.txt upload/file.txt
+rename upload/file.txt upload/renamed.txt
+ls -la upload
+get upload/renamed.txt received.txt
+rm upload/renamed.txt
+rmdir upload
+bye
+`)
 	log, e := cmd.CombinedOutput()
-	if e != nil {
+	if e != nil || !bytes.Contains(log, []byte("\nShared storage\n")) || bytes.Contains(log, []byte(f.vid)) {
 		t.Fatalf("%v\n%s", e, log)
 	}
 	got, e := os.ReadFile(filepath.Join(work, "received.txt"))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { exercise } from './testserver.mjs';
+import { exercise, scrollToEntry } from './testserver.mjs';
 
 await exercise('workspace', async ({ p, api, vid, url, storage, shot }) => {
     const button = (name) => p.getByRole('button', { name, exact: true });
@@ -23,19 +23,26 @@ await exercise('workspace', async ({ p, api, vid, url, storage, shot }) => {
     await listing.press('Control+a');
     await button('Select all 250 items').click();
     await p.getByText('250 selected', { exact: true }).waitFor();
-    assert.equal(await p.locator('.entry.chosen').count(), 200);
+    await p.locator('.listing[data-loaded="200"] .entry.chosen').first().waitFor();
+    assert.equal(await p.locator('.listing .entry:not(.chosen)').count(), 0);
+    assert(await p.getByRole('checkbox', { name: 'Select loaded items' }).isChecked());
     await button('Clear selection').click();
     // Another tab can rename a displayed item into the next page.
     await api('files', { volume: vid, op: 'rename', paths: ['Job 001'], name: 'Job 251' });
     await nearEnd(listing);
+    await p.locator('.listing[data-loaded="250"]').waitFor();
+    await scrollToEntry(listing, 249);
     await item('Job 251').waitFor();
+    await scrollToEntry(listing, 0);
     assert.equal(await item('Job 001').count(), 0);
-    assert.equal(await listing.locator('.entry').count(), 250);
+    assert.equal(await listing.getAttribute('data-loaded'), '250');
     await api('files', { volume: vid, op: 'rename', paths: ['Job 251'], name: 'Job 001' });
     for (const width of [1320, 375]) {
         await p.setViewportSize({ width, height: width === 375 ? 812 : 840 });
         await p.goto(drive);
         await nearEnd(listing);
+        await p.locator('.listing[data-loaded="250"]').waitFor();
+        await scrollToEntry(listing, 234);
         await item('Job 235').evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         const top = await listing.evaluate((el) => el.scrollTop);
         assert(top > 0);
@@ -52,12 +59,13 @@ await exercise('workspace', async ({ p, api, vid, url, storage, shot }) => {
     await button('Split view').click();
     const right = p.locator('.second-pane');
     await nearEnd(right.locator('.listing'));
-    await right.getByLabel('Select Job 235', { exact: true }).waitFor();
-    assert.equal(await listing.locator('.entry').count(), 200, 'Panes should page independently');
+    await right.locator('.listing[data-loaded="250"]').waitFor();
+    await scrollToEntry(right.locator('.listing'), 234);
+    assert.equal(await listing.getAttribute('data-loaded'), '200', 'Panes should page independently');
     await right.getByLabel('Select Job 235', { exact: true }).check();
     await right.getByRole('button', { name: 'Swap panes' }).click();
     await listing.locator('.chosen .filename').filter({ hasText: 'Job 235' }).waitFor();
-    assert.equal(await listing.locator('.entry').count(), 250);
+    assert.equal(await listing.getAttribute('data-loaded'), '250');
     await button('Close second pane').click();
     await button('Clear selection').click();
     await search.fill('Job 235');

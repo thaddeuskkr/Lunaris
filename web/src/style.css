@@ -251,6 +251,29 @@ kbd {
 .secondary[aria-expanded='true'] {
     background-color: var(--tint);
 }
+.btn.copy-icon {
+    aspect-ratio: 1;
+    padding: 0;
+    flex: none;
+}
+.secondary[data-success] {
+    opacity: 1;
+    color: var(--link);
+    background-color: var(--focus);
+    border-color: color-mix(in srgb, var(--link) 35%, var(--edge));
+}
+.btn.result-button {
+    display: inline-grid;
+    place-items: center;
+}
+.result-button::before,
+.result-button > .control-swap {
+    grid-area: 1 / 1;
+}
+.result-button::before {
+    content: attr(aria-label);
+    visibility: hidden;
+}
 .sort,
 .more {
     border-radius: 0.625rem;
@@ -895,11 +918,12 @@ aside > .panel-resize {
     color: var(--muted);
 }
 .nav {
+    --nav-gap: 4px;
     flex: none;
     font-size: var(--label-size);
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
+    gap: var(--nav-gap);
 }
 .sidebar-pages,
 .sidebar-page {
@@ -938,10 +962,10 @@ aside > .panel-resize {
 /* Size the rows from the sidebar, independently of the browser's scrollbar
    gutter. WebKit can leave grid children at their previous width on overflow. */
 .sidebar-scroll > :is(.nav, .tree-wrap) {
-    width: calc(100cqi - var(--scroll-clearance, 0px));
+    width: calc(100cqi - var(--scroll-clearance, 0px) * var(--panel-open));
 }
 .admin-links {
-    grid-template-columns: minmax(0, calc(100cqi - var(--scroll-clearance, 0px)));
+    grid-template-columns: minmax(0, calc(100cqi - var(--scroll-clearance, 0px) * var(--panel-open)));
 }
 .sidebar-page :is(.nav, .branch, .library-heading) > :focus-visible {
     outline-offset: -2px;
@@ -1114,11 +1138,13 @@ aside > .panel-resize {
 .admin-links > a[href='/admin/appearance'] {
     margin-top: 0.75rem;
 }
-:is(.admin-links, .admin-popover) [data-modified] {
+:is(.admin-links, .admin-popover nav) > a {
     position: relative;
 }
-:is(.admin-links, .admin-popover) [data-modified]::after {
+:is(.admin-links, .admin-popover nav) > a::after {
     content: '';
+    opacity: 0;
+    scale: 0.65;
     position: absolute;
     top: 0.375rem;
     right: 0.375rem;
@@ -1127,10 +1153,14 @@ aside > .panel-resize {
     border-radius: 50%;
     background: light-dark(#a0520c, #ffbf71);
 }
-.shell:not(.collapsed) .admin-links [data-modified]::after {
-    top: 50%;
-    right: 0.875rem;
-    translate: 0 -50%;
+:is(.admin-links, .admin-popover nav) > a[data-modified]::after {
+    opacity: 1;
+    scale: 1;
+}
+.admin-links > a::after {
+    top: calc(0.375rem + (50% - 0.375rem) * var(--panel-open));
+    right: calc(0.375rem + 0.5rem * var(--panel-open));
+    translate: 0 calc(-50% * var(--panel-open));
 }
 .storage {
     --storage-fill: var(--link);
@@ -1415,15 +1445,19 @@ kbd {
     :is(.transfer-views, .editor-switch) button:is([aria-selected='true'], [aria-pressed='true']) {
         border-bottom-color: transparent;
     }
-    :is(.transfer-views, .editor-switch, .monitor-nav)
-        button:is([aria-selected='true'], [aria-pressed='true'])::after {
+    :is(.transfer-views, .editor-switch, .monitor-nav) button:is([aria-selected], [aria-pressed])::after {
         position: absolute;
         content: '';
+        visibility: hidden;
         inset: auto 0 var(--tab-bottom, -2px);
         height: 2px;
         background: currentColor;
         transform-origin: left;
         pointer-events: none;
+    }
+    :is(.transfer-views, .editor-switch, .monitor-nav)
+        button:is([aria-selected='true'], [aria-pressed='true'])::after {
+        visibility: visible;
     }
 }
 .segments span {
@@ -1529,14 +1563,14 @@ kbd {
     max-height: 45dvh;
     overflow-y: auto;
 }
-.selection.floating + footer {
+.selection.floating:not([inert]) + footer {
     visibility: hidden;
 }
 .file-area:has(> .floating) .listing {
     --clearance: max(0px, var(--selection-height) + 1.5rem - var(--reserved, 0px));
     scroll-padding-bottom: var(--clearance);
 }
-.file-area:has(> .floating) .listing::after {
+.file-area:has(> .floating) .listing:not([data-loaded='0'])::after {
     content: '';
     display: block;
     grid-column: 1 / -1;
@@ -1999,6 +2033,9 @@ footer {
 .empty p {
     color: var(--muted);
 }
+.listing[aria-busy='true'] > .empty {
+    min-height: min(100%, 240px);
+}
 .empty-symbol {
     background: var(--focus);
     padding: 1rem;
@@ -2040,6 +2077,8 @@ footer {
     .file-menu,
     .toast,
     .dropping,
+    .match-prompt,
+    .undo-menu,
     .save-bar,
     .subtree,
     .disclosure,
@@ -2068,7 +2107,7 @@ aside.preview-file-list[inert] {
     transform-origin: bottom;
 }
 .menu-items {
-    overflow: auto;
+    overflow: var(--resize-overflow, auto);
     overscroll-behavior: contain;
 }
 .file-menu .menu-overflow {
@@ -2488,9 +2527,8 @@ aside .back-link {
     }
     aside {
         --rail-width: 4.5rem;
-        /* The compact column excludes the panel's padding and glass border.
-           Keep it anchored on the left while the panel shrinks. */
         --rail-column: calc(var(--rail-width) - 1.5rem);
+        --rail-center: calc(var(--rail-column) / 2 - 1px * var(--panel-open));
         width: calc(var(--rail-width) + (var(--panel-width) - var(--rail-width)) * var(--panel-open));
     }
     #sidebar > .panel-content {
@@ -2500,6 +2538,15 @@ aside .back-link {
     .collapsed #sidebar {
         --panel-open: 0;
     }
+    aside .nav > :is(a, button),
+    aside .storage {
+        padding-left: calc(var(--rail-center) - 0.5625rem);
+        --nav-icon-gap: calc(2.0625rem - var(--rail-center));
+    }
+    aside .person {
+        padding-left: calc(var(--rail-center) - 0.875rem);
+        gap: calc(1.75rem - var(--rail-center));
+    }
     /* Keep the mark anchored while the toggle follows the edge and
        comes to rest underneath it. */
     .sidebar-heading {
@@ -2507,6 +2554,7 @@ aside .back-link {
         height: 2.25rem;
     }
     .sidebar-heading .brand {
+        padding-left: calc(var(--rail-center) - 0.875rem);
         position: absolute;
         inset: 0 2.875rem auto 0;
         min-width: 2.375rem;
@@ -2558,6 +2606,7 @@ aside .back-link {
             .brand span,
             .nav > :is(a, button) > span:last-child,
             .person strong,
+            .person > svg,
             .tree-wrap,
             .storage span,
             .nav-label,
@@ -2579,6 +2628,9 @@ aside .back-link {
         margin-top: calc(0.375rem * var(--panel-open));
         opacity: var(--panel-open);
         overflow: clip;
+    }
+    #sidebar[data-moving] .library-heading + * {
+        margin-top: calc(var(--nav-gap) * (var(--panel-open) - 1));
     }
     #sidebar[data-moving] .nav > .nav-label {
         margin-bottom: calc((1lh + 0.5rem) * var(--panel-open) - 1lh);
@@ -2660,21 +2712,18 @@ aside .back-link {
         border-radius: 0.55rem;
     }
     aside .back-link {
+        gap: calc(0.5rem * var(--panel-open));
+        margin-inline: calc(0.25rem * var(--panel-open));
         padding-inline: 0;
         overflow: hidden;
     }
     aside .back-link span {
-        max-width: 12rem;
+        max-width: calc(7em * var(--panel-open));
         min-width: 0;
         overflow: clip;
     }
-    .collapsed #sidebar:not([data-moving]) .back-link {
-        margin-inline: 0;
-        gap: 0;
-    }
     .collapsed #sidebar:not([data-moving]) .back-link span {
         opacity: 0;
-        max-width: 0;
     }
     .storage {
         overflow: hidden;
@@ -2700,8 +2749,7 @@ aside .back-link {
     }
     .collapsed #sidebar:not([data-moving]) .storage .progress-ring {
         visibility: visible;
-        left: 50%;
-        translate: -50% 0;
+        left: calc(50% - 1.125rem);
     }
     .collapsed #sidebar:not([data-moving]) .storage > .flex {
         height: 2.25rem;
@@ -3127,6 +3175,19 @@ aside .back-link {
 }
 .field-pair:has(.password-field) {
     align-items: start;
+}
+.connection-pair {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: var(--field-gap);
+}
+.connection-pair > * {
+    min-width: 0;
+    flex: 1 1 18rem;
+}
+.connection-pair > :last-child {
+    flex-grow: 3;
 }
 /* The conflict policy needs more space than the expiry. Wrap before either label shifts. */
 .upload-defaults {
@@ -4637,6 +4698,9 @@ dialog.confirmation[inert] {
         .body:has(.create-actions) .directory .file-area:last-child > .selection {
             bottom: calc(-1 * var(--control-height) - 0.25rem);
         }
+        .body:has(.name-editor) .directory .file-area:last-child > .selection[inert] {
+            bottom: calc(1.25rem + 1px);
+        }
     }
     .body .file-area > footer {
         display: none;
@@ -4855,7 +4919,7 @@ dialog.confirmation[inert] {
         transition: none;
     }
     .sidebar-files > :is(.sidebar-history, .storage) {
-        width: calc(100cqi - var(--scroll-clearance, 0px));
+        width: calc(100cqi - var(--scroll-clearance, 0px) * var(--panel-open));
     }
 }
 @media (max-height: 480px) {

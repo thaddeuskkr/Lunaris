@@ -56,7 +56,11 @@ func TestWebDAVMacOS(t *testing.T) {
 		}
 	}()
 
-	drive := filepath.Join(dir, f.vid)
+	entries := checked(os.ReadDir(dir))
+	if len(entries) != 1 || entries[0].Name() != "Shared storage" || !entries[0].IsDir() {
+		t.Fatalf("unexpected WebDAV root: %v", entries)
+	}
+	drive := filepath.Join(dir, entries[0].Name())
 	const name = "test & file.txt"
 	file := filepath.Join(drive, name)
 	uri := "/" + f.vid + "/test%20%26%20file.txt"

@@ -1,13 +1,26 @@
+import type { useFileMenu } from './FileMenu';
+import type { useListingHints } from './FileLabel';
 import type { useBrowsing } from './Browsing';
 import { AnimatePresence, motion, useIsPresent } from 'motion/react';
 import { usePresence } from './Reveal';
 import { DialogLayer, useLayerSession } from './DialogLayer';
-import { arrive, fadeIn, play, useListingMotion, useChangeMotion, preference } from './motion';
+import {
+    arrive,
+    captureRowChange,
+    fadeIn,
+    play,
+    useListingMotion,
+    useChangeMotion,
+    ReducedMotion,
+} from './motion';
 import { WindowedRows, focusRow, recordFolderSize, refreshSizeOrder, useItemSize } from './Listing';
 import { FileLabel, type NameHint } from './FileLabel';
 export { FileLabel, useListingHints, nameHints } from './FileLabel';
 import {
+    Component,
+    useContext,
     isValidElement,
+    type DragEvent,
     type KeyboardEvent,
     type ComponentProps,
     type RefObject,
@@ -29,6 +42,7 @@ import {
     ChevronLeft,
     ChevronRight,
     Download,
+    Ellipsis,
     Info,
     RotateCw,
     X,
@@ -47,7 +61,7 @@ import {
     request,
     type Item,
 } from './api';
-import { Button, Icon, useMediaQuery } from './controls';
+import { Button, Icon } from './controls';
 import { FileIcon } from './ui';
 import { AccessSummary, directShareLabel, LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
@@ -168,12 +182,22 @@ export function useStackedGridRow(listing: RefObject<HTMLDivElement | null>, act
     useLayoutEffect(() => {
         if (!active) return;
         const panel = listing.current;
-        const tile = panel?.querySelector<HTMLElement>('.entry');
-        if (!panel || !tile) return;
-        const measure = () => panel.style.setProperty('--grid-row-height', tile.offsetHeight + 'px');
-        measure();
+        if (!panel) return;
+        let tile: HTMLElement | null = null;
+        const measure = () => {
+            // A window shift removes the observed tile. Its final resize reports
+            // zero, so follow a mounted tile before measuring the pane minimum.
+            if (!tile?.isConnected) {
+                observer.disconnect();
+                tile = panel.querySelector<HTMLElement>('.entry');
+                if (!tile) return;
+                observer.observe(tile);
+            }
+            const height = tile.offsetHeight;
+            if (height) panel.style.setProperty('--grid-row-height', height + 'px');
+        };
         const observer = new ResizeObserver(measure);
-        observer.observe(tile);
+        measure();
         return () => {
             observer.disconnect();
             panel.style.removeProperty('--grid-row-height');
@@ -294,7 +318,8 @@ export function useSortedListing(
     const sorting = prior?.location === location;
     const pending = sorting && loading && !items.length ? prior : undefined;
     const displayed = pending?.items ?? items;
-    const windowed = (pending?.total ?? total) > 500;
+    // Decide from the folder total so appending pages never changes the row layout.
+    const windowed = (pending?.total ?? total) > 100;
     const capture = useListingMotion(root, grid, location, displayed, loading);
     useLayoutEffect(() => {
         if (!loading || !sorting) retain(undefined);
@@ -310,59 +335,141 @@ export function useSortedListing(
     return { displayed, windowed, sorting, captureOrder, changeSort };
 }
 
+type RowsProps = ComponentProps<typeof WindowedRows>;
+type RowChange = ReturnType<typeof captureRowChange>;
+
 // Keep the mounted rows for scroll and focus restoration, but don't recreate
 // hundreds of hidden controls and handlers on each step through the viewer.
 // Always render with fresh handlers when the listing becomes visible again.
-export const FileRows = memo(
-    WindowedRows,
-    (prev, next) => prev.hidden && next.hidden && prev.items === next.items,
-);
+export class FileRows extends Component<RowsProps, {}, RowChange> {
+    shouldComponentUpdate(next: RowsProps) {
+        return !this.props.hidden || !next.hidden || this.props.items !== next.items;
+    }
 
-// File actions and drag permissions belong to the browser hosting this row.
-export function FileEntry({
-    item,
+    getSnapshotBeforeUpdate(previous: RowsProps) {
+        const { root, hidden, freeze, items } = this.props;
+        if (hidden || previous.hidden || !root.current) return null;
+        if (
+            freeze === previous.freeze &&
+            (!items.length || !previous.items.length || items.length === previous.items.length)
+        )
+            return null;
+        return captureRowChange(root.current);
+    }
+
+    componentDidUpdate(_: RowsProps, __: unknown, move: RowChange) {
+        move?.();
+    }
+
+    render() {
+        return <WindowedRows {...this.props} />;
+    }
+}
+
+type RowActions = {
+    mark: (item: Item, index: number, shift: boolean) => void;
+    open: (item: Item, target: HTMLElement) => void;
+    choose: (item: Item) => (() => void) | undefined;
+    context: ReturnType<typeof useFileMenu>['context'];
+    focus?: (item: Item) => void;
+    dragStart?: (event: DragEvent, item: Item, chosen: boolean) => void;
+    dragEnd?: () => void;
+    drop?: (event: DragEvent, path: string) => void;
+};
+
+// Events need the latest selection, permissions and destination, even on rows whose
+// appearance didn't change. Only read this ref in event handlers, never during render.
+export function useRowActions(actions: RowActions) {
+    const current = useRef(actions);
+    useLayoutEffect(() => {
+        current.current = actions;
+    });
+    return current;
+}
+
+export const FileEntry = memo(function FileEntry({
     index,
     chosen,
-    searching,
-    mark,
-    open,
-    children,
-    ...props
-}: ComponentProps<'div'> & {
-    item: Item;
+    actions,
+    trigger,
+    actionName,
+    draggable,
+    destination,
+    hovered,
+    pane,
+    hints,
+    ...cells
+}: Omit<ComponentProps<typeof FileCells>, 'hint'> & {
     index: number;
     chosen: boolean;
-    searching: boolean;
-    mark: (item: Item, index: number, shift: boolean) => void;
-    open: (item: Item) => void;
+    actions: RefObject<RowActions>;
+    trigger: ReturnType<typeof useFileMenu>['trigger'];
+    actionName: string;
+    draggable?: boolean;
+    destination?: string;
+    hovered?: boolean;
+    pane?: 'second' | 'shared';
+    hints: ReturnType<typeof useListingHints>;
 }) {
+    const { item, search } = cells;
+    const secondary = pane === 'second';
     return (
         <div
-            {...props}
             data-file-index={index}
             className={'row entry ' + (chosen ? 'chosen' : '')}
+            data-destination={destination}
+            data-drop={hovered || undefined}
+            draggable={draggable}
+            onFocus={() => actions.current.focus?.(item)}
+            onDragStart={(e) => actions.current.dragStart?.(e, item, chosen)}
+            onDragEnd={() => actions.current.dragEnd?.()}
+            onDrop={item.Dir ? (e) => actions.current.drop?.(e, item.Path) : undefined}
+            onContextMenu={(e) => {
+                e.preventDefault();
+                if (pane !== 'shared') e.stopPropagation();
+                actions.current.context('item', e, actions.current.choose(item));
+            }}
             onClick={(e) => {
-                if ((e.target as Element).closest('.filename') && !e.metaKey && !e.ctrlKey && !e.shiftKey)
-                    open(item);
-                else mark(item, index, e.shiftKey);
+                const target = (e.target as Element).closest<HTMLElement>('.filename');
+                if (target && !e.metaKey && !e.ctrlKey && !e.shiftKey) actions.current.open(item, target);
+                else actions.current.mark(item, index, e.shiftKey);
             }}
-            onDoubleClick={(e) => {
-                if (!(e.target as Element).closest('button,input')) open(item);
-            }}
+            onDoubleClick={
+                secondary
+                    ? undefined
+                    : (e) => {
+                          if (!(e.target as Element).closest('button,input'))
+                              actions.current.open(item, e.currentTarget);
+                      }
+            }
         >
             <input
                 type="checkbox"
                 checked={chosen}
-                aria-label={'Select ' + (searching ? item.Path : item.Name)}
-                onClick={(e) => e.stopPropagation()}
-                onChange={(e) =>
-                    mark(item, index, e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey)
+                aria-label={'Select ' + (secondary || search ? item.Path : item.Name)}
+                onClick={secondary ? undefined : (e) => e.stopPropagation()}
+                onChange={
+                    secondary
+                        ? () => {}
+                        : (e) =>
+                              actions.current.mark(
+                                  item,
+                                  index,
+                                  e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey,
+                              )
                 }
             />
-            {children}
+            <FileCells {...cells} hint={hints.get(item.Name)} />
+            <button
+                className="more"
+                aria-label={'Actions for ' + actionName}
+                {...trigger('item', item.ID, () => actions.current.choose(item))}
+            >
+                <Ellipsis />
+            </button>
         </div>
     );
-}
+});
 
 // Keep thumbnails and metadata independent of selection, menu and transfer updates.
 export const FileCells = memo(function FileCells({
@@ -489,7 +596,7 @@ export function NameEditor({
     }, []);
     return (
         <form
-            ref={arrive}
+            ref={fadeIn}
             className="row entry name-editor chosen"
             aria-label={item ? 'Rename' : dir ? 'New folder' : playlist ? 'New playlist' : 'New file'}
             onContextMenu={(e) => e.stopPropagation()}
@@ -805,7 +912,7 @@ type ViewerProps = {
     editMarkings: EditMarkings;
 };
 export function ViewerLayer({ children }: { children: ReactNode }) {
-    const reduced = useMediaQuery(preference.media);
+    const reduced = useContext(ReducedMotion);
     // Keep the decoded photo and reverse its exit on an immediate reopen.
     // Editors still get a fresh session so discarded drafts stay discarded.
     const photo = isValidElement<ViewerProps>(children) && kind(children.props.file.Name, true) === 'image';

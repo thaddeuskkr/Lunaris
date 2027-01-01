@@ -211,9 +211,9 @@ func (h *sftpMount) Filecmd(r *sftp.Request) (err error) {
 
 type sftpList struct {
 	mount
-	name  string
-	items []os.FileInfo
-	slot  bool
+	vid, p string
+	items  []os.FileInfo
+	slot   bool
 }
 
 func (h *sftpMount) Filelist(r *sftp.Request) (result sftp.ListerAt, err error) {
@@ -221,7 +221,7 @@ func (h *sftpMount) Filelist(r *sftp.Request) (result sftp.ListerAt, err error) 
 	if r.Method != "List" && r.Method != "Stat" && r.Method != "Lstat" {
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
-	l := &sftpList{mount: h.mount, name: r.Filepath}
+	l := &sftpList{mount: h.mount}
 	if r.Method == "List" {
 		select {
 		case h.s.protocols.listings <- struct{}{}:
@@ -236,6 +236,8 @@ func (h *sftpMount) Filelist(r *sftp.Request) (result sftp.ListerAt, err error) 
 		}()
 		st, items := h.list(r.Context(), r.Filepath, true)
 		require(st.IsDir(), 409, "Select a directory")
+		l.vid = st.driveID
+		_, l.p = mountPath(r.Filepath)
 		l.items = items
 	} else {
 		st, _ := h.list(r.Context(), r.Filepath, false)
@@ -256,18 +258,17 @@ func (l *sftpList) ListAt(out []os.FileInfo, off int64) (n int, err error) {
 		return 0, io.EOF
 	}
 	if l.slot {
-		vid, p := mountPath(l.name)
 		l.withUser(context.Background(), false, func(u user) {
 			batch := l.items[off:min(int64(len(l.items)), off+int64(len(out)))]
-			if vid == "" {
+			if l.vid == "" {
 				for _, item := range batch {
-					l.access(u, item.Name(), "", List)
+					l.access(u, item.(mountInfo).driveID, "", List)
 				}
 				return
 			}
-			v := l.access(u, vid, p, List)
+			v := l.access(u, l.vid, l.p, List)
 			for _, item := range batch {
-				require(v.permits(path.Join(p, item.Name()), List), 403, "Permission denied")
+				require(v.permits(path.Join(l.p, item.Name()), List), 403, "Permission denied")
 			}
 		})
 	}

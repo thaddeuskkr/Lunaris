@@ -35,6 +35,8 @@ export type Volume = {
     Rights: number;
     Quota: number;
     Personal: boolean;
+    WebDAVPath?: string;
+    SFTPPath?: string;
     Retention?: number;
     HasHistory?: boolean;
     HiddenLocked?: boolean;

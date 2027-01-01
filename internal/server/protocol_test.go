@@ -92,7 +92,7 @@ func TestWebDAV(t *testing.T) {
 		Responses []davResponse `xml:"response"`
 	}
 	check(xml.Unmarshal([]byte(resp), &multistatus))
-	if len(multistatus.Responses) != 2 || multistatus.Responses[0].Href != "/" || multistatus.Responses[1].Href != base || strings.Contains(resp, f.dir) {
+	if len(multistatus.Responses) != 2 || multistatus.Responses[0].Href != "/" || multistatus.Responses[1].Href != "/Shared%20storage/" || strings.Contains(resp, f.dir) {
 		t.Fatal(resp)
 	}
 	if f.s.protocolInfo()["webdav"] != "/" {
@@ -241,19 +241,80 @@ func TestMountedWrites(t *testing.T) {
 	assert("concurrent")
 }
 
+func (f *fixture) dialSFTP(secret string) (*ssh.Client, error) {
+	return ssh.Dial("tcp", f.s.protocols.listener.Addr().String(), &ssh.ClientConfig{User: "lunaris", Auth: []ssh.AuthMethod{ssh.Password(secret)}, HostKeyCallback: ssh.FixedHostKey(f.s.sftpSigner().PublicKey()), Timeout: 5 * time.Second})
+}
+
+func TestSFTPDriveNames(t *testing.T) {
+	t.Setenv("LUNARIS_SFTP_LISTEN", "127.0.0.1:0")
+	t.Setenv("LUNARIS_WEBDAV", "")
+	f := setup(t)
+	home := f.home()
+	for _, name := range []string{"Photos", "photos", "Café & Film #1", "Private files"} {
+		f.postWhenStorageIdle("admin/volume", object{"name": name, "root": t.TempDir()})
+	}
+	var all mountPassword
+	check(json.Unmarshal(f.call("POST", "devices", object{"label": "All drives"}, 200).Body.Bytes(), &all))
+	conn := checked(f.dialSFTP(all.Password))
+	defer conn.Close()
+	client := checked(sftp.NewClient(conn))
+	defer client.Close()
+
+	var me struct{ Volumes []volume }
+	check(json.Unmarshal(f.call("GET", "me", nil, 200).Body.Bytes(), &me))
+	entries := checked(client.ReadDir("/"))
+	if len(entries) != 6 || len(entries) != len(me.Volumes) {
+		t.Fatal(entries, me.Volumes)
+	}
+	paths := map[string]bool{}
+	for _, entry := range entries {
+		paths["/"+entry.Name()+"/"] = true
+	}
+	for _, v := range me.Volumes {
+		if !paths[v.SFTPPath] || v.WebDAVPath != "" || (v.ID == home) != (v.SFTPPath == "/Private files/") {
+			t.Fatal(v.Name, v.SFTPPath, paths)
+		}
+		if v.Name == "Café & Film #1" && v.SFTPPath != "/Café & Film #1/" {
+			t.Fatal(v.SFTPPath)
+		}
+		check(client.Mkdir(v.SFTPPath + "folder"))
+		if !checked(client.Stat("/" + v.ID + "/folder")).IsDir() {
+			t.Fatal(v.SFTPPath)
+		}
+	}
+	if client.Rename("/Private files/folder", "/Photos/moved") == nil {
+		t.Fatal("cross-drive rename succeeded")
+	}
+
+	// An open handle stays on the original drive, while new paths use the
+	// latest names without having to reconnect the SFTP session.
+	file := checked(client.Create("/Shared storage/file"))
+	f.postWhenStorageIdle("admin/volume", object{"id": f.vid, "name": "Renamed", "root": canonical(f.dir)})
+	_, err := file.Write([]byte("data"))
+	check(err)
+	check(file.Close())
+	if _, err := client.Stat("/Shared storage/file"); err == nil {
+		t.Fatal("old name still resolves")
+	}
+	for _, base := range []string{"/Renamed/", "/" + f.vid + "/"} {
+		if checked(client.Stat(base+"file")).Size() != 4 {
+			t.Fatal(base)
+		}
+	}
+}
+
 func TestSFTP(t *testing.T) {
 	t.Setenv("LUNARIS_SFTP_LISTEN", "127.0.0.1:0")
 	t.Setenv("LUNARIS_WEBDAV", "1")
 	f := setup(t)
+	f.home()
 	d, ro := f.mountPassword(false), f.mountPassword(true)
 	fingerprint := f.s.protocols.fingerprint
 	f.restart()
 	if f.s.protocols.fingerprint != fingerprint || !strings.HasPrefix(fingerprint, "SHA256:") {
 		t.Fatal("SSH identity changed")
 	}
-	dial := func(secret string) (*ssh.Client, error) {
-		return ssh.Dial("tcp", f.s.protocols.listener.Addr().String(), &ssh.ClientConfig{User: "lunaris", Auth: []ssh.AuthMethod{ssh.Password(secret)}, HostKeyCallback: ssh.FixedHostKey(f.s.sftpSigner().PublicKey()), Timeout: 5 * time.Second})
-	}
+	dial := f.dialSFTP
 	if bad, e := dial("a long test secret"); e == nil {
 		bad.Close()
 		t.Fatal("accepted account password")
@@ -266,10 +327,14 @@ func TestSFTP(t *testing.T) {
 	defer client.Close()
 	entries, e := client.ReadDir("/")
 	check(e)
-	if len(entries) != 1 || entries[0].Name() != f.vid {
+	if len(entries) != 1 || entries[0].Name() != "Shared storage" {
 		t.Fatal(entries)
 	}
-	base := "/" + f.vid + "/"
+	base := "/Shared storage/"
+	legacy := "/" + f.vid + "/"
+	if _, err := client.ReadDir("/Private files"); err == nil {
+		t.Fatal("drive-scoped app password listed private files")
+	}
 	check(client.Mkdir(base + "folder"))
 	dst := base + "folder/test.dat"
 	fh, e := client.Create(dst)
@@ -284,25 +349,25 @@ func TestSFTP(t *testing.T) {
 	if client.RemoveDirectory(base+"folder") == nil {
 		t.Fatal("non-empty directory removed")
 	}
-	lock := f.dav(d.Password, "LOCK", dst, davExclusive, 200).Header().Get("Lock-Token")
+	lock := f.dav(d.Password, "LOCK", legacy+"folder/test.dat", davExclusive, 200).Header().Get("Lock-Token")
 	if _, err := client.Create(dst); err == nil || client.Remove(dst) == nil || client.Rename(base+"folder", base+"other") == nil {
 		t.Fatal("SFTP changed a WebDAV-locked file")
 	}
-	f.dav(d.Password, "UNLOCK", dst, "", 204, "Lock-Token", lock)
+	f.dav(d.Password, "UNLOCK", legacy+"folder/test.dat", "", 204, "Lock-Token", lock)
 	if client.Symlink(dst, base+"alias") == nil {
 		t.Fatal("symlink created")
 	}
 	if _, err := client.Create(base + ".lunaris-private"); err == nil {
 		t.Fatal("reserved name accepted")
 	}
-	check(client.Rename(dst, base+"finished"))
+	check(client.Rename(dst, legacy+"finished"))
 	check(client.RemoveDirectory(base + "folder"))
 	fh, e = client.OpenFile(base+"finished", os.O_WRONLY|os.O_APPEND)
 	check(e)
 	_, e = fh.Write([]byte("end"))
 	check(e)
 	check(fh.Close())
-	fh, e = client.Open(base + "finished")
+	fh, e = client.Open(legacy + "finished")
 	check(e)
 	got, e := io.ReadAll(fh)
 	check(e)

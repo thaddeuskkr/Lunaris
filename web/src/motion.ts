@@ -1,8 +1,9 @@
 import { animate } from 'motion/mini';
-import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { createContext, useLayoutEffect, useRef, type RefObject } from 'react';
 
 export const preference = matchMedia('(prefers-reduced-motion: reduce)');
 export const reducedMotion = () => preference.matches;
+export const ReducedMotion = createContext(reducedMotion());
 const settle: [number, number, number, number] = [0.22, 0.58, 0.26, 1];
 const panelEase: typeof settle = [0.28, 0.21, 0.23, 1];
 const depart: typeof settle = [0.28, 0.04, 0.65, 0.65];
@@ -27,10 +28,11 @@ export function finishMotion(target?: Element) {
     }
 }
 
-export function stop(el: Surface, property: string) {
+export function stop(el: Surface, property: string, pseudoElement = '') {
+    const channel = pseudoElement + property;
     const tracks = running.get(el);
-    tracks?.get(property)?.cancel();
-    tracks?.delete(property);
+    tracks?.get(channel)?.cancel();
+    tracks?.delete(channel);
     if (!tracks?.size) running.delete(el);
 }
 
@@ -85,6 +87,20 @@ export function arrive(el: Surface | null) {
         });
 }
 
+export function playResize(el: HTMLElement, frames: Frames, duration: number, options?: Options) {
+    if (
+        el.matches('.setup-card form, .smtp-fields') ||
+        (el.matches('.account-menu, .link-dialog') && el.scrollHeight <= el.clientHeight)
+    )
+        frames.overflow = ['clip', 'clip'];
+    if (el.matches('.file-menu, .search-panel, .histogram')) {
+        const inner = el.querySelector<HTMLElement>('.menu-items, .search-fields');
+        if (!inner || inner.scrollHeight <= inner.clientHeight)
+            frames['--resize-overflow'] = ['hidden', 'hidden'];
+    }
+    return play(el, frames, duration, options);
+}
+
 export function useSizeMotion(page: string | number | boolean) {
     const snapshot = useRef<{ el: HTMLElement; before: DOMRect }>(null);
     useLayoutEffect(() => {
@@ -95,14 +111,13 @@ export function useSizeMotion(page: string | number | boolean) {
         const after = el.getBoundingClientRect();
         if (!after.height || !before.height) return;
         const frames: Frames = { height: [before.height + 'px', after.height + 'px'] };
-        if (el.matches('.setup-card form, .smtp-fields')) frames.overflow = ['clip', 'clip'];
         if (el.classList.contains('file-menu') && el.dataset.side !== 'sheet') {
             const dx = before.left - after.left;
             const dy = before.top - after.top;
             frames.translate = [dx + 'px ' + dy + 'px', 'none'];
             frames.width = [before.width + 'px', after.width + 'px'];
         }
-        void play(el, frames, 0.215, { ease: panelEase, nextFrame: true });
+        void playResize(el, frames, 0.215, { ease: panelEase, nextFrame: true });
     }, [page]);
     return (el?: HTMLElement | null) => {
         if (!el || reducedMotion()) return;
@@ -164,10 +179,13 @@ export function useTabIndicator(selected: string | boolean) {
         if (!tab || !from?.isConnected || from === tab || reducedMotion()) return;
         const a = from.getBoundingClientRect();
         const b = tab.getBoundingClientRect();
-        if (!b.width) return;
+        if (!a.width || !b.width) return;
+        const transform = getComputedStyle(from, '::after').transform;
+        const offset = new DOMMatrix(transform === 'none' ? undefined : transform);
+        stop(from, 'transform', '::after');
         const start =
             Math.abs(a.top - b.top) < 2
-                ? 'translateX(' + (a.left - b.left) + 'px) scaleX(' + a.width / b.width + ')'
+                ? `translateX(${a.left + offset.e - b.left}px) scaleX(${(a.width * offset.a) / b.width})`
                 : 'scaleX(0.65)';
         void play(tab, { transform: [start, 'none'] }, 0.21, { pseudoElement: '::after', nextFrame: true });
     }, [selected]);
@@ -236,6 +254,20 @@ export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
         );
     }
     if (el.classList.contains('selection')) return surfaceMotion(el, show, 'translateY(5px)', 0.21);
+    if (el.classList.contains('undo-menu') && el.parentElement && !reducedMotion()) {
+        const gap = parseFloat(getComputedStyle(el.parentElement).columnGap) || 0;
+        const space = el.offsetWidth + gap;
+        return play(
+            el,
+            {
+                marginRight: pair(-space + 'px', '0px'),
+                transform: pair(`translateX(${6 - space}px) scale(0.94)`, 'none'),
+                opacity: pair('0', '1'),
+            },
+            show ? 0.2 : 0.16,
+            { nextFrame: true, retain: !show },
+        );
+    }
     if (el.classList.contains('second-pane')) {
         if (el.parentElement?.hasAttribute('data-stacked'))
             return surfaceMotion(el, show, 'translateY(12px)', 0.24);
@@ -254,7 +286,8 @@ export function reveal(el: HTMLElement, show: boolean, initial: boolean) {
     }
     if (el.classList.contains('subtree') || el.classList.contains('disclosure')) {
         if (initial && el.classList.contains('field-reveal')) return;
-        return play(
+        if (show && el.matches('.subtree:has(> .tree:empty)')) return;
+        return playResize(
             el,
             { gridTemplateRows: pair('0fr', '1fr'), opacity: pair('0', '1') },
             show ? 0.225 : 0.175,
@@ -296,7 +329,18 @@ function gridPositions(grid: HTMLElement) {
     return positions;
 }
 
-type Movement = 'sort' | 'narrow' | 'widen';
+export function captureRowChange(grid: HTMLElement) {
+    if (reducedMotion() || grid.style.gridTemplateColumns || !grid.clientHeight) return null;
+    const starts = gridPositions(grid);
+    const top = grid.scrollTop;
+    return () => {
+        movingGrids.get(grid)?.();
+        if (grid.scrollTop !== top || grid.inert) return;
+        reflowGrid(grid, starts, 'change', 0.205);
+    };
+}
+
+type Movement = 'sort' | 'narrow' | 'widen' | 'change';
 
 function animateTiles(
     grid: HTMLElement,
@@ -316,6 +360,19 @@ function animateTiles(
     for (const [tile, to] of ends) {
         const from = shared ? starts.get(tile) : undefined;
         if (!to.width || !to.height || (!visible(to) && !visible(from))) continue;
+        const spaceBelow = Math.max(0, bounds.bottom - to.bottom);
+        if (movement === 'change') {
+            if (!visible(to) || tile.classList.contains('name-editor')) continue;
+            const dx = from ? from.left - to.left : 0;
+            const dy = from ? from.top - to.top : 0;
+            if (from && !dx && !dy) continue;
+            const nearby = from && Math.abs(dx) <= to.width * 1.5 && Math.abs(dy) <= to.height * 1.5;
+            const frames: Frames = nearby
+                ? { transform: [`translate(${dx}px, ${dy}px)`, 'none'] }
+                : { transform: [`translateY(${Math.min(5, spaceBelow)}px)`, 'none'], opacity: ['0', '1'] };
+            effects.set(tile, play(tile, frames, duration, { nextFrame: true }));
+            continue;
+        }
         if (movement === 'sort') {
             if (!visible(to)) continue;
             if (from && from.top === to.top && from.left === to.left) continue;
@@ -325,7 +382,10 @@ function animateTiles(
                     tile,
                     play(
                         tile,
-                        { transform: [`translateY(${step}px)`, 'none'], opacity: ['0', '1'] },
+                        {
+                            transform: [`translateY(${Math.min(step, spaceBelow)}px)`, 'none'],
+                            opacity: ['0', '1'],
+                        },
                         duration,
                         { ease: settle },
                     ),
@@ -344,17 +404,17 @@ function animateTiles(
         if (movement === 'sort') {
             if (!list) {
                 tile.dataset.wrapping = '';
-                transform.splice(1, 0, `translate(${x / 2 - y * 0.24}px, ${y / 2 + x * 0.14}px) scale(0.78)`);
+                transform.splice(1, 0, `translate(${x / 2 - y * 0.08}px, ${y / 2 + x * 0.04}px) scale(0.94)`);
             }
             effects.set(
                 tile,
-                play(tile, { transform, opacity: ['1', '0.38', '1'] }, duration, { ease: panelEase }),
+                play(tile, { transform, opacity: ['1', '0.6', '1'] }, duration, { ease: panelEase }),
             );
             continue;
         }
         if (Math.abs(y) > to.height * 0.5) {
             tile.dataset.wrapping = '';
-            transform.splice(1, 0, `translate(${x / 2}px, ${y / 2}px) scale(0.8)`);
+            transform.splice(1, 0, `translate(${x / 2}px, ${y / 2}px) scale(0.94)`);
         }
         effects.set(tile, play(tile, { transform }, duration, { ease: panelEase, nextFrame }));
     }

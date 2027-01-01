@@ -63,6 +63,8 @@ await exercise('thumbnail-cache', async ({ p, url, storage, api, vid, shot }) =>
     await dialog.getByRole('button', { name: 'Clear cache' }).click();
     await cache.getByText('0 B used').waitFor();
     await cache.getByText('Thumbnail cache cleared').waitFor();
+    await clear.getByText('Cleared', { exact: true }).waitFor();
+    await cache.getByText('0 thumbnails').waitFor();
     await shot(p, 'cleared');
     assert.equal(await limit.inputValue(), '24');
     assert.equal((await api('admin/settings')).settings.ThumbnailCacheMB, 0, 'Clear saved unrelated changes');

@@ -1,3 +1,26 @@
+.control-swap {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    font-style: normal;
+}
+.control-swap > * {
+    grid-area: 1 / 1;
+    font-style: inherit;
+}
+.finder > .control-swap {
+    width: max(var(--compact-height), 2.625rem);
+}
+@media (pointer: coarse), (max-width: 600px) {
+    .finder > .control-swap {
+        width: var(--compact-height);
+        justify-content: end;
+    }
+    .finder > .control-swap[data-state='shortcut'] {
+        width: 0;
+    }
+}
+
 @media (prefers-reduced-motion: no-preference) {
     :root {
         --settle: cubic-bezier(0.22, 0.58, 0.26, 1);
@@ -13,6 +36,10 @@
         .guest-files .line,
         .match-row,
         .permission-editor label,
+        .history-row,
+        .public-link-option,
+        .account-links svg,
+        .guest-name,
         .steps li,
         .steps li > span
     ) {
@@ -22,7 +49,7 @@
             color var(--feedback);
     }
 
-    :where(.btn, .more, .icon-btn, .photo-colours button, .transfer-indicator) {
+    :where(.btn, .more, .icon-btn, .menu-overflow, .photo-colours button, .transfer-indicator) {
         transition-property: background-color, border-color, color, opacity;
     }
 
@@ -63,6 +90,65 @@
     .folder-tools-toggle svg {
         transition: rotate 180ms var(--settle);
     }
+    .finder > .control-swap {
+        transition: width 180ms var(--settle);
+    }
+    .select-wrap > svg,
+    .clip-name summary svg {
+        transition:
+            rotate 180ms var(--settle),
+            color var(--feedback);
+    }
+    @supports (appearance: base-select) {
+        @media (pointer: fine) and (forced-colors: none) {
+            select::picker(select) {
+                opacity: 0;
+                pointer-events: none;
+                transform: translateY(-4px);
+                transition:
+                    opacity 140ms var(--settle),
+                    transform 170ms var(--settle),
+                    display 170ms allow-discrete,
+                    overlay 170ms allow-discrete;
+            }
+            select:open::picker(select) {
+                opacity: 1;
+                pointer-events: auto;
+                transform: none;
+                @starting-style {
+                    opacity: 0;
+                    transform: translateY(-4px);
+                }
+            }
+            select option {
+                transition:
+                    color var(--feedback),
+                    background-color var(--feedback);
+            }
+        }
+    }
+
+    .file-area > footer {
+        transition:
+            opacity var(--feedback),
+            visibility 155ms;
+    }
+    .selection.floating:not([inert]) + footer {
+        opacity: 0;
+        pointer-events: none;
+        interactivity: inert;
+    }
+    :is(.admin-links, .admin-popover nav) > a::after,
+    .photo-colours .colour-dot > svg {
+        transition:
+            opacity 145ms ease-out,
+            scale 185ms var(--settle);
+    }
+    .photo-colours .colour-dot {
+        transition:
+            transform 180ms var(--settle),
+            outline-color var(--feedback);
+    }
     /* Keep the folder beneath the entering viewer until its first frames
        have painted. The outgoing controls are already inert. */
     .preview-layout:has(+ .body[inert]) {
@@ -85,8 +171,7 @@
     }
     .smtp-title svg,
     .folder-readme .btn[aria-expanded] svg:first-child,
-    .folder::after,
-    .photo-colours .colour-dot {
+    .folder::after {
         transition: transform 180ms var(--settle);
     }
 
@@ -144,6 +229,37 @@
     }
 
     :where(
+        .workspace > header,
+        .body > .titlebar,
+        .listing:not([aria-busy='true']) > .empty,
+        .inspector .panel-content > :is(dl, .muted, .photo-review),
+        .transfer-indicator > progress,
+        .labels button > svg,
+        .admin-content .impact-row,
+        .text-panel,
+        .guest-masthead
+    ) {
+        transition: opacity 175ms var(--settle);
+        @starting-style {
+            opacity: 0;
+        }
+    }
+    :where(.path-options > button, .share-results .person-option) {
+        transition:
+            opacity 165ms var(--settle),
+            background-color var(--feedback),
+            color var(--feedback);
+        @starting-style {
+            opacity: 0;
+        }
+    }
+    :where(.body > .titlebar .heading > .icon-btn, .file-menu .menu-overflow) {
+        @starting-style {
+            opacity: 0;
+        }
+    }
+
+    :where(
         .load-error,
         .admin-filter,
         .admin-content .cache-usage,
@@ -152,12 +268,10 @@
         .admin-content .auto-colour,
         .admin-content .colour-field > [id],
         .admin-content .rule-outcome,
-        .admin-content .review-warning,
+        .review-warning,
         .admin-content .private-location > .btn,
         .archive-actions > .btn,
-        .custom-tags > *,
         .wallpaper-editor > .between,
-        .admin-content .impact-row,
         .share-help,
         .share-people > .input-wrap .icon-btn,
         .share-people > .confirmation-actions .btn,
@@ -171,22 +285,25 @@
         .transfer-issue,
         .transfer-retry,
         .link-hint,
-        .path-options > button,
         .photo-marks,
         .transfer-indicator > b,
-        .finder > .icon-btn:not([popovertarget]),
+        .transfer-compact,
+        .capacity-message,
+        .admin-content .admin-back,
+        .guest-download-error,
+        .guest-path,
+        .share-notice > .btn,
+        .mark-choices,
         .view-pair,
         .transfer-summary,
         .empty-symbol,
         .media-details,
         .media-seek svg,
-        .share-results .person-option,
         .viewer-heading h1,
         .root-count,
         .folder-count,
         .row.labels,
         .match-row,
-        .text-panel,
         .archive-rows,
         p[role='alert'],
         small[role='alert']

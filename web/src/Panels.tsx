@@ -9,7 +9,7 @@ import { SharedDriveLinks } from './Links';
 import { PrivateLocation, StorageLimit, storageBytes, storageDraft } from './Storage';
 import { focusField, SaveBar, useSaveNotice } from './SaveBar';
 import './admin.css';
-import { Button, LoadError, PasswordInput, Select } from './controls';
+import { Button, LoadError, PasswordInput, ResultButton, Select } from './controls';
 import { useConfirmation } from './Confirmation';
 import { useEffect, useMemo, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, ChevronRight, Plus, LogOut, Trash2, HardDrive, Shield } from 'lucide-react';
@@ -1077,7 +1077,7 @@ function AdminSettings({
     const [adminDraft, setAdminDraft] = useState<boolean>();
     const [disabledDraft, setDisabledDraft] = useState<boolean>();
     const [canCreate, setCanCreate] = useState(false);
-    const [notice, notify] = useState('');
+    const [notice, notify] = useSaveNotice();
     const [detailsNotice, savedDetails] = useSaveNotice();
     const [accessNotice, savedAccess] = useSaveNotice();
     const rules = useDriveRules(
@@ -1441,15 +1441,16 @@ function AdminSettings({
     }
     async function confirmAction(revoke: boolean) {
         saving(true);
+        notify('');
         try {
             await api(
                 '/admin/' + (revoke ? 'revoke' : tab),
                 revoke ? { id } : { id, remove: true, confirm: !!v },
             );
-            if (revoke) notify('Sessions revoked.');
-            else edit(undefined);
+            if (!revoke) edit(undefined);
             await load();
             refresh();
+            if (revoke) notify('Sessions revoked.');
         } finally {
             saving(false);
         }
@@ -2042,8 +2043,10 @@ function AdminSettings({
                                     <section className="review">
                                         <h2>Sessions</h2>
                                         <p className="muted">Sign this user out of all connected devices.</p>
-                                        {notice && <p role="status">{notice}</p>}
-                                        <Button
+                                        <ResultButton
+                                            label="Revoke sessions"
+                                            notice={notice}
+                                            result="Revoked"
                                             disabled={busy}
                                             tone="secondary"
                                             onClick={() =>
@@ -2060,9 +2063,7 @@ function AdminSettings({
                                                     confirm: () => confirmAction(true),
                                                 })
                                             }
-                                        >
-                                            Revoke sessions
-                                        </Button>
+                                        />
                                     </section>
                                 )}
                                 {entity && !g?.source && !replacing && (

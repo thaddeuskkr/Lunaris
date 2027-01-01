@@ -238,7 +238,9 @@ await exercise('shared-selection', async ({ api, storage, url, vid, makePage, sh
     await bar.getByText(/3 outside this page/).waitFor();
     await button('Select all 207 items', bar).click();
     await count(207);
-    assert.equal(await p.locator('.entry.chosen').count(), 200);
+    await p.locator('.listing[data-loaded="200"] .entry.chosen').first().waitFor();
+    assert.equal(await p.locator('.listing .entry:not(.chosen)').count(), 0);
+    assert(await p.getByRole('checkbox', { name: 'Select loaded items' }).isChecked());
     await p.keyboard.press('Control+a');
     await count(7);
     await p.getByRole('checkbox', { name: 'Select loaded items' }).check();

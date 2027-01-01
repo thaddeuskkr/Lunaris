@@ -8,10 +8,10 @@ await exercise(
     async ({ p, shot, api, storage, vid, url, makePage, restart }) => {
         const file = join(storage, 'notes.txt');
         await writeFile(file, 'original');
-        const { password } = await api('devices', { label: 'Finder', volume: vid });
+        const { password } = await api('devices', { label: 'Test mount', volume: vid });
         const prefs = (await api('me')).preferences.transfers;
         await api('preferences/transfers', { ...prefs, policy: 'ask' }, 'PUT');
-        const dav = url + '/' + vid + '/notes.txt';
+        const dav = url + '/Projects/notes.txt';
         const auth = 'Basic ' + Buffer.from('lunaris:' + password).toString('base64');
         async function lock() {
             const response = await fetch(dav, {
@@ -45,33 +45,130 @@ await exercise(
         await p.emulateMedia({ colorScheme: 'light' });
         const root = await p.goto(url + '/');
         assert.match(root.headers()['content-type'], /text\/html/);
-        assert.equal((await api('me')).protocols.webdav, '/');
+        const { protocols } = await api('me');
+        assert.equal(protocols.webdav, '/');
         await p.goto(url + '/settings/account');
         const connect = p.getByText('Connect to this server', { exact: true });
         await connect.focus();
         await p.keyboard.press('Enter');
+        const connections = p.locator('details').filter({ has: connect });
+        const drive = connections.getByRole('combobox', { name: 'Drive', exact: true });
+        const sftpPath = connections.getByLabel('SFTP path', { exact: true });
+        const copyPath = button('Copy SFTP path');
+        assert.equal(await drive.inputValue(), '');
+        assert.equal(await connections.getByRole('combobox').count(), 1);
+        assert.equal(await sftpPath.inputValue(), '/');
+        assert.equal(await copyPath.count(), 1);
+        assert.doesNotMatch(await connections.innerText(), /Finder|Sign in as|Check the server host key/);
+        assert(!(await connections.innerText()).includes(vid));
         const address = p.getByLabel('WebDAV address', { exact: true });
         assert.equal(await address.inputValue(), url + '/');
+        async function checkRows(paired) {
+            const rows = await connections.locator('input, select').evaluateAll((fields) =>
+                fields.map((field) => {
+                    const { top, bottom, left, right } = field.getBoundingClientRect();
+                    return { top, bottom, left, right, value: field.value };
+                }),
+            );
+            assert.equal(rows.length, 6);
+            const [picker, username, webdav, path, listener, fingerprint] = rows;
+            assert.equal(username.value, 'lunaris');
+            assert.equal(listener.value, protocols.sftp);
+            assert.equal(fingerprint.value, protocols.fingerprint);
+            assert(webdav.top >= username.bottom);
+            assert(path.top >= webdav.bottom);
+            assert(listener.top >= path.bottom);
+            for (const [first, second] of [
+                [picker, username],
+                [listener, fingerprint],
+            ]) {
+                if (paired) {
+                    assert.equal(first.top, second.top);
+                    assert(first.right < second.left);
+                } else assert(second.top >= first.bottom);
+            }
+        }
         await p.locator('#app-passwords').evaluate((el) => el.scrollIntoView({ block: 'start' }));
         await shot(p, 'account');
+        await checkRows(true);
         await p.evaluate(() => {
             Object.defineProperty(navigator, 'clipboard', {
                 value: {
                     writeText: async (value) => {
+                        if (window.denyCopy) throw new Error('Clipboard blocked');
                         window.copied = value;
                     },
                 },
             });
         });
+        const details = [
+            ['Username', 'lunaris'],
+            ['WebDAV address', url + '/'],
+            ['SFTP path', '/'],
+            ['SFTP listener', protocols.sftp],
+            ['SSH fingerprint', protocols.fingerprint],
+        ];
+        for (const [label, value] of details) {
+            const input = connections.getByLabel(label, { exact: true });
+            assert.equal(await input.inputValue(), value);
+            const copy = button('Copy ' + label);
+            assert.equal(await copy.innerText(), '');
+            assert.equal(await copy.getAttribute('title'), 'Copy ' + label);
+            assert(await copy.locator('svg').isVisible());
+            await copy.click();
+            await copy.locator('[data-state="copied"]').waitFor();
+            assert.equal(await copy.innerText(), '');
+            assert.equal(await p.evaluate(() => window.copied), value);
+        }
+        await connections
+            .locator('button[data-success]')
+            .first()
+            .waitFor({ state: 'detached', timeout: 2000 });
+        await drive.selectOption(vid);
+        assert.equal(await sftpPath.inputValue(), '/Projects/');
+        assert.equal(await address.inputValue(), url + '/Projects/');
+        await copyPath.focus();
+        await p.keyboard.press('Enter');
+        await connections.getByText('Path copied', { exact: true }).waitFor();
+        assert.equal(await p.evaluate(() => window.copied), '/Projects/');
         await button('Copy WebDAV address').click();
         await p.getByText('Address copied').waitFor();
-        assert.equal(await p.evaluate(() => window.copied), url + '/');
+        assert.equal(await p.evaluate(() => window.copied), url + '/Projects/');
         await p.setViewportSize({ width: 375, height: 790 });
         await p.emulateMedia({ colorScheme: 'dark' });
-        await p.getByLabel('WebDAV drive').selectOption(vid);
-        assert.equal(await address.inputValue(), url + '/' + vid + '/');
+        await drive.selectOption({ label: 'Private files' });
+        assert.equal(await address.inputValue(), url + '/Private%20files/');
+        assert.equal(await sftpPath.inputValue(), '/Private files/');
+        await button('Copy WebDAV address').click();
+        await p.getByText('Address copied').waitFor();
+        assert.equal(await p.evaluate(() => window.copied), url + '/Private%20files/');
         await p.locator('#app-passwords').evaluate((el) => el.scrollIntoView({ block: 'start' }));
         await shot(p, 'account-phone');
+        await checkRows(false);
+        await copyPath.click();
+        assert.equal(await p.evaluate(() => window.copied), '/Private files/');
+        await p.evaluate(() => (window.denyCopy = true));
+        await drive.selectOption({ label: 'Second' });
+        assert.equal(await address.inputValue(), url + '/Second/');
+        await copyPath.click();
+        await connections.getByText('Copy the selected path manually.').waitFor();
+        const selectedText = (input) =>
+            input.evaluate(
+                (field) =>
+                    field === document.activeElement &&
+                    field.value.slice(field.selectionStart, field.selectionEnd),
+            );
+        assert.equal(await selectedText(sftpPath), '/Second/');
+        assert.equal(await p.evaluate(() => window.copied), '/Private files/');
+        await shot(p, 'sftp-manual');
+        await drive.selectOption('');
+        assert.equal(await sftpPath.inputValue(), '/');
+        assert.equal(await address.inputValue(), url + '/');
+        await connections.getByText('Copy the selected path manually.').waitFor({ state: 'detached' });
+        await button('Copy SSH fingerprint').click();
+        await connections.getByText('Copy the selected fingerprint manually.').waitFor();
+        const fingerprint = connections.getByLabel('SSH fingerprint', { exact: true });
+        assert.equal(await selectedText(fingerprint), protocols.fingerprint);
         await p.setViewportSize({ width: 1320, height: 840 });
         await p.emulateMedia({ colorScheme: 'light' });
         await p.goto(url + '/drive/' + vid);
@@ -170,5 +267,5 @@ await exercise(
         await icon.waitFor({ state: 'detached', timeout: 15000 });
         await entry.waitFor();
     },
-    { webdav: true },
+    { webdav: true, sftp: true },
 );

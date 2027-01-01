@@ -1,5 +1,7 @@
-import { arrive } from './motion';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { ReducedMotion } from './motion';
+import { FoldingBar } from './Reveal';
+import { useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Download, Flag, FlagOff, Lock, Plus, Tags, Users, X } from 'lucide-react';
 import { colours, bytes, hasMarkings, markings, type Item, type FileMarks } from './api';
 import { Button, Icon, useFilePopover } from './controls';
@@ -71,6 +73,17 @@ function FileTags({ items, edit, guest }: { items: Item[]; edit: EditMarkings; g
     };
     const tags = common('Tags');
     const embedded = common('Embedded');
+    const reduced = useContext(ReducedMotion);
+    const tagMotion = reduced
+        ? {}
+        : {
+              layout: 'position' as const,
+              layoutDependency: tags.length,
+              initial: { opacity: 0, y: 3 },
+              animate: { opacity: 1, y: 0 },
+              exit: { opacity: 0, y: -3 },
+              transition: { duration: 0.175, ease: 'easeOut' as const },
+          };
     const [draft, set] = useState('');
     const [busy, saving] = useState(false);
     const field = useId();
@@ -86,25 +99,32 @@ function FileTags({ items, edit, guest }: { items: Item[]; edit: EditMarkings; g
                 <small>{guest || first.SharedTags ? 'Shared' : 'Personal'}</small>
             </div>
             {items.length > 1 && <small>Showing tags common to all selected files.</small>}
-            {!!tags.length && (
-                <div className="custom-tags">
-                    {tags.map((tag) =>
-                        canTag ? (
-                            <button
-                                key={tag}
-                                type="button"
-                                aria-label={'Remove tag ' + tag}
-                                onClick={() => edit(items, { removeTags: [tag] })}
-                            >
-                                <bdi>{tag}</bdi>
-                                <X />
-                            </button>
-                        ) : (
-                            <span key={tag}>{tag}</span>
-                        ),
-                    )}
-                </div>
-            )}
+            <FoldingBar>
+                {!!tags.length && (
+                    <div className="custom-tags">
+                        <AnimatePresence initial={false} mode="popLayout">
+                            {tags.map((tag) =>
+                                canTag ? (
+                                    <motion.button
+                                        key={tag}
+                                        {...tagMotion}
+                                        type="button"
+                                        aria-label={'Remove tag ' + tag}
+                                        onClick={() => edit(items, { removeTags: [tag] })}
+                                    >
+                                        <bdi>{tag}</bdi>
+                                        <X />
+                                    </motion.button>
+                                ) : (
+                                    <motion.span {...tagMotion} key={tag}>
+                                        {tag}
+                                    </motion.span>
+                                ),
+                            )}
+                        </AnimatePresence>
+                    </div>
+                )}
+            </FoldingBar>
             {canTag ? (
                 <form
                     onSubmit={async (e) => {
@@ -373,7 +393,7 @@ export function MarkingEditor({
                                 onClick={() => edit(items, { colour: selected ? '' : colour })}
                             >
                                 <span data-colour={colour} className="colour-dot">
-                                    {selected && <Check ref={arrive} />}
+                                    <Check aria-hidden="true" />
                                 </span>
                             </button>
                         );

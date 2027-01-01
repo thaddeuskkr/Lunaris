@@ -6,7 +6,7 @@ import {
     type DirectRecipient,
 } from './DirectShares';
 import { DialogLayer } from './DialogLayer';
-import { arrive, fadeIn, useSizeMotion } from './motion';
+import { fadeIn, useSizeMotion } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
 import {
     useEffect,
@@ -1087,7 +1087,7 @@ export function PublicLinks({ admin = false }: { admin?: boolean }) {
 export function LinkNotice({ children, back = false }: { children: ReactNode; back?: boolean }) {
     return (
         <main className="login">
-            <div ref={arrive} className="glass login-card stack">
+            <div ref={fadeIn} className="glass login-card stack">
                 {children}
                 {back && (
                     <ActionLink tone="secondary" href="/">

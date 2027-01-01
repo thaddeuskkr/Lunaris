@@ -321,6 +321,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	s.provider = provider
 	s.setupToken = ""
 	s.settings.Store(&c)
+	s.refreshMountDrives()
 	s.refreshIndex("")
 	respond(w, true)
 }

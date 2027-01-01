@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,20 +14,36 @@ import (
 const personalDir = stage + "-homes"
 const homeName = "Private files"
 
-// Older setup wizards suggested "My files" for the first shared volume.
-// Keep that label and the private drive's name unambiguous in the browser.
 func (s *Server) profileVolumes(u user) []volume {
 	volumes := s.volumes(u)
+	nameSharedVolumes(volumes)
+	drives := s.mountDrives(u)
+	for i, v := range volumes {
+		if v.Personal {
+			volumes[i].OwnerBrowsing = v.ownerBrowsing(u.ID)
+		}
+		if drives.byID != nil && v.permits("", List) {
+			path := url.URL{Path: "/" + drives.name(v.ID) + "/"}
+			if s.protocols.dav {
+				volumes[i].WebDAVPath = path.EscapedPath()
+			}
+			if s.protocols.listener != nil {
+				volumes[i].SFTPPath = path.Path
+			}
+		}
+	}
+	return volumes
+}
+
+// Older setup wizards suggested "My files" for the first shared volume.
+// Keep that label and the private drive's name unambiguous in both clients.
+func nameSharedVolumes(volumes []volume) {
 	used := make(map[string]bool, len(volumes))
 	for _, v := range volumes {
 		used[v.Name] = true
 	}
 	for i, v := range volumes {
-		if v.Personal {
-			volumes[i].OwnerBrowsing = v.ownerBrowsing(u.ID)
-			continue
-		}
-		if v.Name != "My files" && v.Name != homeName {
+		if v.Personal || v.Name != "My files" && v.Name != homeName {
 			continue
 		}
 		name := "Shared storage"
@@ -36,7 +53,6 @@ func (s *Server) profileVolumes(u user) []volume {
 		volumes[i].Name = name
 		used[name] = true
 	}
-	return volumes
 }
 
 // Keep the location stable even when the first shared volume is detached.

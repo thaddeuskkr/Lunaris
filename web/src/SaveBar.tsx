@@ -1,4 +1,5 @@
 import { usePresence } from './Reveal';
+import { useChangeMotion } from './motion';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, NoticeIcon } from './controls';
@@ -52,6 +53,7 @@ export function SaveBar({
 }: Props) {
     const dirty = count > 0;
     const bar = usePresence(count);
+    const changes = useChangeMotion<HTMLElement>(bar.value);
     const alert = usePresence(error, dirty);
     const success = usePresence(notice, dirty);
     const edited = useRef<{ field: HTMLElement; index: number } | undefined>(undefined);
@@ -134,7 +136,7 @@ export function SaveBar({
                     }}
                 >
                     <span role="status">
-                        <b className="font-medium">
+                        <b ref={changes} className="font-medium">
                             {bar.value} unsaved {bar.value === 1 ? 'change' : 'changes'}
                         </b>
                         {scope && <small>{scope}</small>}

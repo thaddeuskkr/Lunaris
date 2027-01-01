@@ -56,7 +56,7 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
 | `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
 | `LUNARIS_PORTABLE_IDENTITIES` | Off | Set to `true` or `1` for storage that changes device or inode numbers between clean restarts. Read [Backup and restore](#backup-and-restore) first. |
-| `LUNARIS_WEBDAV` | Off | Set to `true` or `1` to serve [WebDAV](docs/PROTOCOLS.md#webdav) at the site root (`/`). Use a File management app password to edit in Finder. [File locks](docs/PROTOCOLS.md#file-locks) survive restarts and apply to the web app, API and SFTP. |
+| `LUNARIS_WEBDAV` | Off | Set to `true` or `1` to serve [WebDAV](docs/PROTOCOLS.md#webdav) at the site root (`/`). [File locks](docs/PROTOCOLS.md#file-locks) survive restarts and apply to the web app, API and SFTP. |
 | `LUNARIS_DAV_PROXY` | Unset | One additional trusted proxy IP for forwarded HTTPS with WebDAV. |
 | `LUNARIS_SFTP_LISTEN` | Unset | Explicit SFTP listener address and port. Preserve the private host key in the data directory. |
 | `LUNARIS_MEDIA_TOOLS` | On when installed | Leave unset or use `1` or `true` to detect [FFmpeg, FFprobe and ExifTool](docs/MEDIA.md#optional-media-tools). Set to `0` or `false` to disable them. An explicitly empty value also disables them. |
@@ -100,6 +100,8 @@ Use the narrowest ranges reserved for your proxies. Every address in the list ca
 For password rate limits, Lunaris uses the client IP only when a trusted peer sends exactly one valid `X-Forwarded-For` address. Otherwise it applies the limit to the connecting peer. `LUNARIS_DAV_PROXY` separately grants WebDAV transport trust to one IP.
 
 ### Reverse proxy with Caddy
+
+Lunaris serves precompressed JavaScript and CSS to browsers that accept gzip. Browsers can cache the versioned scripts, styles and fonts for a year. New builds change the URLs of changed assets. Preserve `Vary: Accept-Encoding` and the server's cache headers when configuring a proxy.
 
 For Caddy and Lunaris on the same host, start with loopback TCP. Replace the [site addresses](https://caddyserver.com/docs/caddyfile/concepts#addresses) with the domains you serve.
 
@@ -379,7 +381,7 @@ Folders and search results load the next page as you scroll. Each pane in split 
 **Recent** shows up to 100 opened or saved items across drives and shares. **Collections** groups references to original files and folders. **Favourites** is the built-in collection. These lists are private to your account and work with view-only shares. Use **Add to collection** on selected items, or **Save smart folder** on a search to store a live query. A rolling modification window such as the last seven days moves forward whenever the query opens.
 
 
-Large folders render a moving window of rows in either pane. Scroll for additional pages. Visible folders check for additions, removals and edits about every 3.5 seconds while idle. In **Search options → All drives**, search by file or folder name across accessible drives and open a result in its folder.
+Folders with more than 100 items render a moving window of rows in either pane. Scroll for additional pages. Use **Search files** to find items outside that window, since the browser’s Find command can only see rendered rows. Visible folders check for additions, removals and edits about every 3.5 seconds while idle. In **Search options → All drives**, search by file or folder name across accessible drives and open a result in its folder.
 
 The **Size** column fills in automatically as Lunaris indexes each drive. Folder totals include nested files you can list. Click **Size** to sort folders and files by size, with folders first. Folders with a pending total (—) follow measured folders in either direction.
 

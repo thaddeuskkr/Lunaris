@@ -64,7 +64,7 @@ import { accessLabel, permissionNames, SharedStar } from './DirectShares';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
 import { FileToolbar } from './FileToolbar';
 import {
-    FileCells,
+    useRowActions,
     FileEntry,
     FileRows,
     Inspector,
@@ -627,6 +627,7 @@ function SharedFiles({
         point(it);
         return undefined;
     };
+    const rowActions = useRowActions({ mark, open, choose, context, drop });
     const more = (it: Item) => (
         <Icon
             label={'Actions for ' + it.Name}
@@ -1102,32 +1103,16 @@ function SharedFiles({
                                             item={it}
                                             index={i}
                                             chosen={selectedSet.has(it.ID)}
-                                            searching={!!term}
-                                            mark={mark}
-                                            open={open}
-                                            onContextMenu={(e) => {
-                                                e.preventDefault();
-                                                choose(it);
-                                                context('item', e);
-                                            }}
-                                            onDrop={it.Dir ? (e) => drop(e, it.Path) : undefined}
-                                        >
-                                            <FileCells
-                                                item={it}
-                                                grid={grid}
-                                                read
-                                                captureSort={sort === 'captured'}
-                                                search={!!term}
-                                                hint={hints.get(it.Name)}
-                                            />
-                                            <button
-                                                className="more"
-                                                aria-label={'Actions for ' + it.Name}
-                                                {...trigger('item', it.ID, () => choose(it))}
-                                            >
-                                                <Ellipsis />
-                                            </button>
-                                        </FileEntry>
+                                            pane="shared"
+                                            actions={rowActions}
+                                            trigger={trigger}
+                                            hints={hints}
+                                            grid={grid}
+                                            read
+                                            captureSort={sort === 'captured'}
+                                            search={!!term}
+                                            actionName={it.Name}
+                                        />
                                     )}
                                 </FileRows>
                                 {failure ? (

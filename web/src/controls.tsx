@@ -1,7 +1,20 @@
-import { play, useChangeMotion } from './motion';
+import { AnimatePresence, motion } from 'motion/react';
+import { play, ReducedMotion } from './motion';
+import { useCopy } from './clipboard';
 import type { PasswordPolicy } from './api';
-import { useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import {
+    memo,
+    useContext,
+    useId,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type ComponentProps,
+    type ReactNode,
+} from 'react';
+import {
+    Check,
+    Copy,
     Eye,
     EyeOff,
     ChevronDown,
@@ -159,6 +172,82 @@ export function Button({
     return <button type={type} className={actionStyle({ tone, compact, className })} {...props} />;
 }
 
+export function CopyIcon({ copied }: { copied: boolean }) {
+    return <Swap state={copied ? 'copied' : 'copy'}>{copied ? <Check /> : <Copy />}</Swap>;
+}
+
+export function CopyButton({
+    value,
+    label,
+    confirmation,
+    manual,
+    compact,
+}: {
+    value: string;
+    label: string;
+    confirmation: string;
+    manual: () => string;
+    compact?: boolean;
+}) {
+    const { copy, copied, fallback } = useCopy(value, manual);
+    return (
+        <>
+            <Button
+                tone="secondary"
+                compact={compact}
+                className="copy-icon"
+                title={label}
+                aria-label={label}
+                data-success={copied || undefined}
+                onClick={copy}
+            >
+                <CopyIcon copied={copied} />
+            </Button>
+            <small role="status" className={fallback ? 'order-last basis-full' : 'sr-only'}>
+                {copied ? confirmation : fallback}
+            </small>
+        </>
+    );
+}
+
+export function ResultButton({
+    label,
+    pending,
+    notice,
+    result,
+    ...props
+}: Pick<ComponentProps<typeof Button>, 'disabled' | 'tone' | 'onClick' | 'type'> & {
+    label: string;
+    pending?: string;
+    notice: string;
+    result: string;
+}) {
+    return (
+        <>
+            <Button
+                {...props}
+                className="result-button"
+                aria-label={label}
+                aria-busy={pending ? true : undefined}
+                data-success={!!notice || undefined}
+            >
+                <Swap state={notice ? 'success' : pending ? 'pending' : 'idle'}>
+                    {notice ? (
+                        <span className="flex items-center gap-1.5">
+                            <Check /> {result}
+                        </span>
+                    ) : (
+                        pending || label
+                    )}
+                </Swap>
+            </Button>
+            <span role="status" className="sr-only">
+                {notice || pending}
+            </span>
+        </>
+    );
+}
+
 export const passwordRequirements = [
     ['Uppercase', 'an uppercase letter', /\p{Lu}/u],
     ['Lowercase', 'a lowercase letter', /\p{Ll}/u],
@@ -264,8 +353,38 @@ type IconProps = Omit<ComponentProps<'button'>, 'children'> & {
     active?: boolean;
 };
 
-export function Icon({ label, icon: Glyph, active, ...props }: IconProps) {
-    const glyph = useChangeMotion<SVGSVGElement>(Glyph);
+export function Swap({ state, children }: { state: string; children: ReactNode }) {
+    const reduced = useContext(ReducedMotion);
+    return (
+        <i className="control-swap" data-state={state}>
+            {reduced ? (
+                children
+            ) : (
+                <AnimatePresence initial={false}>
+                    <motion.i
+                        key={state}
+                        initial={{ opacity: 0, scale: 0.88 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.125 } }}
+                        transition={{ duration: 0.18, ease: [0.22, 0.58, 0.26, 1] }}
+                    >
+                        {children}
+                    </motion.i>
+                </AnimatePresence>
+            )}
+        </i>
+    );
+}
+
+const IconGlyph = memo(function IconGlyph({ icon: Glyph }: { icon: LucideIcon }) {
+    return (
+        <Swap state={Glyph.displayName ?? ''}>
+            <Glyph />
+        </Swap>
+    );
+});
+
+export function Icon({ label, icon, active, ...props }: IconProps) {
     return (
         <Button
             tone="quiet"
@@ -274,7 +393,7 @@ export function Icon({ label, icon: Glyph, active, ...props }: IconProps) {
             className={active ? 'icon-btn active' : 'icon-btn'}
             {...props}
         >
-            <Glyph ref={glyph} />
+            <IconGlyph icon={icon} />
         </Button>
     );
 }

@@ -819,3 +819,190 @@ await exercise('selection-count', async ({ p, url, vid, storage, makePage, shot 
         await phone.emulateMedia({ colorScheme: 'dark' });
     }
 });
+
+await exercise('control-motion', async ({ p, url, vid, storage }) => {
+    await mkdir(join(storage, 'Albums', 'Prints'), { recursive: true });
+    await writeFile(join(storage, 'Notes.txt'), 'Example');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.goto(url + '/drive/' + vid);
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const settle = () => p.waitForFunction(() => !document.getAnimations().length);
+    await button('Notes.txt').waitFor();
+    await button('Search options').click();
+    await button('Index').waitFor();
+    await settle();
+    const [start, middle, reverse] = await p.locator('.search-modes').evaluate(async (modes) => {
+        const selected = () => modes.querySelector('[aria-pressed=true]');
+        const sample = (time) => {
+            for (const a of modes.getAnimations({ subtree: true })) {
+                a.pause();
+                a.currentTime = time;
+            }
+            const btn = selected();
+            const rect = btn.getBoundingClientRect();
+            const transform = getComputedStyle(btn, '::after').transform;
+            const matrix = new DOMMatrix(transform === 'none' ? undefined : transform);
+            return [rect.left + matrix.e, rect.width * matrix.a];
+        };
+        const original = selected();
+        const first = sample(0);
+        modes.querySelector('[aria-pressed=false]').click();
+        await Promise.resolve();
+        const during = sample(60);
+        original.click();
+        await Promise.resolve();
+        const back = sample(0);
+        for (const a of modes.getAnimations({ subtree: true })) a.finish();
+        return [first, during, back];
+    });
+    assert(Math.abs(start[0] - middle[0]) > 2);
+    for (const index of [0, 1]) assert(Math.abs(middle[index] - reverse[index]) < 0.5);
+    await p.keyboard.press('Escape');
+    await settle();
+
+    for (const view of ['List view', 'Grid view']) {
+        await button(view).click();
+        await button('New').click();
+        await p.getByRole('menuitem', { name: 'New folder', exact: true }).click();
+        await settle();
+        const positions = await p.locator('.directory .listing').evaluate(async (el) => {
+            const row = el.querySelector('[data-file-index]');
+            const position = () => {
+                const { x, y } = row.getBoundingClientRect();
+                return el.classList.contains('grid-view') ? x : y;
+            };
+            const frames = [position()];
+            el.querySelector('[aria-label=Cancel]').click();
+            await Promise.resolve();
+            const animations = row.getAnimations();
+            for (const time of [0, 75, 220]) {
+                for (const a of animations) {
+                    a.pause();
+                    a.currentTime = time;
+                }
+                frames.push(position());
+            }
+            for (const a of animations) a.finish();
+            return frames;
+        });
+        const [before, opening, midway, after] = positions;
+        assert(Math.abs(before - opening) < 1 && before > midway && midway > after, view + ' ' + positions);
+        await settle();
+    }
+    const field = p.locator('header .finder input');
+    const initialWidth = (await field.boundingBox()).width;
+    await field.fill('Notes');
+    await button('Clear search').waitFor();
+    await settle();
+    assert.equal((await field.boundingBox()).width, initialWidth);
+    const inert = await button('Clear search').evaluate(async (el) => {
+        el.click();
+        await new Promise(requestAnimationFrame);
+        return el.isConnected && !!el.closest('[inert]');
+    });
+    assert(inert, 'Outgoing search button should fade without accepting clicks');
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await field.fill('Notes');
+    await button('Clear search').click();
+    assert.equal(await p.locator('.finder [aria-label="Clear search"]').count(), 0);
+
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.setViewportSize({ width: 390, height: 795 });
+    await button('Actions for Notes.txt').waitFor();
+    await settle();
+    const full = await field.evaluate((input) => input.offsetWidth);
+    await button('Actions for Notes.txt').click();
+    await p.getByRole('menuitem', { name: 'Rename', exact: true }).click();
+    const editor = p.getByRole('form', { name: 'Rename' }).locator('input');
+    await editor.fill('Draft.txt');
+    await editor.press('Enter');
+    await button('Recent actions').click();
+    const undo = button('Undo Renamed · Notes.txt');
+    await undo.waitFor();
+    await settle();
+    const widths = await undo.evaluate(async (button) => {
+        const menu = button.closest('.undo-menu');
+        const finder = document.querySelector('header .finder input');
+        const samples = [finder.offsetWidth];
+        button.click();
+        while (menu.isConnected && samples.length < 240) {
+            await new Promise(requestAnimationFrame);
+            samples.push(finder.offsetWidth);
+        }
+        return samples;
+    });
+    assert(widths[0] < full && widths.at(-1) === full);
+    assert.deepEqual(
+        widths,
+        widths.toSorted((a, b) => a - b),
+        'Search field jumped as Undo disappeared',
+    );
+});
+
+await exercise('scrollbar-motion', async ({ p, url, vid, storage }) => {
+    await mkdir(join(storage, 'Proofs'));
+    await writeFile(join(storage, 'Notes.txt'), 'Notes');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.goto(url + '/drive/' + vid);
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const action = (name) => p.getByRole('menuitem', { name, exact: true });
+    const settle = () => p.waitForFunction(() => !document.getAnimations().length);
+    async function check(trigger, selector) {
+        await trigger.waitFor();
+        await settle();
+        const overflow = await trigger.evaluate(async (control, selector) => {
+            control.click();
+            await Promise.resolve();
+            let largest = 0;
+            let seen = false;
+            for (let i = 0; i < 90; i++) {
+                await new Promise(requestAnimationFrame);
+                const el = document.querySelector(selector);
+                if (!el) continue;
+                seen = true;
+                const style = getComputedStyle(el);
+                if (style.overflowY === 'auto' || style.overflowY === 'scroll')
+                    largest = Math.max(largest, el.scrollHeight - el.clientHeight);
+                if (!document.getAnimations().length) break;
+            }
+            return seen ? largest : null;
+        }, selector);
+        assert.equal(overflow, 0, selector + ' showed a temporary scrollbar');
+    }
+
+    await button('Actions for Notes.txt').waitFor();
+    await check(button('Go to folder'), '.path-options');
+    await button('Close path editor').click();
+    await button('Search options').click();
+    await button('All drives').click();
+    await check(button('Filters'), '.search-fields');
+    await button('Close search options').click();
+    await button('Actions for Notes.txt').click();
+    await action('Share').click();
+    await check(button('Public link'), '.link-dialog');
+    await p.keyboard.press('Escape');
+    await p.locator('dialog[open]').waitFor({ state: 'detached' });
+    await check(button('Notes.txt'), '.preview:has(.text-panel)');
+    await p.goBack();
+    for (const width of [1320, 390]) {
+        await p.setViewportSize({ width, height: 815 });
+        await button('Actions for Notes.txt').click();
+        await p.locator('.file-menu [aria-haspopup]').first().click();
+        await check(action('Back'), '.menu-items');
+        if (width === 390) {
+            await check(action('Rename'), '.workspace .body');
+            await button('Cancel').click();
+        } else await p.keyboard.press('Escape');
+        await p.locator('.file-menu').waitFor({ state: 'detached' });
+    }
+    await p.setViewportSize({ width: 390, height: 405 });
+    await button('Actions for Notes.txt').click();
+    await settle();
+    assert(
+        await p.locator('.menu-items').evaluate((el) => {
+            el.scrollTop = el.scrollHeight;
+            return el.scrollTop > 0 && getComputedStyle(el).overflowY === 'auto';
+        }),
+        'Short sheets must remain scrollable',
+    );
+});

@@ -1,6 +1,14 @@
-import { play, stop, useSizeMotion } from './motion';
+import { play, playResize, stop, useSizeMotion } from './motion';
 import { shortcuts } from './Shortcuts';
-import { Fragment, useLayoutEffect, useState, useRef, type MouseEvent, type RefObject } from 'react';
+import {
+    Fragment,
+    useCallback,
+    useLayoutEffect,
+    useState,
+    useRef,
+    type MouseEvent,
+    type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight, ArrowLeft, type LucideIcon } from 'lucide-react';
 
@@ -19,22 +27,25 @@ export type FileAction = [
 
 export function useFileMenu() {
     const [menu, set] = useState<Menu>();
-    function trigger(type: Kind, key: string = type, select?: () => (() => void) | undefined) {
-        const expanded = !!menu && 'button' in menu && menu.key === key;
-        return {
-            'aria-haspopup': 'menu' as const,
-            'aria-expanded': expanded,
-            'aria-controls': expanded ? 'file-menu' : undefined,
-            onClick(e: MouseEvent<HTMLButtonElement>) {
-                e.stopPropagation();
-                if (expanded) {
-                    menu?.restore?.();
-                    return set(undefined);
-                }
-                set({ type, key, button: e.currentTarget, restore: select?.() });
-            },
-        };
-    }
+    const trigger = useCallback(
+        (type: Kind, key: string = type, select?: () => (() => void) | undefined) => {
+            const expanded = !!menu && 'button' in menu && menu.key === key;
+            return {
+                'aria-haspopup': 'menu' as const,
+                'aria-expanded': expanded,
+                'aria-controls': expanded ? 'file-menu' : undefined,
+                onClick(e: MouseEvent<HTMLButtonElement>) {
+                    e.stopPropagation();
+                    if (expanded) {
+                        menu?.restore?.();
+                        return set(undefined);
+                    }
+                    set({ type, key, button: e.currentTarget, restore: select?.() });
+                },
+            };
+        },
+        [menu],
+    );
     function context(type: 'new' | 'item', e: MouseEvent, restore?: () => void) {
         const root = e.currentTarget;
         const origin = type === 'item' ? root.querySelector<HTMLElement>('.filename') : root;
@@ -154,7 +165,7 @@ export function FileMenu({ ref, inert, menu, heading, options, expandLinks = fal
             return;
         }
         if (closingHeight && panel.dataset.side === 'sheet' && closingHeight !== panel.offsetHeight + 'px')
-            void play(panel, { height: [closingHeight, panel.offsetHeight + 'px'] }, 0.205);
+            void playResize(panel, { height: [closingHeight, panel.offsetHeight + 'px'] }, 0.205);
         const controls = Array.from(panel.querySelectorAll<HTMLButtonElement>('.menu-items button'));
         if (nested || returnFocus.current) {
             const list = panel.querySelector<HTMLElement>('.menu-items')!;

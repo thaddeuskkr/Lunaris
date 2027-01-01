@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, KeyRound, Plus } from 'lucide-react';
-import { api, message, shortDate, type Profile } from './api';
-import { Button, LoadError, Select } from './controls';
+import { KeyRound, Plus } from 'lucide-react';
+import { api, message, shortDate, type Profile, type Volume } from './api';
+import { Button, CopyButton, LoadError, Select } from './controls';
 import { fadeIn } from './motion';
 import { useConfirmation } from './Confirmation';
 
@@ -16,73 +16,90 @@ type Device = {
 type Credential = { password: string; id: string };
 const date = (n: number) => shortDate.format(n * 1000);
 
-function WebDAVConnection({ root, drives }: { root: string; drives: { ID: string; Name: string }[] }) {
-    const [drive, select] = useState('');
-    const [notice, setNotice] = useState('');
+const fieldNames = {
+    'WebDAV address': 'Address',
+    'SFTP path': 'Path',
+    Username: 'Username',
+    'SFTP listener': 'Listener',
+    'SSH fingerprint': 'Fingerprint',
+};
+
+function ConnectionField({ label, value }: { label: keyof typeof fieldNames; value: string }) {
+    const name = fieldNames[label];
     const field = useRef<HTMLInputElement>(null);
-    const chosen = drives.find((v) => v.ID === drive);
-    const address = location.origin + root + (chosen ? chosen.ID + '/' : '');
     useEffect(() => {
-        setNotice('');
         if (field.current) field.current.scrollLeft = 0;
-    }, [address]);
-    useEffect(() => {
-        if (!notice) return;
-        const timer = window.setTimeout(() => setNotice(''), 3000);
-        return () => window.clearTimeout(timer);
-    }, [notice]);
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(address);
-            if (field.current?.value === address) setNotice('Address copied');
-        } catch {
-            if (field.current?.value !== address) return;
-            field.current.focus();
-            field.current.select();
-            setNotice('Copy the selected address manually.');
-        }
-    }
+    }, [value]);
     return (
-        <div className="min-w-0">
-            <div className="stack md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+        <div className="min-w-0 flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1">
+                {label}
+                <input
+                    ref={field}
+                    value={value}
+                    title={value}
+                    className="text-ellipsis"
+                    readOnly
+                    dir="ltr"
+                    onFocus={(e) => e.target.select()}
+                />
+            </label>
+            <CopyButton
+                value={value}
+                label={'Copy ' + label}
+                confirmation={name + ' copied'}
+                manual={() => {
+                    field.current?.focus();
+                    field.current?.select();
+                    return 'Copy the selected ' + name.toLowerCase() + ' manually.';
+                }}
+            />
+        </div>
+    );
+}
+
+function DriveConnection({
+    protocols: { webdav, sftp, fingerprint },
+    drives,
+}: {
+    protocols: NonNullable<Profile['protocols']>;
+    drives: Volume[];
+}) {
+    const [drive, select] = useState('');
+    const available = sftp ? drives.filter((v) => v.SFTPPath) : drives;
+    const chosen = available.find((v) => v.ID === drive);
+    return (
+        <>
+            <div className="connection-pair">
                 <label>
-                    WebDAV drive
+                    Drive
                     <Select value={chosen?.ID ?? ''} onChange={(e) => select(e.target.value)}>
                         <option value="">All accessible drives</option>
-                        {drives.map((v) => (
+                        {available.map((v) => (
                             <option key={v.ID} value={v.ID}>
                                 {v.Name}
                             </option>
                         ))}
                     </Select>
                 </label>
-                <div className="flex items-end gap-2">
-                    <label className="min-w-0 flex-1">
-                        WebDAV address
-                        <input
-                            ref={field}
-                            value={address}
-                            title={address}
-                            className="text-ellipsis"
-                            readOnly
-                            dir="ltr"
-                            onFocus={(e) => e.target.select()}
-                        />
-                    </label>
-                    <Button tone="secondary" aria-label="Copy WebDAV address" onClick={copy}>
-                        {notice === 'Address copied' ? <Check /> : <Copy />}
-                        Copy
-                    </Button>
-                </div>
+                <ConnectionField label="Username" value="lunaris" />
             </div>
-            <small className="mt-2" role="status">
-                {notice || 'In Finder, press ⌘K and paste this address.'}
-            </small>
-            <small className="mt-1">
-                Sign in as <b>lunaris</b> with an app password. For editing, choose <b>File management</b>{' '}
-                when you create it.
-            </small>
-        </div>
+            {webdav && (
+                <ConnectionField
+                    label="WebDAV address"
+                    value={
+                        location.origin + (chosen ? (chosen.WebDAVPath ?? webdav + chosen.ID + '/') : webdav)
+                    }
+                />
+            )}
+            {sftp && <ConnectionField label="SFTP path" value={chosen?.SFTPPath ?? '/'} />}
+            {sftp && (
+                <div className="connection-pair">
+                    <ConnectionField label="SFTP listener" value={sftp} />
+                    {fingerprint && <ConnectionField label="SSH fingerprint" value={fingerprint} />}
+                </div>
+            )}
+        </>
     );
 }
 
@@ -91,8 +108,7 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
     const [devices, setDevices] = useState<Device[]>(),
         [secret, setSecret] = useState<Credential>();
     const [busy, save] = useState(false),
-        [error, fail] = useState(''),
-        [status, notify] = useState('');
+        [error, fail] = useState('');
     const field = useRef<HTMLInputElement>(null);
     const drives = useMemo(() => profile.volumes?.filter((v) => v.Rights & 1) ?? [], [profile.volumes]);
     const names = useMemo(() => new Map(drives.map((v) => [v.ID, v.Name])), [drives]);
@@ -117,27 +133,7 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                 <details className="my-3">
                     <summary>Connect to this server</summary>
                     <div className="stack my-3 wrap-anywhere">
-                        {profile.protocols.webdav && (
-                            <WebDAVConnection root={profile.protocols.webdav} drives={drives} />
-                        )}
-                        {profile.protocols.sftp && (
-                            <div className="stack">
-                                <div>
-                                    SFTP listener <code>{profile.protocols.sftp}</code>
-                                    <small>
-                                        Sign in as <b>lunaris</b> with an app password. Check the server host
-                                        key before connecting.
-                                    </small>
-                                    <code>{profile.protocols.fingerprint}</code>
-                                </div>
-                                {drives.map((v) => (
-                                    <div key={v.ID}>
-                                        <strong>{v.Name}</strong>
-                                        <small>{v.ID}</small>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
+                        <DriveConnection protocols={profile.protocols} drives={drives} />
                     </div>
                 </details>
             )}
@@ -184,37 +180,32 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
             ))}
             {secret ? (
                 <div className="stack my-4" ref={fadeIn}>
-                    <label>
-                        App password
-                        <input
-                            ref={field}
-                            readOnly
-                            autoComplete="off"
+                    <div className="flex flex-wrap items-end gap-2">
+                        <label className="min-w-0 flex-1">
+                            App password
+                            <input
+                                ref={field}
+                                readOnly
+                                autoComplete="off"
+                                value={secret.password}
+                                onFocus={(e) => e.target.select()}
+                            />
+                        </label>
+                        <CopyButton
                             value={secret.password}
-                            onFocus={(e) => e.target.select()}
-                        />
-                    </label>
-                    <small role="status">
-                        {status || 'Save this password now. It will only be shown once.'}
-                    </small>
-                    <div className="flex gap-2 flex-wrap">
-                        <Button
-                            tone="secondary"
-                            onClick={async () => {
-                                try {
-                                    await navigator.clipboard.writeText(secret.password);
-                                    notify('Password copied');
-                                } catch {
-                                    field.current?.select();
-                                    notify('Copy the selected password manually.');
-                                }
+                            label="Copy password"
+                            confirmation="Password copied"
+                            manual={() => {
+                                field.current?.focus();
+                                field.current?.select();
+                                return 'Copy the selected password manually.';
                             }}
-                        >
-                            <Copy />
-                            Copy password
-                        </Button>
-                        <Button onClick={() => setSecret(undefined)}>Done</Button>
+                        />
                     </div>
+                    <small>Save this password now. It will only be shown once.</small>
+                    <Button className="justify-self-start" onClick={() => setSecret(undefined)}>
+                        Done
+                    </Button>
                 </div>
             ) : (
                 <details className="app-password-create py-4" ref={fadeIn}>
@@ -229,7 +220,6 @@ export function AppPasswords({ profile, revision }: { profile: Profile; revision
                             if (busy) return;
                             const form = new FormData(e.currentTarget);
                             save(true);
-                            notify('');
                             fail('');
                             try {
                                 const result = await api<Credential>('/devices', {

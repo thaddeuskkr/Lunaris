@@ -258,6 +258,14 @@
 .photo-colours button:enabled:hover .colour-dot {
     transform: scale(1.1);
 }
+.photo-colours [aria-pressed='false'] .colour-dot {
+    outline: 1.5px solid transparent;
+    outline-offset: 2px;
+}
+.photo-colours [aria-pressed='false'] .colour-dot svg {
+    scale: 0.7;
+    opacity: 0;
+}
 .photo-colours [aria-pressed='true'] .colour-dot {
     outline: 1.5px solid var(--ink);
     outline-offset: 2px;
@@ -275,6 +283,7 @@
     color: var(--link);
 }
 .custom-tags {
+    position: relative;
     flex-wrap: wrap;
 }
 .custom-tags :is(button, span) {

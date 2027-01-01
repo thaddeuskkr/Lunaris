@@ -12,6 +12,8 @@ import (
 
 type protocolConfig struct {
 	dav         bool
+	reserved    map[string]bool
+	drives      mountDrives
 	locksMu     sync.RWMutex
 	locks       davLocks
 	writers     chan struct{}
@@ -21,7 +23,7 @@ type protocolConfig struct {
 	fingerprint string
 }
 
-func (s *Server) startProtocols() {
+func (s *Server) startProtocols(ui fs.FS, workspacePaths []string) {
 	s.protocols.writers = make(chan struct{}, 24)
 	s.protocols.listings = make(chan struct{}, 6)
 
@@ -35,7 +37,13 @@ func (s *Server) startProtocols() {
 		}
 		s.protocols.dav = true
 	}
-	if addr := os.Getenv("LUNARIS_SFTP_LISTEN"); addr != "" {
+	addr := os.Getenv("LUNARIS_SFTP_LISTEN")
+	if s.protocols.dav || addr != "" {
+		// Keep the same drive paths even if the other protocol is enabled later.
+		s.protocols.reserved = reservedMountNames(ui, workspacePaths)
+		s.refreshMountDrives()
+	}
+	if addr != "" {
 		s.startSFTP(addr)
 	}
 }
@@ -98,11 +106,12 @@ func (m mount) access(u user, vid, p string, rights int) volume {
 // Return only metadata visible to a mounted client. Never forward the host's
 // uid, gid, mode, device number, inode or storage path.
 type mountInfo struct {
-	name  string
-	mode  fs.FileMode
-	size  int64
-	mtime time.Time
-	etag  string
+	name    string
+	driveID string // Internal identity for permission checks on an open directory.
+	mode    fs.FileMode
+	size    int64
+	mtime   time.Time
+	etag    string
 }
 
 func (i mountInfo) Name() string       { return i.name }
@@ -112,10 +121,10 @@ func (i mountInfo) ModTime() time.Time { return i.mtime }
 func (i mountInfo) IsDir() bool        { return i.mode.IsDir() }
 func (i mountInfo) Sys() any           { return nil }
 
-func mountStat(v volume, p string, info fs.FileInfo) mountInfo {
-	i := mountInfo{name: info.Name(), mtime: info.ModTime()}
+func (drives mountDrives) stat(v volume, p string, info fs.FileInfo) mountInfo {
+	i := mountInfo{name: info.Name(), mtime: info.ModTime(), driveID: v.ID}
 	if p == "" {
-		i.name = v.ID
+		i.name = drives.name(v.ID)
 	}
 	if info.IsDir() {
 		i.mode = fs.ModeDir | 0500
@@ -133,21 +142,22 @@ func mountStat(v volume, p string, info fs.FileInfo) mountInfo {
 }
 
 func (m mount) list(ctx context.Context, name string, children bool) (info mountInfo, list []os.FileInfo) {
-	vid, p := mountPath(name)
+	drive, p := mountPath(name)
 	m.withUser(ctx, false, func(u user) {
-		if vid == "" {
+		drives := m.s.mountDrives(u)
+		if drive == "" {
 			info = mountInfo{name: "/", mode: fs.ModeDir | 0500, mtime: time.Unix(0, 0)}
 			if children {
 				for _, v := range m.s.volumes(u) {
 					if v.Rights&List != 0 && v.permits("", List) {
-						list = append(list, mountStat(v, "", v.inspect("", false)))
+						list = append(list, drives.stat(v, "", v.inspect("", false)))
 					}
 				}
 			}
 			return
 		}
-		v := m.access(u, vid, p, List)
-		info = mountStat(v, p, v.inspect(p, false))
+		v := m.access(u, drives.id(drive), p, List)
+		info = drives.stat(v, p, v.inspect(p, false))
 		if !children || !info.IsDir() {
 			return
 		}
@@ -156,7 +166,7 @@ func (m mount) list(ctx context.Context, name string, children bool) (info mount
 				return
 			}
 			require(len(list) < 100000, 507, "Too many entries for a mounted folder")
-			list = append(list, mountStat(v, child, st))
+			list = append(list, drives.stat(v, child, st))
 		})
 	})
 	return
@@ -172,10 +182,11 @@ type mountReader struct {
 }
 
 func (m mount) open(ctx context.Context, name string) *mountReader {
-	vid, p := mountPath(name)
-	r := &mountReader{mount: m, ctx: ctx, vid: vid, p: p}
+	drive, p := mountPath(name)
+	r := &mountReader{mount: m, ctx: ctx, p: p}
 	m.withUser(ctx, false, func(u user) {
-		v := m.access(u, vid, p, Read)
+		r.vid = m.s.mountDrives(u).id(drive)
+		v := m.access(u, r.vid, p, Read)
 		r.info = v.inspect(p, false)
 		require(r.info.Mode().IsRegular(), 409, "Select a file")
 		f, err := v.Root.Open(p)
@@ -208,9 +219,11 @@ func (r *mountReader) readAt(b []byte, off int64) (int, error) {
 }
 
 func (m mount) mutate(ctx context.Context, op, name, target string, d *davRequest) (replaced bool) {
-	vid, p := mountPath(name)
+	drive, p := mountPath(name)
 	require(p != "", 403, "Select an item")
 	m.withUser(ctx, true, func(u user) {
+		drives := m.s.mountDrives(u)
+		vid := drives.id(drive)
 		rights := map[string]int{"mkdir": Write, "move": Move | Write, "copy": Read | Write, "delete": Delete, "remove": Delete, "rmdir": Delete}[op]
 		require(rights != 0, 405, "Unsupported operation")
 		v := m.access(u, vid, p, rights)
@@ -238,8 +251,8 @@ func (m mount) mutate(ctx context.Context, op, name, target string, d *davReques
 		case "mkdir":
 			require(v.inspect(parent(p), false).IsDir(), 409, "Missing parent")
 		case "move", "copy":
-			id, to := mountPath(target)
-			require(id == vid && to != "", 403, "Choose a path on the same drive")
+			destDrive, to := mountPath(target)
+			require(drives.id(destDrive) == vid && to != "", 403, "Choose a path on the same drive")
 			require(v.permits(to, List|Write), 403, "Permission denied")
 			require(v.inspect(parent(to), false).IsDir(), 409, "Missing parent")
 			m.s.requireDAVToken(davKey(vid, to), accepted)

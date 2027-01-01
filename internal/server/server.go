@@ -364,8 +364,9 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 	s.mux.Handle("/api/", http.NotFoundHandler())
 	s.mux.Handle("GET /settings/appearance", http.RedirectHandler("/settings/account", http.StatusFound))
 	// Only known workspace routes serve the SPA. Admin data stays behind the authenticated API.
-	for _, path := range []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/shared", "/shared/{id}", "/download/{id}", "/settings", "/settings/account", "/settings/browsing", "/settings/private-files", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
-		"/admin/email", "/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"} {
+	workspacePaths := []string{"/{$}", "/item/{id}", "/drive/{id}", "/s/{token}", "/shared", "/shared/{id}", "/download/{id}", "/settings", "/settings/account", "/settings/browsing", "/settings/private-files", "/settings/sharing", "/settings/transfers", "/settings/shortcuts", "/transfers", "/recent", "/collections/{id}", "/favourites", "/history", "/admin", "/admin/users", "/admin/groups", "/admin/volumes",
+		"/admin/email", "/admin/overview", "/admin/audit", "/admin/settings", "/admin/appearance", "/admin/branding", "/admin/sign-in", "/admin/server"}
+	for _, path := range workspacePaths {
 		s.mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			u := s.current(r)
 			if strings.HasPrefix(r.URL.Path, "/download/") && u.ID != "" {
@@ -380,14 +381,14 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 			serveApp(w, ui, s.settings.Load().Appearance, theme)
 		})
 	}
-	s.mux.Handle("/", http.FileServerFS(ui))
+	s.mux.Handle("/", staticUI(ui))
 	// Recovered jobs and expiry must see the same locks as live clients.
 	s.loadDAVLocks()
 	s.recoverFileChanges()
 	s.startEventHook()
 	s.startIndex()
 	s.startTasks()
-	s.startProtocols()
+	s.startProtocols(ui, workspacePaths)
 	s.wg.Go(func() {
 		for {
 			s.sweep()
@@ -504,7 +505,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mux.ServeHTTP(w, r)
 		return
 	}
-	dav := s.protocols.dav && davRoute(r)
+	dav := s.protocols.dav && s.davRoute(r)
 	if dav {
 		r.Pattern = "webdav"
 	}

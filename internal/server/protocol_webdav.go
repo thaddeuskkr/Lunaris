@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"encoding/hex"
 	"encoding/xml"
 	"io"
 	"io/fs"
@@ -17,26 +16,6 @@ import (
 
 func loopback(host string) bool {
 	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
-}
-
-// The site and the DAV collection share /. Only the collection methods at
-// the root and the drive ID namespace belong to DAV. Never route an API or
-// asset request by its Authorization header or user agent.
-func davRoute(r *http.Request) bool {
-	if r.URL.Path == "/" {
-		switch r.Method {
-		case "OPTIONS", "PROPFIND", "PROPPATCH", "LOCK", "UNLOCK", "MKCOL", "COPY", "MOVE", "PUT", "DELETE":
-			return true
-		}
-		return false
-	}
-	// Shared and private drives both use token() IDs.
-	id, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if len(id) != 48 {
-		return false
-	}
-	_, err := hex.DecodeString(id)
-	return err == nil
 }
 
 func davName(p string) string {
@@ -97,9 +76,19 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "OPTIONS, PROPFIND, HEAD, GET, PUT, MKCOL, COPY, MOVE, DELETE, LOCK, UNLOCK")
 	}
 	name := davName(r.URL.Path)
+	d := parseDAVRequest(r, name)
+	// A capability probe must not reveal a drive outside this password's scope.
+	if r.Method == "OPTIONS" && len(d.lists) == 0 {
+		w.WriteHeader(200)
+		return
+	}
+	drives := s.davPaths(account.ID)
+	name = drives.resolve(name)
 	m := mount{s, secret}
 	ctx := r.Context()
-	d := parseDAVRequest(r, name)
+	for i := range d.lists {
+		d.lists[i].name = drives.resolve(d.lists[i].name)
+	}
 	if len(d.lists) > 0 && (r.Method == "GET" || r.Method == "HEAD" || r.Method == "PROPFIND" || r.Method == "OPTIONS") {
 		vid, p := mountPath(name)
 		m.withUser(ctx, true, func(u user) {
@@ -148,7 +137,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		target := ""
 		if r.Method == "MOVE" || r.Method == "COPY" {
 			require(len(r.Header.Values("Destination")) == 1, 400, "Supply one destination")
-			target = davResource(r, r.Header.Get("Destination"))
+			target = drives.resolve(davResource(r, r.Header.Get("Destination")))
 		}
 		if r.Method == "MKCOL" {
 			require(r.ContentLength == 0, 415, "Collection properties are unsupported")
@@ -193,6 +182,7 @@ type davProps struct {
 type davQuery struct {
 	locks   davLocks
 	device  string
+	vid     string
 	XMLName xml.Name  `xml:"DAV: propfind"`
 	All     *struct{} `xml:"DAV: allprop"`
 	Names   *struct{} `xml:"DAV: propname"`
@@ -260,9 +250,9 @@ func (q davQuery) response(name string, info mountInfo) davResponse {
 				}
 			case "lockdiscovery":
 				if !info.IsDir() && len(q.locks) != 0 {
-					vid, p := mountPath(name)
-					if l, ok := q.locks[davKey(vid, p)]; ok {
-						item.Discovery = l.active(q.device, time.Until(l.until))
+					drive, p := mountPath(name)
+					if l, ok := q.locks[davKey(q.vid, p)]; ok {
+						item.Discovery = l.active(q.device, time.Until(l.until), drive)
 					}
 				}
 			default:
@@ -326,6 +316,7 @@ func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device str
 		fail(503, "Too many active listings")
 	}
 	info, children := m.list(r.Context(), name, depth != "0")
+	q.vid = info.driveID
 	if discover && q.Names == nil && (!info.IsDir() || len(children) > 0) {
 		q.locks = m.s.listDAVLocks(name, info.IsDir())
 	}
@@ -333,11 +324,11 @@ func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device str
 	w.WriteHeader(207)
 	enc := xml.NewEncoder(w)
 	root := xml.StartElement{Name: xml.Name{Space: "DAV:", Local: "multistatus"}}
-	if enc.EncodeToken(root) != nil || enc.Encode(q.response(name, info)) != nil {
+	if enc.EncodeToken(root) != nil || enc.Encode(q.response(r.URL.Path, info)) != nil {
 		return
 	}
 	for _, child := range children {
-		if enc.Encode(q.response(path.Join(name, child.Name()), child.(mountInfo))) != nil {
+		if enc.Encode(q.response(path.Join(r.URL.Path, child.Name()), child.(mountInfo))) != nil {
 			return
 		}
 	}

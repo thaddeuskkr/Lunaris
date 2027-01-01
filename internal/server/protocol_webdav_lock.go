@@ -234,11 +234,12 @@ type davDiscovery struct {
 	Active  *davActiveLock `xml:"lockdiscovery>activelock"`
 }
 
-func (l davLock) active(device string, remaining time.Duration) *davActiveLock {
+func (l davLock) active(device string, remaining time.Duration, drive string) *davActiveLock {
 	if remaining <= 0 {
 		return nil
 	}
-	root := url.URL{Path: l.name}
+	_, p := mountPath(l.name)
+	root := url.URL{Path: "/" + drive + "/" + p}
 	seconds := int((remaining + time.Second - 1) / time.Second)
 	out := &davActiveLock{Depth: l.depth, Timeout: "Second-" + strconv.Itoa(seconds), Root: davHref{root.EscapedPath()}}
 	if device == l.device {
@@ -348,7 +349,8 @@ func (m mount) lockDAV(w http.ResponseWriter, r *http.Request, name string, d *d
 		}
 		l.until = at.Add(timeout)
 		m.s.setDAVLock(key, l)
-		result = l.active(u.device.id, timeout)
+		drive, _ := mountPath(r.URL.Path)
+		result = l.active(u.device.id, timeout, drive)
 	})
 	if status == http.StatusNoContent {
 		w.WriteHeader(status)

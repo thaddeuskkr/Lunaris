@@ -117,6 +117,7 @@ func (s *Server) changeVolume(in volumeChange) string {
 	require(s.rootsMu.TryLock(), 409, "Storage is busy. Try again after current file requests finish.")
 	defer s.rootsMu.Unlock()
 	require(s.moving.Load() == nil, 409, "Private storage is being moved.")
+	defer s.refreshMountDrives()
 	defer s.refreshIndex("")
 	s.mu.Lock()
 	defer s.mu.Unlock()

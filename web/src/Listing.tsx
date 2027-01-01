@@ -46,6 +46,7 @@ export function WindowedRows({
     children,
     windowed,
     freeze,
+    editingID,
     hidden,
 }: {
     root: Root;
@@ -53,9 +54,19 @@ export function WindowedRows({
     children: RenderRow;
     windowed: boolean;
     freeze: boolean;
+    editingID?: string;
     hidden: boolean;
 }) {
     const [view, set] = useState({ start: 0, end: 1, cols: 1, gap: 0, stride: 56 });
+    // A keyboard or toolbar rename can target a selected item that scrolled
+    // out of the window. Mount its row before the editor takes focus.
+    useLayoutEffect(() => {
+        if (!windowed || !editingID) return;
+        const index = items.findIndex((item) => item.ID === editingID);
+        if (index < 0 || (index >= view.start && index < view.end)) return;
+        const start = Math.floor(index / view.cols) * view.cols;
+        set({ ...view, start, end: start + view.end - view.start });
+    }, [windowed, editingID, items, view]);
     const trackRow = useRef<() => void>(undefined);
     const afterLayout = useRef<() => void>(undefined);
     useLayoutEffect(() => {
@@ -159,6 +170,31 @@ export function WindowedRows({
             {spacer(items.length - end)}
         </>
     );
+}
+
+// Parent layout effects can run while the initial spacer still uses the
+// estimated row height. Retry a clamped offset after the measured layout commits.
+export function restoreListingScroll(el: HTMLElement, top: number) {
+    el.scrollTop = top;
+    const actual = el.scrollTop;
+    if (actual < top && el.dataset.windowed) {
+        queueMicrotask(() => {
+            if (el.isConnected && el.scrollTop === actual) el.scrollTop = top;
+        });
+    }
+}
+
+// Selection by marking should reveal the first match even if it is outside
+// the mounted window. It must not steal focus from the selection controls.
+export function revealRow(el: HTMLElement, index: number) {
+    if (index < 0) return;
+    const row = el.querySelector<HTMLElement>('[data-file-index="' + index + '"]');
+    if (row) return row.scrollIntoView({ block: 'nearest' });
+    if (!el.dataset.windowed) return;
+    const { cols, stride, gap } = layout(el);
+    const top = Math.floor(index / cols) * stride;
+    const padding = parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0;
+    el.scrollTop = top < el.scrollTop ? top : top + stride - gap - el.clientHeight + padding;
 }
 
 export function focusRow(el: HTMLElement | null, index: number, selector = '.filename', preserve = false) {

@@ -12,10 +12,19 @@ import {
     type Workspace,
 } from './navigation';
 import './settings.css';
-import { Progress, Button, Select, Icon, LoadError, PasswordInput, passwordRequirements } from './controls';
+import {
+    Progress,
+    Button,
+    CopyButton,
+    ResultButton,
+    Select,
+    Icon,
+    LoadError,
+    PasswordInput,
+    passwordRequirements,
+} from './controls';
 import { useState, useEffect, useLayoutEffect, useRef, type FormEvent } from 'react';
 import {
-    Copy,
     ExternalLink,
     Upload,
     ArrowRight,
@@ -129,33 +138,28 @@ function providerProblem(value: Identity): [string, string] | undefined {
 }
 
 function CallbackURL({ callback }: { callback: string }) {
-    const [notice, setNotice] = useState('');
     const code = useRef<HTMLElement>(null);
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(callback);
-            setNotice('Callback URL copied');
-        } catch {
-            const selection = window.getSelection();
-            if (code.current && selection) {
-                code.current.focus();
-                selection.selectAllChildren(code.current);
-                setNotice('Clipboard unavailable. Use Copy on the selected URL.');
-            } else setNotice('Clipboard unavailable. Select and copy the full URL above.');
-        }
-    }
     return (
         <div className="callback-url">
             <p>Register this URL with your provider. Each domain has its own callback URL.</p>
-            <code ref={code} tabIndex={0}>
-                {callback}
-            </code>
-            <div className="flex flex-wrap items-center gap-2">
-                <Button tone="secondary" compact onClick={copy}>
-                    <Copy />
-                    Copy callback URL
-                </Button>
-                <span role="status">{notice}</span>
+            <div className="flex max-w-full flex-wrap items-center gap-2">
+                <code ref={code} tabIndex={0} className="min-w-0 flex-1">
+                    {callback}
+                </code>
+                <CopyButton
+                    compact
+                    value={callback}
+                    label="Copy callback URL"
+                    confirmation="Callback URL copied"
+                    manual={() => {
+                        const selection = window.getSelection();
+                        if (!code.current || !selection)
+                            return 'Clipboard unavailable. Select and copy the full URL above.';
+                        code.current.focus();
+                        selection.selectAllChildren(code.current);
+                        return 'Clipboard unavailable. Use Copy on the selected URL.';
+                    }}
+                />
             </div>
         </div>
     );
@@ -1431,18 +1435,13 @@ function ThumbnailCache({
                     <div className="cache-usage">
                         <div className="between">
                             <span>{usage}</span>
-                            {notice && !status.entries ? (
-                                <small role="status">{notice}</small>
-                            ) : (
-                                <small>
-                                    {thumbnails.toLocaleString()}{' '}
-                                    {thumbnails === 1 ? 'thumbnail' : 'thumbnails'}
-                                    {raw > 0 &&
-                                        ' · ' +
-                                            raw.toLocaleString() +
-                                            (raw === 1 ? ' RAW preview' : ' RAW previews')}
-                                </small>
-                            )}
+                            <small>
+                                {thumbnails.toLocaleString()} {thumbnails === 1 ? 'thumbnail' : 'thumbnails'}
+                                {raw > 0 &&
+                                    ' · ' +
+                                        raw.toLocaleString() +
+                                        (raw === 1 ? ' RAW preview' : ' RAW previews')}
+                            </small>
                         </div>
                         {status.limit > 0 && (
                             <Progress
@@ -1477,13 +1476,14 @@ function ThumbnailCache({
                             onChange={(event) => change(event.target.valueAsNumber)}
                         />
                     </label>
-                    <Button
+                    <ResultButton
+                        label="Clear cache"
+                        result="Cleared"
+                        notice={status?.available && !status.entries ? notice : ''}
                         tone="secondary"
                         onClick={confirmClear}
                         disabled={!status?.available || !status.entries || clearing || running || !!failed}
-                    >
-                        Clear cache
-                    </Button>
+                    />
                 </div>
                 <small id="cache-help" role={error ? 'alert' : undefined}>
                     {error || 'Set to 0 to pause caching and keep existing thumbnails.'}

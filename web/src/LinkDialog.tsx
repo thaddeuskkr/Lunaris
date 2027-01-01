@@ -1,8 +1,8 @@
-import { Check, Copy } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Button } from './controls';
+import { useCopy } from './clipboard';
+import { Button, CopyIcon } from './controls';
 import { useDialog } from './DialogLayer';
 import { FileLabel } from './FileLabel';
 import { fadeIn, useTabIndicator } from './motion';
@@ -65,9 +65,16 @@ export function CopyField({
     const address = direct && downloadUrl ? downloadUrl : href;
     const indicator = useTabIndicator(direct);
     const field = useRef<HTMLInputElement>(null);
-    const [status, setStatus] = useState<'copied' | 'manual'>();
+    const { copy, copied, fallback } = useCopy(
+        address,
+        () => {
+            field.current?.focus();
+            field.current?.select();
+            return 'Select and copy the address.';
+        },
+        saved,
+    );
     const created = !!saved;
-    const copied = status === 'copied';
     const action = direct ? 'Copy download link' : 'Copy link';
     useLayoutEffect(() => {
         if (!created || !field.current) return;
@@ -75,28 +82,6 @@ export function CopyField({
         if (dialog) dialog.scrollTop = 0;
         field.current.focus({ preventScroll: true });
     }, [created]);
-    useEffect(() => {
-        if (!copied) return;
-        const timer = window.setTimeout(() => setStatus(undefined), 2200);
-        return () => clearTimeout(timer);
-    }, [copied]);
-    function choose(next: boolean) {
-        if (next === direct) return;
-        setStatus(undefined);
-        selectDirect(next);
-    }
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(address);
-            saved?.();
-            if (field.current?.value === address) setStatus('copied');
-        } catch {
-            if (field.current?.value !== address) return;
-            field.current.focus();
-            field.current.select();
-            setStatus('manual');
-        }
-    }
     return (
         <>
             {downloadUrl && (
@@ -106,10 +91,10 @@ export function CopyField({
                     aria-label="Link destination"
                     className="editor-switch link-destination"
                 >
-                    <button type="button" aria-pressed={!direct} onClick={() => choose(false)}>
+                    <button type="button" aria-pressed={!direct} onClick={() => selectDirect(false)}>
                         Share page
                     </button>
-                    <button type="button" aria-pressed={direct} onClick={() => choose(true)}>
+                    <button type="button" aria-pressed={direct} onClick={() => selectDirect(true)}>
                         Direct download
                     </button>
                 </div>
@@ -126,11 +111,9 @@ export function CopyField({
                     if (field.selectionStart === 0 && field.selectionEnd === address.length) saved?.();
                 }}
             />
-            {(downloadUrl || status === 'manual') && (
+            {(downloadUrl || fallback) && (
                 <small className="link-hint" role="status">
-                    {status === 'manual'
-                        ? 'Select and copy the address.'
-                        : 'Both links have the same permissions.'}
+                    {fallback || 'Both links have the same permissions.'}
                     {downloadUrl && protectedLink && ' Apps must unlock the link first.'}
                 </small>
             )}
@@ -152,12 +135,8 @@ export function CopyField({
                     Done
                 </Button>
                 <Button onClick={copy} aria-label={action}>
-                    <span
-                        key={copied ? 'copied' : 'copy'}
-                        ref={fadeIn}
-                        className="flex items-center justify-center gap-2"
-                    >
-                        {copied ? <Check /> : <Copy />}
+                    <CopyIcon copied={copied} />
+                    <span key={copied ? 'copied' : 'copy'} ref={fadeIn}>
                         {copied ? 'Copied' : action}
                     </span>
                 </Button>

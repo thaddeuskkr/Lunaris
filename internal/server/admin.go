@@ -23,6 +23,8 @@ type volume struct {
 	Quota         int64
 	Personal      bool
 	Rights        int
+	WebDAVPath    string           `json:",omitempty"`
+	SFTPPath      string           `json:",omitempty"`
 	HasHistory    bool             `json:",omitempty"`
 	Retention     int              `json:",omitempty"`
 	RulesRevision int              `json:",omitempty"`

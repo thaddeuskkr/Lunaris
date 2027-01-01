@@ -35,12 +35,18 @@ await exercise('photo-selection', async ({ p, url, vid, storage, api, shot }) =>
     await shot(p, 'desktop');
     await option('All items').click();
     await bar.getByText('207 selected', { exact: true }).waitFor();
-    assert.equal(await p.locator('.entry.chosen').count(), 200);
+    await p.locator('.listing[data-loaded="200"] .entry.chosen').first().waitFor();
+    assert.equal(await p.locator('.listing .entry:not(.chosen)').count(), 0);
+    assert(await p.getByRole('checkbox', { name: 'Select loaded items' }).isChecked());
     await button('Clear selection').click();
     await open();
     await option('Summer').click();
     await bar.getByText('203 selected', { exact: true }).waitFor();
-    assert.equal(await p.locator('.entry.chosen').count(), 199);
+    assert.equal(await p.locator('.listing .entry:not(.chosen)').count(), 1);
+    assert.equal(
+        await p.locator('.listing .entry:not(.chosen) .filename').getAttribute('aria-label'),
+        'More',
+    );
     await bar.getByText(/4 outside this page/).waitFor();
     await button('Grid view').click();
     await open();
@@ -88,7 +94,12 @@ await exercise('photo-selection', async ({ p, url, vid, storage, api, shot }) =>
     await bar.locator('.selection-origin').getByText('Picked').waitFor();
     await shot(p, 'picked');
     await p.locator('.listing').evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 320));
-    await p.waitForFunction(() => document.querySelectorAll('.entry.chosen').length === 203);
+    await p.locator('.listing[data-loaded="207"]').waitFor();
+    await p.locator('.listing').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await p.locator('[data-file-index="206"]').waitFor();
+    await bar.getByText('203 selected', { exact: true }).waitFor();
+    assert.equal(await p.locator('.listing .entry:not(.chosen)').count(), 3);
+    assert.equal(await bar.getByText(/outside this page/).count(), 0);
     await button('Clear selection').click();
     await p.setViewportSize({ width: 382, height: 580 });
     await shot(p, 'narrow');

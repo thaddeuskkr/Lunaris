@@ -1,5 +1,5 @@
 import { mergePages, reconcileSelection, useFileSelection } from './fileSelection';
-import { useBand, focusRow, useFolderWatch } from './Listing';
+import { useBand, focusRow, restoreListingScroll, useFolderWatch } from './Listing';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type RefObject } from 'react';
 import {
     ArrowLeftRight,
@@ -36,7 +36,8 @@ import { createPlaylist } from './Media';
 import {
     NameEditor,
     type Edit,
-    FileCells,
+    FileEntry,
+    useRowActions,
     FileRows,
     useSortedListing,
     SelectionBar,
@@ -337,7 +338,7 @@ export function SecondPane({
     useLayoutEffect(() => {
         if (!page || restore.current === undefined || !listing.current) return;
         const el = listing.current;
-        el.scrollTop = restore.current;
+        restoreListingScroll(el, restore.current);
         restore.current = undefined;
         if (
             restoreFocus.current &&
@@ -422,6 +423,31 @@ export function SecondPane({
             />
         );
     }
+    const rowActions = useRowActions({
+        mark,
+        choose: targetForMenu,
+        context,
+        focus(file) {
+            focused.current = file.ID;
+        },
+        open(file, target) {
+            if (file.Dir) go(file.Path);
+            else if ((file.Rights ?? rights) & 2) preview(file, target);
+            else {
+                select([file]);
+                detailsFor([file], target);
+            }
+        },
+        dragStart(e, file, picked) {
+            drag.current = { volume: id, paths: picked ? chosen.map((x) => x.Path) : [file.Path] };
+            e.dataTransfer.setData('application/x-lunaris', 'selection');
+            if (!picked) select([file]);
+        },
+        dragEnd() {
+            drag.current = null;
+            over(undefined);
+        },
+    });
     const selectionName =
         chosen.length > 1
             ? chosen.length + ' selected items'
@@ -747,80 +773,37 @@ export function SecondPane({
                     hidden={false}
                     windowed={windowed}
                     freeze={!!editing}
+                    editingID={editing?.op === 'rename' ? editing.item.ID : undefined}
                 >
                     {(f, i) => {
                         if (editing?.op === 'rename' && editing.item.ID === f.ID) return editor(editing);
                         const picked = selected.has(f.ID);
                         return (
-                            <div
+                            <FileEntry
                                 key={f.ID}
-                                data-file-index={i}
-                                className={'row entry ' + (picked ? 'chosen' : '')}
-                                data-destination={f.Dir ? f.Path : undefined}
-                                data-drop={hover?.path === f.Path || undefined}
-                                onFocus={() => {
-                                    focused.current = f.ID;
-                                }}
+                                pane="second"
+                                item={f}
+                                index={i}
+                                chosen={picked}
+                                actions={rowActions}
+                                trigger={trigger}
+                                hints={hints}
+                                destination={f.Dir ? f.Path : undefined}
+                                hovered={hover?.path === f.Path}
                                 draggable={!!((picked ? mask : (f.Rights ?? rights)) & (2 | 32))}
-                                onDragStart={(e) => {
-                                    drag.current = {
-                                        volume: id,
-                                        paths: picked ? chosen.map((x) => x.Path) : [f.Path],
-                                    };
-                                    e.dataTransfer.setData('application/x-lunaris', 'selection');
-                                    if (!picked) select([f]);
-                                }}
-                                onDragEnd={() => {
-                                    drag.current = null;
-                                    over(undefined);
-                                }}
-                                onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    context('item', e, targetForMenu(f));
-                                }}
-                                onClick={(e) => {
-                                    const target = (e.target as Element).closest<HTMLElement>('.filename');
-                                    if (!target || e.shiftKey || e.metaKey || e.ctrlKey)
-                                        return mark(f, i, e.shiftKey);
-                                    if (f.Dir) go(f.Path);
-                                    else if ((f.Rights ?? rights) & 2) preview(f, target);
-                                    else {
-                                        select([f]);
-                                        detailsFor([f], target);
-                                    }
-                                }}
-                            >
-                                <input
-                                    type="checkbox"
-                                    checked={picked}
-                                    aria-label={'Select ' + f.Path}
-                                    onChange={() => {}}
-                                />
-                                <FileCells
-                                    item={f}
-                                    read={!!((f.Rights ?? rights) & 2)}
-                                    grid={grid}
-                                    hint={hints.get(f.Name)}
-                                    search={!!q || !!filters}
-                                    captureSort={sort === 'captured'}
-                                    access={access[f.Path]}
-                                />
-                                <button
-                                    className="more"
-                                    aria-label={
-                                        'Actions for ' +
-                                        (picked && chosen.length > 1
-                                            ? selectionName
-                                            : q || filters
-                                              ? f.Path
-                                              : f.Name)
-                                    }
-                                    {...trigger('item', f.ID, () => targetForMenu(f))}
-                                >
-                                    <Ellipsis />
-                                </button>
-                            </div>
+                                read={!!((f.Rights ?? rights) & 2)}
+                                grid={grid}
+                                search={!!q || !!filters}
+                                captureSort={sort === 'captured'}
+                                access={access[f.Path]}
+                                actionName={
+                                    picked && chosen.length > 1
+                                        ? selectionName
+                                        : q || filters
+                                          ? f.Path
+                                          : f.Name
+                                }
+                            />
                         );
                     }}
                 </FileRows>

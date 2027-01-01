@@ -10,6 +10,7 @@ import { createServer } from 'node:net';
 import { mkdtemp, mkdir, writeFile, rm, readFile, stat } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import assert from 'node:assert/strict';
+import { scrollToEntry } from './testserver.mjs';
 const temp = await mkdtemp(join(tmpdir(), 'lunaris-e2e-'));
 const pw = randomBytes(24).toString('hex');
 const socket = createServer().listen(0, '127.0.0.1');
@@ -925,13 +926,22 @@ async function checkSelectionSafety(p) {
     await sort.click();
     await bar.getByText(/25 outside this page/).waitFor();
     await (await firstPageStatus).finished();
-    assert.equal(await p.locator('.entry.chosen').count(), 175);
+    // The 25 outside the loaded 200 leave 175 selected in this page.
+    await bar.getByText('200 selected', { exact: true }).waitFor();
+    await p.locator('.listing[data-loaded="200"]').waitFor();
+    await p.locator('.listing [data-file-index="0"]:not(.chosen)').waitFor();
+    await scrollToEntry(p.locator('.listing'), 25);
+    await p.locator('.listing [data-file-index="24"]:not(.chosen)').waitFor();
+    await p.locator('.listing [data-file-index="25"].chosen').waitFor();
     await screenshot(p, 'sorted');
     const additionalStatus = p.waitForRequest('**/shares/status');
     await p.locator('.listing').evaluate((el) => (el.scrollTop = el.scrollHeight - el.clientHeight - 320));
     assert.equal((await additionalStatus).postDataJSON().paths.length, 25);
     await p.getByRole('button', { name: 'Load more' }).waitFor({ state: 'hidden' });
-    await p.waitForFunction(() => document.querySelectorAll('.entry.chosen').length === 200);
+    await p.locator('.listing[data-loaded="225"]').waitFor();
+    await p.locator('.listing').evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await p.locator('.listing [data-file-index="224"].chosen').waitFor();
+    assert.equal(await bar.getByText(/outside this page/).count(), 0);
     await bar.getByText('200 selected', { exact: true }).waitFor();
     await p.getByLabel('Clear selection').click();
     await search.fill(name);
@@ -987,13 +997,23 @@ async function checkViewerPaging(p) {
         await writeFile(join(dir, 'sample-' + String(i).padStart(3, '0') + '.bin'), '');
     await writeFile(join(dir, 'sample-image.png'), await p.locator('.brand img').screenshot());
     await writeFile(join(dir, 'sample-text.txt'), 'A sample line of text.\n'.repeat(15000));
+    const showImage = async () => {
+        // Sorting back can restore the end of the previous window.
+        await p
+            .locator('.listing:not([inert])[data-windowed] .filename', { hasText: 'sample-' })
+            .first()
+            .waitFor();
+        await scrollToEntry(listing, 199);
+        await p.locator('[data-file-index="199"] .filename', { hasText: 'sample-image.png' }).waitFor();
+    };
     await search.fill('sample-');
-    await filename('sample-image.png').waitFor();
+    await showImage();
     await p.locator('.labels button').first().click();
     await filename('sample-text.txt').waitFor();
     await p.locator('.labels button').first().click();
-    await filename('sample-image.png').waitFor();
+    await showImage();
     await search.fill('sample-text');
+    await p.locator('.listing[data-loaded="1"]').waitFor();
     await p.getByLabel('Actions for Music/sample-text.txt').click();
     await p.getByRole('menuitem', { name: 'Show in folder' }).click();
     // Show in folder now resolves the next page automatically and returns keyboard focus.
@@ -1002,6 +1022,7 @@ async function checkViewerPaging(p) {
     await p.goBack();
     await p.getByLabel('Select Music/sample-text.txt').waitFor();
     await search.fill('sample-');
+    await showImage();
     await p.getByLabel('Select Music/sample-image.png').check();
     await p.waitForTimeout(250);
     await listing.evaluate((el) => (el.scrollTop = el.scrollHeight));
@@ -1129,6 +1150,7 @@ async function checkAdminActions(p) {
     await p.getByText('Choose a drive to edit this user’s access.').waitFor();
     await confirm('Revoke sessions');
     await p.getByText('Sessions revoked.').waitFor();
+    await button('Revoke sessions').getByText('Revoked', { exact: true }).waitFor();
     await link('Volumes').click();
     await open('Shared storage');
     await button('Access').click();
@@ -2303,12 +2325,29 @@ async function checkBranding(p) {
         });
     });
     try {
-        await tab('Copy callback URL').click();
-        await p.getByText('Callback URL copied').waitFor();
+        const copy = tab('Copy callback URL');
+        assert.equal(await copy.innerText(), '');
+        assert.equal(await copy.getAttribute('title'), 'Copy callback URL');
+        const [address, icon] = await p
+            .locator('.callback-url :is(code, button)')
+            .evaluateAll((elements) => elements.map((el) => el.getBoundingClientRect().toJSON()));
+        assert(icon.x >= address.x + address.width);
+        assert(Math.abs(icon.y + icon.height / 2 - address.y - address.height / 2) < 1);
+        const height = () => p.locator('.callback-url').evaluate((el) => el.offsetHeight);
+        const before = await height();
+        await copy.click();
+        await copy.locator('[data-state="copied"]').waitFor();
+        await p
+            .locator('.callback-url [role="status"].sr-only')
+            .filter({ hasText: 'Callback URL copied' })
+            .waitFor();
+        assert.equal(await height(), before);
         assert.equal(await p.evaluate(() => window.copiedCallback), callback);
+        await copy.locator('[data-state="copy"]').waitFor({ timeout: 2000 });
         await p.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
-        await tab('Copy callback URL').click();
+        await copy.click();
         await p.getByText(/Clipboard unavailable/).waitFor();
+        assert.equal(await copy.getAttribute('data-success'), null);
         assert.equal(await p.evaluate(() => window.getSelection().toString()), callback);
     } finally {
         await p.evaluate(() => {

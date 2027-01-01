@@ -1,4 +1,6 @@
 import { useDialog, DialogLayer } from './DialogLayer';
+import { useChangeMotion } from './motion';
+import { FoldingBar } from './Reveal';
 
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -65,6 +67,9 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
     const replacement = choices.includes('replace');
     const [applyAll, apply] = useState(false);
     const choice = choices[index];
+    const name = useChangeMotion<HTMLParagraphElement>(index);
+    const versions = useChangeMotion<HTMLDivElement>(index);
+    const explanation = useChangeMotion<HTMLElement>(choice);
     function set(next: string, all = applyAll) {
         choose((values) =>
             values.map((old, i) =>
@@ -126,13 +131,13 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
                                 </Button>
                             </div>
                         )}
-                        <p className="review-name">
+                        <p className="review-name" ref={name}>
                             <bdi>{paths[conflict.index]}</bdi>
                         </p>
                         {conflict.webdavLocked && (
                             <p className="review-warning">The existing file is locked by WebDAV.</p>
                         )}
-                        <div className="file-versions">
+                        <div className="file-versions" ref={versions}>
                             <Metadata label="Incoming" entry={conflict.incoming} />
                             <Metadata
                                 label={conflict.pending ? 'Also selected' : 'Existing'}
@@ -151,7 +156,7 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
                                 </Button>
                             ))}
                         </div>
-                        <small className="muted mt-2">
+                        <small className="muted mt-2" ref={explanation}>
                             {choice === 'keep'
                                 ? 'Add a number to the incoming name.'
                                 : choice === 'skip'
@@ -183,15 +188,17 @@ function Review({ plan, paths, action, destination, retention, answer }: Props) 
                                 </small>
                             </>
                         )}
-                        {replacement && (
-                            <p className="review-warning">
-                                <TriangleAlert />
-                                {retention
-                                    ? 'Previous versions will be kept for ' + retention + ' days.'
-                                    : 'Replaced files will be permanently lost.'}{' '}
-                                This batch cannot be undone.
-                            </p>
-                        )}
+                        <FoldingBar>
+                            {replacement && (
+                                <p className="review-warning">
+                                    <TriangleAlert />
+                                    {retention
+                                        ? 'Previous versions will be kept for ' + retention + ' days.'
+                                        : 'Replaced files will be permanently lost.'}{' '}
+                                    This batch cannot be undone.
+                                </p>
+                            )}
+                        </FoldingBar>
                     </>
                 )}
                 <div className="confirmation-actions">

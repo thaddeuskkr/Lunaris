@@ -104,3 +104,69 @@ await exercise('large-folders', async ({ p, vid, url, storage, other, shot }) =>
     await button('External').waitFor({ timeout: 14000 });
     await shot(p, 'live');
 });
+
+await exercise('windowed-selection', async ({ p, vid, url, storage, shot }) => {
+    const name = (i) => 'Note-' + String(i).padStart(3, '0') + '.txt';
+    for (let i = 0; i < 150; i++) await writeFile(join(storage, name(i)), 'Test');
+    await p.goto(url + '/drive/' + vid);
+    const listing = p.locator('.directory .listing[data-loaded="150"]');
+    const row = (i) => listing.locator('[data-file-index="' + i + '"]');
+    const selected = (n) =>
+        p
+            .locator('.selection-count')
+            .getByText(n + ' selected', { exact: true })
+            .waitFor();
+    await row(1).locator('input').check();
+    assert((await listing.locator('.entry').count()) < 60);
+    // A previously unchanged row must see both the latest selection and its shift anchor.
+    await row(3).locator('input').check();
+    await selected(2);
+    await row(6)
+        .locator('.filename')
+        .click({ modifiers: ['Shift'] });
+    await selected(4);
+    assert.deepEqual(
+        await listing.locator('.chosen').evaluateAll((els) => els.map((el) => Number(el.dataset.fileIndex))),
+        [3, 4, 5, 6],
+    );
+    await row(0).locator('.more').click();
+    await p.getByRole('menuitem', { name: 'Rename', exact: true }).waitFor();
+    await p.keyboard.press('Escape');
+    await selected(4);
+    await p.getByRole('button', { name: 'Clear selection' }).click();
+    await row(1).locator('input').check();
+    await listing.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await row(149).waitFor();
+    assert.equal(await row(1).count(), 0);
+    await listing.press('F2');
+    const editor = listing.getByRole('form', { name: 'Rename' }).locator('input:focus');
+    assert.equal(await editor.inputValue(), name(1));
+    await editor.press('Escape');
+    await row(1).locator('.filename:focus').waitFor();
+    assert(await row(1).locator('input').isChecked());
+
+    await p.getByRole('button', { name: 'Clear selection' }).click();
+    await p.setViewportSize({ width: 375, height: 650 });
+    await p.getByRole('button', { name: 'Split view', exact: true }).click();
+    const secondary = p.locator('.second-pane');
+    await secondary.locator('.listing[data-loaded="150"]').waitFor();
+    for (const pane of [p.locator('.titlebar'), secondary])
+        await pane.getByRole('button', { name: 'Grid view' }).click();
+    const grids = p.locator('.directory .listing.grid-view');
+    await grids.nth(1).waitFor();
+    await shot(p, 'stacked');
+    for (const pane of await grids.all()) {
+        await pane.evaluate((el) => (el.scrollTop = el.scrollHeight / 2));
+        await pane.locator('[data-file-index="75"]').waitFor();
+        assert.equal(await pane.locator('[data-file-index="0"]').count(), 0);
+    }
+    await p.setViewportSize({ width: 382, height: 525 });
+    await shot(p, 'stacked-scroll');
+    assert.equal(await grids.count(), 2);
+    for (const pane of await grids.all()) {
+        assert(
+            await pane.evaluate((el) => el.clientHeight >= el.querySelector('.entry').offsetHeight - 1),
+            'Each pane must still fit a full tile after its first row leaves the window',
+        );
+    }
+});

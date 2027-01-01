@@ -1,4 +1,5 @@
-import { play, reducedMotion, stop, useTabIndicator } from './motion';
+import { play, playResize, reducedMotion, stop, useTabIndicator } from './motion';
+import { Reveal } from './Reveal';
 import { DriveSearch } from './DriveSearch';
 import { SaveBar, useSaveNotice } from './SaveBar';
 import { useUnsavedChanges } from './navigation';
@@ -773,9 +774,14 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
         if (reducedMotion()) return;
         const to = panel.getBoundingClientRect().height;
         if (from !== to)
-            void play(panel, { height: [from + 'px', to + 'px'], overflow: ['hidden', 'hidden'] }, 0.24, {
-                nextFrame: true,
-            });
+            void playResize(
+                panel,
+                { height: [from + 'px', to + 'px'], overflow: ['hidden', 'hidden'] },
+                0.24,
+                {
+                    nextFrame: true,
+                },
+            );
     }, []);
     const [drag, hover] = useState(false);
     const [file, pick] = useState<File>();
@@ -842,12 +848,10 @@ export function Finder({ tools, children }: { tools?: Props; children: ReactNode
                         label="Search options"
                         popoverTarget="search-options"
                     />
-                    {drag && (
-                        <span className="match-prompt">
-                            <FileSearch />
-                            Drop to find matches
-                        </span>
-                    )}
+                    <Reveal open={drag} className="match-prompt">
+                        <FileSearch />
+                        Drop to find matches
+                    </Reveal>
                     {createPortal(
                         <div
                             id="search-options"

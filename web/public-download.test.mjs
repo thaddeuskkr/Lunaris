@@ -51,6 +51,9 @@ await exercise('public-download', async ({ p, api, shot, makePage, storage, url,
     await copy.getByText('Copied', { exact: true }).waitFor();
     assert.deepEqual(await position(), beforeCopy);
     assert.equal(await p.evaluate(() => window.copied), direct);
+    await copy.locator('[data-state="copy"]').waitFor({ timeout: 2000 });
+    await copy.click();
+    await copy.getByText('Copied', { exact: true }).waitFor();
     await button(dialog, 'Share page').click();
     assert.equal(await address.inputValue(), pageURL);
     assert.equal(await dialog.getByText('Copied', { exact: true }).count(), 0);

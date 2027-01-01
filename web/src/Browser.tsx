@@ -2,7 +2,7 @@ import { mergePages, reconcileSelection, useFileSelection } from './fileSelectio
 import { motion } from 'motion/react';
 import { SidebarHighlight, SidebarNavigation } from './SidebarNavigation';
 import { DialogLayer } from './DialogLayer';
-import { useTurn } from './motion';
+import { fadeIn, reveal as revealMotion, useChangeMotion, useTurn } from './motion';
 import { UndoList, useUndoList } from './UndoList';
 import { Compare, canCompare } from './Compare';
 import { Images } from 'lucide-react';
@@ -47,6 +47,7 @@ import {
     ActionLink,
     MoreFiles,
     NoticeIcon,
+    Swap,
     useMediaQuery,
     type NoticeStatus,
 } from './controls';
@@ -121,6 +122,7 @@ import { notifyTransfers } from './TransferAlerts';
 import { FileMenu, useFileMenu, type FileAction } from './FileMenu';
 import { FileToolbar } from './FileToolbar';
 import { pasteProblem, useFileClipboard } from './FileClipboard';
+import { copyText } from './clipboard';
 import { BatchRename } from './BatchRename';
 import { ActiveFilters, Finder, IndexHint, contentFilter, filterParams, type Filters } from './Search';
 import {
@@ -136,7 +138,7 @@ import {
 } from './navigation';
 import { AccountMenu, PersonalSettings, UploadPolicy } from './Account';
 import { lazyPage } from './LazyPage';
-import { useBand, focusRow, useFolderWatch } from './Listing';
+import { useBand, focusRow, revealRow, restoreListingScroll, useFolderWatch } from './Listing';
 import { jobName, useJobs, queueJob, watchJob, type Job } from './Jobs';
 import {
     Transfers,
@@ -151,7 +153,7 @@ import { ShareDialog, CopyDialog, useLinkStatus, LinkStatus } from './Links';
 import { Confirmation } from './Confirmation';
 import {
     navigateFiles,
-    FileCells,
+    useRowActions,
     FileEntry,
     FileRows,
     useSortedListing,
@@ -172,7 +174,12 @@ import { FolderDescription } from './TextPreview';
 import { apple, shortcuts } from './Shortcuts';
 import { createPortal } from 'react-dom';
 
-const Admin = lazyPage(async () => (await import('./Panels')).Admin, <p role="status">Loading…</p>);
+const Admin = lazyPage(
+    async () => (await import('./Panels')).Admin,
+    <p className="page-loading" role="status">
+        Loading…
+    </p>,
+);
 
 // Match the drawer layout in style.css, including phones rotated to landscape.
 const drawerQuery = '(max-width: 800px), (pointer: coarse) and (max-height: 480px)';
@@ -214,6 +221,7 @@ function Tree(props: TreeProps) {
     const [failed, setFailed] = useState<string>();
     const request = useRef<AbortController | null>(null);
     const selected = useRef<HTMLDivElement>(null);
+    const tree = useRef<HTMLDivElement>(null);
     function load(after = '') {
         request.current?.abort();
         setFailed(undefined);
@@ -255,11 +263,19 @@ function Tree(props: TreeProps) {
                   { Name: name, Path: child, HasSubfolders: current !== child || props.currentHasSubfolders },
               ]
             : items;
+    const populated = !!(branches.length || failed !== undefined || cursor);
+    useLayoutEffect(() => {
+        const el = tree.current;
+        if (!populated || !el || el.closest('[inert]')) return;
+        const parent = el.parentElement;
+        if (parent?.classList.contains('subtree')) revealMotion(parent, true, false);
+        else fadeIn(el);
+    }, [populated]);
     useLayoutEffect(() => {
         if (props.visible) selected.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }, [current, props.visible, items]);
     return (
-        <div className="tree">
+        <div className="tree" ref={tree}>
             {!path && branches.length > 0 && <p className="nav-label">Folders</p>}
             {branches.map((f) => {
                 const on = !!f.HasSubfolders && expanded.has(f.Path);
@@ -755,6 +771,7 @@ export default function Browser({
         [side, toggle] = useState(false),
         [drag, hover] = useState<string>();
     const notice = usePresence(toast);
+    const noticeCopy = useChangeMotion<HTMLDivElement>(notice.value);
     const noticeAction = notice.value?.action;
     const dropTarget = usePresence(drag === undefined ? '' : drag || volume?.Name);
     const popup = usePresence(menu);
@@ -819,7 +836,7 @@ export default function Browser({
     const hidden = !!(section || preview || detailView);
     useStackedGridRow(scroll, showingSplit && stacked && grid && !hidden, items);
     useLayoutEffect(() => {
-        if (!hidden && scroll.current) scroll.current.scrollTop = scrollPosition.current;
+        if (!hidden && scroll.current) restoreListingScroll(scroll.current, scrollPosition.current);
     }, [hidden]);
     useLayoutEffect(() => {
         const saved = returning.current;
@@ -835,7 +852,7 @@ export default function Browser({
             return;
         returning.current = undefined;
         if (revealTarget) return;
-        root.scrollTop = saved.top;
+        restoreListingScroll(root, saved.top);
         scrollPosition.current = root.scrollTop;
         if (saved.activate) root.focus({ preventScroll: true });
         if (saved.focused && (document.activeElement === document.body || document.activeElement === root)) {
@@ -1085,8 +1102,11 @@ export default function Browser({
         last,
     );
     useLayoutEffect(() => {
-        if (!selectionCriterion) return;
-        scroll.current?.querySelector('.entry.chosen')?.scrollIntoView({ block: 'nearest' });
+        if (!selectionCriterion || !scroll.current) return;
+        revealRow(
+            scroll.current,
+            items.findIndex((item) => selectedSet.has(item.ID)),
+        );
     }, [selectionCriterion]);
     const active = engine.tasks.filter((t) => t.state !== 'Completed');
     const nextCheck = useRef(0);
@@ -2154,17 +2174,35 @@ export default function Browser({
     const [manualCopy, showCopy] = useState('');
     async function copyLink(kind: 'item' | 'download', item: Item) {
         const href = location.origin + '/' + kind + '/' + item.ID;
-        try {
-            await navigator.clipboard.writeText(href);
+        if (await copyText(href)) {
             say({
                 status: 'success',
                 title: kind === 'item' ? 'Link copied' : 'Download link copied',
                 detail: 'Requires sign-in and access to this item.',
             });
-        } catch {
-            showCopy(href);
-        }
+        } else showCopy(href);
     }
+    const rowActions = useRowActions({
+        mark,
+        choose: targetForMenu,
+        context,
+        open(file) {
+            closeMenu();
+            enter(file);
+        },
+        focus(file) {
+            position.focused = file.ID;
+        },
+        dragStart(e, file, chosen) {
+            internalDrag.current = { volume: id, paths: chosen ? paths : [file.Path] };
+            e.dataTransfer.setData('application/x-lunaris', 'selection');
+            if (!chosen) select([file]);
+        },
+        dragEnd() {
+            internalDrag.current = null;
+        },
+        drop,
+    });
     const bundled = selected.length > 1 || first?.Dir;
     const selectionName =
         selected.length > 1 ? selected.length + ' selected items' : searching ? first?.Path : first?.Name;
@@ -2743,11 +2781,13 @@ export default function Browser({
                                         )
                                     }
                                 />
-                                {searchText ? (
-                                    <Icon label="Clear search" icon={X} onClick={clearSearch} />
-                                ) : (
-                                    <kbd>{shortcuts.Search}</kbd>
-                                )}
+                                <Swap state={searchText ? 'clear' : 'shortcut'}>
+                                    {searchText ? (
+                                        <Icon label="Clear search" icon={X} onClick={clearSearch} />
+                                    ) : (
+                                        <kbd>{shortcuts.Search}</kbd>
+                                    )}
+                                </Swap>
                             </Finder>
                         )}
                         {mobile && foldTools && !hidden && list && (
@@ -2760,9 +2800,11 @@ export default function Browser({
                                 Folder tools <ChevronDown />
                             </Button>
                         )}
-                        {!!recentActions.actions.length && !hidden && (
-                            <UndoList actions={recentActions.actions} undo={reverse} busy={undoing} />
-                        )}
+                        <UndoList
+                            actions={hidden ? [] : recentActions.actions}
+                            undo={reverse}
+                            busy={undoing}
+                        />
                         {!mobile && splitToggle}{' '}
                         {showTransfers && (
                             <TransferIndicator
@@ -3357,6 +3399,7 @@ export default function Browser({
                                     hidden={hidden}
                                     windowed={windowed}
                                     freeze={!!editing}
+                                    editingID={editing?.op === 'rename' ? editing.item.ID : undefined}
                                 >
                                     {(f, i) => {
                                         if (editing?.op === 'rename' && editing.item.ID === f.ID)
@@ -3368,70 +3411,32 @@ export default function Browser({
                                                 item={f}
                                                 index={i}
                                                 chosen={chosen}
-                                                searching={searching}
-                                                mark={mark}
-                                                open={(file) => {
-                                                    closeMenu();
-                                                    enter(file);
-                                                }}
-                                                onFocus={() => {
-                                                    position.focused = f.ID;
-                                                }}
-                                                data-destination={f.Dir ? f.Path : undefined}
+                                                actions={rowActions}
+                                                trigger={trigger}
+                                                hints={hints}
+                                                destination={f.Dir ? f.Path : undefined}
                                                 draggable={
                                                     chosen
                                                         ? write && move
                                                         : !f.WebDAVLocked &&
                                                           ((f.Rights ?? rights) & 36) === 36
                                                 }
-                                                onDragStart={(e) => {
-                                                    internalDrag.current = {
-                                                        volume: id,
-                                                        paths: chosen ? paths : [f.Path],
-                                                    };
-                                                    e.dataTransfer.setData(
-                                                        'application/x-lunaris',
-                                                        'selection',
-                                                    );
-                                                    if (!chosen) select([f]);
-                                                }}
-                                                onDragEnd={() => (internalDrag.current = null)}
-                                                onDrop={f.Dir ? (e) => drop(e, f.Path) : undefined}
-                                                onContextMenu={(e) => {
-                                                    e.preventDefault();
-                                                    e.stopPropagation();
-                                                    context('item', e, targetForMenu(f));
-                                                }}
-                                            >
-                                                <FileCells
-                                                    captureSort={sort === 'captured'}
-                                                    access={access[f.Path]}
-                                                    hint={hints.get(f.Name)}
-                                                    item={f}
-                                                    grid={grid}
-                                                    read={!!((f.Rights ?? rights) & 2)}
-                                                    search={searching}
-                                                    duplicateGroup={
-                                                        f.Duplicate
-                                                            ? duplicateGroups.get(f.Duplicate)
-                                                            : undefined
-                                                    }
-                                                />
-                                                <button
-                                                    className="more"
-                                                    aria-label={
-                                                        'Actions for ' +
-                                                        (chosen && selected.length > 1
-                                                            ? selectionName
-                                                            : searching
-                                                              ? f.Path
-                                                              : f.Name)
-                                                    }
-                                                    {...trigger('item', f.ID, () => targetForMenu(f))}
-                                                >
-                                                    <Ellipsis />
-                                                </button>
-                                            </FileEntry>
+                                                captureSort={sort === 'captured'}
+                                                access={access[f.Path]}
+                                                grid={grid}
+                                                read={!!((f.Rights ?? rights) & 2)}
+                                                search={searching}
+                                                duplicateGroup={
+                                                    f.Duplicate ? duplicateGroups.get(f.Duplicate) : undefined
+                                                }
+                                                actionName={
+                                                    chosen && selected.length > 1
+                                                        ? selectionName
+                                                        : searching
+                                                          ? f.Path
+                                                          : f.Name
+                                                }
+                                            />
                                         );
                                     }}
                                 </FileRows>
@@ -3947,7 +3952,7 @@ export default function Browser({
                     <div {...notice.props} className="toast">
                         <NoticeIcon status={notice.value.status} />
                         <div role={notice.value.status === 'error' ? 'alert' : 'status'} className="min-w-0">
-                            <div className="toast-copy">
+                            <div ref={noticeCopy} className="toast-copy">
                                 <strong>{notice.value.title}</strong>
                                 {notice.value.detail && <div className="muted">{notice.value.detail}</div>}
                             </div>

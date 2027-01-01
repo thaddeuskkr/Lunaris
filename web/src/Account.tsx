@@ -36,7 +36,7 @@ import {
     type TransferPreferences,
     type Watermark,
 } from './api';
-import { PasswordInput, Button, Select, LoadError } from './controls';
+import { PasswordInput, Button, ResultButton, Select, LoadError } from './controls';
 import {
     adminHome,
     useUnsavedChanges,
@@ -252,7 +252,8 @@ function Account({ profile, signOut }: Props) {
     const [sessionError, fail] = useState('');
     const [saving, setSaving] = useState(false);
     const [passwordError, passwordFailed] = useState('');
-    const [changed, notice] = useState(false);
+    const [passwordRevision, setPasswordRevision] = useState(false);
+    const [passwordNotice, notice] = useSaveNotice();
     function load() {
         fail('');
         return api<Session[]>('/sessions')
@@ -315,13 +316,14 @@ function Account({ profile, signOut }: Props) {
                                 confirm: async () => {
                                     const values = Object.fromEntries(new FormData(form));
                                     setSaving(true);
-                                    notice(false);
+                                    notice('');
                                     passwordFailed('');
                                     try {
                                         await api('/password', values);
                                         form.reset();
-                                        notice(true);
+                                        setPasswordRevision((previous) => !previous);
                                         await load();
+                                        notice('Password updated');
                                     } catch (e) {
                                         passwordFailed(message(e));
                                     } finally {
@@ -354,14 +356,15 @@ function Account({ profile, signOut }: Props) {
                         </fieldset>
                         {passwordError && <p role="alert">{passwordError}</p>}
                         <div className="between">
-                            <small role="status">
-                                {changed
-                                    ? 'Password updated'
-                                    : 'Changing your password signs out other sessions.'}
-                            </small>
-                            <Button type="submit" disabled={saving}>
-                                {saving ? 'Saving…' : 'Save password'}
-                            </Button>
+                            <small>Changing your password signs out other sessions.</small>
+                            <ResultButton
+                                label="Save password"
+                                pending={saving ? 'Saving…' : undefined}
+                                result="Saved"
+                                notice={passwordNotice}
+                                type="submit"
+                                disabled={saving}
+                            />
                         </div>
                     </form>
                 </details>
@@ -426,7 +429,7 @@ function Account({ profile, signOut }: Props) {
                     )}
                 </div>
             ))}
-            <AppPasswords profile={profile} revision={changed} />
+            <AppPasswords profile={profile} revision={passwordRevision} />
             {dialog}
             <div className="border-t border-(--edge) pt-5">
                 <Button tone="secondary" onClick={signOut}>

@@ -1,10 +1,9 @@
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'motion/react';
-import { useId, useLayoutEffect, useRef, type ReactNode } from 'react';
-import { useMediaQuery } from './controls';
-import { preference } from './motion';
+import { useContext, useId, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { ReducedMotion } from './motion';
 
 export function SidebarHighlight({ folder = false }: { folder?: boolean }) {
-    const reduced = useMediaQuery(preference.media);
+    const reduced = useContext(ReducedMotion);
     return (
         <motion.i
             aria-hidden="true"
@@ -118,7 +117,7 @@ function SidebarPage({ children, direction }: { children: ReactNode; direction: 
 }
 
 export function SidebarNavigation({ area, children }: { area?: string; children: ReactNode }) {
-    const reduced = useMediaQuery(preference.media);
+    const reduced = useContext(ReducedMotion);
     const direction = reduced ? 0 : area ? 1 : -1;
     return (
         <div className="sidebar-pages">

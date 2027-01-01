@@ -81,10 +81,12 @@ export function TransferIndicator({
         .filter(Boolean)
         .join(' · ');
     const badge = pending && <b>{pending}</b>;
+    const indicator = useChangeMotion<HTMLAnchorElement>(active.length > 0);
     if (!active.length) {
         return (
             <ActionLink
                 {...transfers}
+                ref={indicator}
                 tone="secondary"
                 className="transfer-indicator"
                 title={pending || 'Transfers'}
@@ -143,6 +145,7 @@ export function TransferIndicator({
     return (
         <ActionLink
             {...transfers}
+            ref={indicator}
             tone="quiet"
             className={'transfer-indicator' + (failed ? ' failed' : '')}
             aria-description={status + ' ' + pending}
@@ -272,6 +275,7 @@ const TaskRow = memo(function TaskRow({
                 ? t.failedStep + ' failed'
                 : t.state;
     const progress = restart ? 'Restarts from the beginning' : taskProgress(t, received);
+    const phase = useChangeMotion<HTMLElement>(t.state);
     return (
         <div
             className="transfer-row"
@@ -302,7 +306,9 @@ const TaskRow = memo(function TaskRow({
                 <div className="transfer-status">
                     <div className="transfer-metrics">
                         <span>
-                            <b data-failed={retry || undefined}>{stage}</b>
+                            <b ref={phase} data-failed={retry || undefined}>
+                                {stage}
+                            </b>
                             {progress && ' · ' + progress}
                         </span>
                         {t.speed > 0 && running && (

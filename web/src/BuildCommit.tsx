@@ -1,36 +1,21 @@
-import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { lunarisIcon, useScheme } from './Branding';
+import { useCopy } from './clipboard';
 import { reducedMotion } from './motion';
-
-type CopyStatus = 'copied' | 'manual';
 
 const shown = { opacity: 1, y: 0, transition: { duration: 0.19, delay: 0.06, ease: 'easeOut' } } as const;
 
 export function useBuildCommit(commit?: string) {
-    const [status, setStatus] = useState<CopyStatus>();
-    useEffect(() => {
-        if (status !== 'copied') return;
-        const timer = window.setTimeout(() => setStatus(undefined), 2200);
-        return () => clearTimeout(timer);
-    }, [status]);
-    const version = commit && <BuildCommit commit={commit} status={status} onStatus={setStatus} />;
-    return [version, () => setStatus(undefined)] as const;
+    const feedback = useCopy(commit ?? '', () => 'Copy SHA manually');
+    const version = commit && <BuildCommit commit={commit} feedback={feedback} />;
+    return [version, feedback.reset] as const;
 }
 
-function BuildCommit({
-    commit,
-    status,
-    onStatus,
-}: {
-    commit: string;
-    status?: CopyStatus;
-    onStatus: (status: CopyStatus) => void;
-}) {
+function BuildCommit({ commit, feedback }: { commit: string; feedback: ReturnType<typeof useCopy> }) {
     const scheme = useScheme();
     const short = commit.slice(0, 7);
-    const copied = status === 'copied';
+    const { copy, copied, fallback } = feedback;
     const label = (
         <span className="inline-flex items-center gap-1.5 align-middle">
             <img src={lunarisIcon(scheme)} className="size-4" alt="" />
@@ -40,10 +25,10 @@ function BuildCommit({
         </span>
     );
     if (commit.length !== 40 && commit.length !== 64) return <small className="build-commit">{label}</small>;
-    if (status === 'manual')
+    if (fallback)
         return (
             <label className="build-commit">
-                Copy SHA manually
+                {fallback}
                 <input
                     autoFocus
                     readOnly
@@ -54,14 +39,6 @@ function BuildCommit({
                 />
             </label>
         );
-    async function copy() {
-        try {
-            await navigator.clipboard.writeText(commit);
-            onStatus('copied');
-        } catch {
-            onStatus('manual');
-        }
-    }
     const away = {
         opacity: 0,
         y: reducedMotion() ? 0 : 5,
