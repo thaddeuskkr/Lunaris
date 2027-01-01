@@ -92,6 +92,8 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
         await writeFile(join(storage, name), Buffer.from(images[0], 'base64'));
     const shared = (await api('files?volume=' + vid)).items.find((item) => item.Name === 'A.jpg');
     const share = await api('shares', { id: shared.ID, permissions: 3 });
+    const { id: reader } = await api('admin/user', { name: 'reader', password: 'temporary reader password' });
+    await api('direct-shares', { ids: [shared.ID], recipients: [reader] });
     for (let i = 0; i < 202; i++)
         await writeFile(join(storage, folder, frame(i)), Buffer.from(images[i % 2], 'base64'));
     const button = (name) => p.getByRole('button', { name, exact: true });
@@ -125,7 +127,8 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
     await tile(folder).hover();
     assert.equal(await icon.evaluate((el) => getComputedStyle(el, '::after').transform), 'none');
     const photo = tile('A.jpg');
-    await photo.locator('.link-indicator').waitFor();
+    await photo.getByRole('img', { name: /Shared directly/ }).waitFor();
+    await photo.getByRole('img', { name: /Your public links/ }).waitFor();
     for (const [width, height, size] of [
         [1400, 840],
         [320, 568, 'Home'],
@@ -141,7 +144,9 @@ await exercise('viewer', async ({ p, api, url, vid, storage, shot, makePage }) =
         await shot(p, 'spacing-' + width);
         const overlaps = await photo.evaluate((el) => {
             const artwork = el.querySelector('.thumb').getBoundingClientRect();
-            return [...el.closest('.entry').querySelectorAll('input, .more, .link-indicator, .file-label')]
+            return [
+                ...el.closest('.entry').querySelectorAll('input, .more, .link-indicator svg, .file-label'),
+            ]
                 .filter((node) => {
                     const rect = node.getBoundingClientRect();
                     return (

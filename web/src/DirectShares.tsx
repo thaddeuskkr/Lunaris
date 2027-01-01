@@ -21,6 +21,7 @@ import type { Workspace } from './navigation';
 import { useConfirmation } from './Confirmation';
 
 type Person = { name: string; username: string; email: string; picture?: string };
+export type DirectRecipient = Omit<Person, 'email'> & { id: string; rights: number };
 type Match = Person & { id: string };
 export type Grant = {
     favourite?: boolean;
@@ -109,6 +110,35 @@ export function shareRights(drive: number) {
 
 export function permissionNames(rights: number) {
     return permissions.filter(([bit]) => rights & bit).map(([, label]) => label);
+}
+
+function permissionList(rights: number) {
+    return rights === 32 ? 'Upload only' : permissionNames(rights).join(', ');
+}
+
+export function DirectRecipients({ recipients }: { recipients: DirectRecipient[] }) {
+    return (
+        <section className="link-detail">
+            <h3>Shared directly</h3>
+            <ul className="direct-recipients">
+                {recipients.map(({ id, name, username, picture, rights }) => (
+                    <li key={id}>
+                        <Avatar name={name} picture={picture} lazy />
+                        <div className="min-w-0">
+                            <bdi className="font-medium">{name}</bdi>
+                            {username && username !== name && (
+                                <span className="muted">
+                                    {' '}
+                                    · <bdi>{username}</bdi>
+                                </span>
+                            )}
+                            <small>{permissionList(rights)}</small>
+                        </div>
+                    </li>
+                ))}
+            </ul>
+        </section>
+    );
 }
 
 export function accessLabel(rights: number) {
@@ -579,9 +609,7 @@ export function SharedWithMe({
                                         className="received-rights"
                                         title={permissionNames(row.rights).join(', ')}
                                     >
-                                        {row.rights === 32
-                                            ? 'Upload only'
-                                            : permissionNames(row.rights).join(', ')}
+                                        {permissionList(row.rights)}
                                     </span>
                                     <time dateTime={new Date(row.created * 1000).toISOString()}>
                                         {new Date(row.created * 1000).toLocaleDateString()}

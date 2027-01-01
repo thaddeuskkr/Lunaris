@@ -169,6 +169,7 @@ export type PaneDetails = Pick<
 
 export function SecondPane({
     presence,
+    pauseShareStatus,
     pendingEdits,
     inspect,
     fileMenu,
@@ -197,6 +198,7 @@ export function SecondPane({
     error,
 }: {
     presence: ReturnType<typeof usePresence>['props'];
+    pauseShareStatus: boolean;
     pendingEdits: RefObject<Promise<boolean>>;
     inspect: (details: PaneDetails, origin: HTMLElement) => void;
     fileMenu: ReturnType<typeof useFileMenu>;
@@ -281,7 +283,7 @@ export function SecondPane({
     );
     const items = page?.items ?? empty;
     useStackedGridRow(listing, stacked && grid, items);
-    const access = useLinkStatus(id, items, path, false);
+    const access = useLinkStatus(id, items, path, pauseShareStatus);
     const hints = useListingHints(items);
     const selected = useMemo(() => itemIDs(chosen), [chosen]);
     const mask = useMemo(() => commonRights(chosen, rights), [chosen, rights]);

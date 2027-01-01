@@ -5,10 +5,11 @@ import { exercise } from './testserver.mjs';
 
 await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, shot }) => {
     const button = (name) => p.getByRole('button', { name, exact: true });
+    const listing = p.getByRole('region', { name: 'Files', exact: true });
     const dialog = p.getByRole('dialog');
     const field = dialog.getByRole('combobox', { name: 'Username or email address' });
     const open = async (name) => {
-        await button('Actions for ' + name).click();
+        await listing.getByRole('button', { name: 'Actions for ' + name, exact: true }).click();
         assert.equal(await p.getByRole('menuitem', { name: /Private links|Share publicly/ }).count(), 0);
         await p.getByRole('menuitem', { name: 'Share', exact: true }).click();
         await field.waitFor();
@@ -126,6 +127,32 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await button('Done').click();
     await button('I saved the link').click();
     await dialog.waitFor({ state: 'hidden' });
+    const folder = listing.getByRole('button', { name: 'Deliverables', exact: true });
+    const shared = 'Shared directly with 1 person';
+    const people = folder.getByRole('img', { name: shared });
+    const chain = folder.getByRole('img', { name: /Your public links/ });
+    await people.waitFor();
+    await chain.waitFor();
+    assert.equal(await people.getAttribute('title'), shared);
+    assert.match(await folder.getAttribute('aria-description'), /Shared directly with 1 person/);
+    await button('Toggle details').click();
+    const details = p.locator('.inspector');
+    const recipients = details.locator('.direct-recipients');
+    await recipients.getByText('reader', { exact: true }).waitFor();
+    await recipients.getByText('View', { exact: true }).waitFor();
+    assert.equal(await recipients.locator('.avatar').innerText(), 'R');
+    assert.equal(await details.getByText(shared, { exact: true }).count(), 0);
+    await details.getByText('1 direct public link', { exact: true }).waitFor();
+    // The recipient count stays the same when a grant changes.
+    await open('Deliverables');
+    await permissions.click();
+    await dialog.getByRole('checkbox', { name: 'Upload', exact: true }).check();
+    await button('Save permissions').click();
+    await button('Permissions for reader, View, Upload').waitFor();
+    await button('Cancel').click();
+    await recipients.getByText('View, Upload', { exact: true }).waitFor();
+    await shot(p, 'indicators');
+    await button('Close details').click();
 
     const reader = await makePage({ viewport: mobile, colorScheme: 'dark' });
     const login = await reader.request.post(url + '/api/v1/login', {
@@ -149,9 +176,22 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     assert.equal(await reader.locator('.guest-page').count(), 0);
     await reader.getByText('Project notes').waitFor();
     await shot(reader, 'preview-mobile');
+    await button('Split view').click();
+    const second = p.getByRole('region', { name: 'Second folder' });
+    const secondPeople = second.getByRole('img', { name: shared });
+    await secondPeople.waitFor();
     await open('Deliverables');
     await remove();
     await button('Cancel').click();
+    await chain.waitFor();
+    await people.waitFor({ state: 'detached' });
+    await secondPeople.waitFor({ state: 'detached' });
+    await second.getByRole('img', { name: /Your public links/ }).waitFor();
+    await button('Close second pane').click();
+    await button('Toggle details').click();
+    await details.getByText('Administrator · Full access').waitFor();
+    assert.equal(await recipients.count(), 0);
+    await button('Close details').click();
     await reader.reload();
     await reader.getByText('This item is no longer available to your account.').waitFor();
     const guest = await makePage();
@@ -169,6 +209,14 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     await dialog.getByRole('button', { name: 'Share', exact: true }).click();
     await button('Remove access for reader').waitFor();
     await button('Done').click();
+    const report = p.locator('.listing .filename[title="Report.txt"]');
+    await report.getByRole('img', { name: shared }).waitFor();
+    assert.equal(await report.getByRole('img', { name: /Your public links/ }).count(), 0);
+    await button('Toggle details').click();
+    await recipients.getByText('reader', { exact: true }).waitFor();
+    await recipients.getByText('View', { exact: true }).waitFor();
+    await shot(p, 'details-mobile');
+    await button('Close details').click();
     await reader.goto(url + '/shared');
     await item.getByText('Report.txt').waitFor();
     await reader.goto(url + (await item.getAttribute('href')));
@@ -202,6 +250,19 @@ await exercise('direct-shares', async ({ p, api, url, vid, storage, makePage, sh
     const sent = await api('direct-shares?sent=1');
     assert.equal(sent.length, 4);
     assert.equal(new Set(sent.map((row) => row.recipient)).size, 2);
+    await button('Done').click();
+    await button('Grid view').click();
+    for (const name of ['Report.txt', 'Summary.txt'])
+        await p
+            .locator('.grid-view .filename[title="' + name + '"]')
+            .getByRole('img', { name: 'Shared directly with 2 people' })
+            .waitFor();
+    await p.getByLabel('Select Summary.txt', { exact: true }).uncheck();
+    await button('Toggle details').click();
+    await recipients.getByText('reader2', { exact: true }).waitFor();
+    assert.deepEqual(await recipients.locator('bdi').allTextContents(), ['reader', 'reader2']);
+    assert.deepEqual(await recipients.locator('small').allTextContents(), ['View', 'View']);
+    await button('Close details').click();
     // Local users have no provider photos. Supply one for each side of the share.
     await reader.setViewportSize(desktop);
     for (const [page, path, heading, name] of [

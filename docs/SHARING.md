@@ -105,6 +105,8 @@ See [Direct account sharing](API.md#direct-account-sharing) and [Public links](A
 
 ## Review access and activity
 
+The people icon marks files and folders shared directly with other accounts. Hover over it for the recipient count. Open **Details → Access → Shared directly** to see each person and their current permissions, including anyone who received access through a recipient with **Share**. Sharing a folder marks the folder itself. Its contents get the icon only when shared individually. The chain icon shows your active public links. Both icons can appear together.
+
 **Details → Access** shows your effective permissions and the drive grants and folder rules that contribute. Administrators can review configured grants across shared drives. Public links you created are listed separately, including access inherited from a parent. A warning about public exposure may also reflect another account’s link or a link that could regain access after a permission change.
 
 Each unexpired link in **Settings → Sharing** shows opens, download requests, completed uploads and the last activity time. Unlock prompts and HEAD requests are excluded. A resumed or ranged download may count more than once. No IP addresses or visitor identifiers are stored with these counters. Counters are removed with the link.

@@ -301,6 +301,7 @@ func TestShareStatus(t *testing.T) {
 		return results
 	}
 	uid := f.post("admin/user", object{"name": "member", "password": "test member secret"})
+	recipient := f.post("admin/user", object{"name": "recipient", "password": "recipient secret"})
 	member := f.call("POST", "login", object{"name": "member", "password": "test member secret"}, 200).Result().Cookies()[0].Value
 	grant := func(rights int) {
 		f.cookie = admin
@@ -308,25 +309,36 @@ func TestShareStatus(t *testing.T) {
 		f.cookie = member
 	}
 	grant(All)
+	f.call("POST", "direct-shares", object{"ids": []string{dir}, "recipients": []string{recipient}, "rights": map[string]int{recipient: directUpload}}, 200)
+	if shares := status(200); len(shares) != 1 || shares["team/reports"] != (linkAccess{Recipients: 1}) {
+		t.Fatalf("account share leaked to another path or public link counts: %+v", shares)
+	}
+	f.expectRecipients(f.vid, "team/reports", map[string]int{"recipient": directUpload})
+	f.expectRecipients(f.vid, path, nil)
 	f.post("shares", object{"id": dir, "permissions": guestWrite})
 	id, link := f.shareLink(dir, "")
 	f.post("shares", object{"id": file, "permissions": guestRead})
 	results := status(200)
-	if len(results) != 2 || results[path] != (linkAccess{Direct: 1, Inherited: 1, Permissions: guestRead | guestGet, Ancestor: "team/reports"}) || results["team/reports"].Direct != 2 {
+	if len(results) != 2 || results[path] != (linkAccess{Direct: 1, Inherited: 1, Permissions: guestRead | guestGet, Ancestor: "team/reports"}) || results["team/reports"].Direct != 2 || results["team/reports"].Recipients != 1 {
 		t.Fatalf("incorrect link status %+v", results)
 	}
+	f.call("POST", "direct-shares", object{"ids": []string{file}, "recipients": []string{recipient}, "rights": map[string]int{recipient: directView | directEdit}}, 200)
+	f.expectRecipients(f.vid, path, map[string]int{"recipient": directView | directEdit})
 	f.cookie = admin
 	if len(status(200)) != 0 {
 		t.Fatal("other owner's links visible to admin")
 	}
+	f.expectRecipients(f.vid, "team/reports", nil)
 	f.cookie = ""
 	status(401)
 	f.call("HEAD", link+"/download", nil, 200)
 	f.call("HEAD", link+"/download?path=missing", nil, 404)
 	grant(List | Read | Share)
-	if status(200)["team/reports"].Direct != 1 {
+	if folder := status(200)["team/reports"]; folder.Direct != 1 || folder.Recipients != 0 {
 		t.Fatal("ineffective grant counted")
 	}
+	f.expectRecipients(f.vid, "team/reports", nil)
+	f.expectRecipients(f.vid, path, map[string]int{"recipient": directView})
 	f.call("DELETE", "shares/"+id, nil, 200)
 	check(os.WriteFile(f.file(path), []byte("replacement"), 0600))
 	if len(status(200)) != 0 {

@@ -102,12 +102,28 @@ func (s *Server) withDirect(id string, u user, need int, fn func(guestTarget)) {
 // readProfile can fall back to an email address or the provider subject.
 // Don't publish those as display names to other accounts. Email-shaped
 // usernames still work as exact search terms.
-const sharePeople = `WITH people AS (
+// Item details only need display profiles. Keep the address lookup, which
+// groups email addresses across all accounts, for sharing and delivery.
+const shareProfiles = `WITH profiles AS (
  SELECT u.id,u.disabled,u.subject IS NOT NULL oidc,
  CASE WHEN instr(u.name,'@') OR instr(u.subject,char(0)||u.name) THEN 'Account '||substr(u.id,1,8) ELSE u.name END name,
  CASE WHEN instr(p.username,'@') THEN '' ELSE coalesce(p.username,'') END username,
- coalesce(e.email,'') email,p.picture,CASE WHEN instr(u.name,'@') THEN u.name END address,p.username handle
- FROM users u LEFT JOIN oidc_profiles p ON p.uid=u.id LEFT JOIN delivery_addresses e ON e.uid=u.id) `
+ p.picture,CASE WHEN instr(u.name,'@') THEN u.name END address,p.username handle
+ FROM users u LEFT JOIN oidc_profiles p ON p.uid=u.id) `
+
+const sharePeople = shareProfiles + `, people AS (
+ SELECT p.*,coalesce(e.email,'') email FROM profiles p LEFT JOIN delivery_addresses e ON e.uid=p.id) `
+
+// The list indicator and item details use the same sender and delegation checks.
+// Start with the requested paths (CROSS JOIN avoids scanning every grant by
+// this sender). Callers also check the current file identity and drive rights.
+const activeDirectShares = `SELECT f.path,d.id,d.identity,d.recipient,
+ CASE WHEN d.via IS NULL THEN d.rights ELSE d.rights & parent.rights & ~?4 END AS rights
+ FROM files f CROSS JOIN direct_shares d ON d.fid=f.id AND d.uid=?1
+ JOIN users recipient ON recipient.id=d.recipient
+ LEFT JOIN direct_shares parent ON parent.id=d.via LEFT JOIN users delegator ON delegator.id=parent.recipient
+ WHERE f.vid=?2 AND recipient.disabled=0 AND (?3=0 OR recipient.subject IS NOT NULL)
+ AND (d.via IS NULL OR (parent.rights & ?4 AND delegator.disabled=0 AND (?3=0 OR delegator.subject IS NOT NULL)))`
 
 // Require sharing authority before exposing account names and addresses.
 func (s *Server) shareUsers(w http.ResponseWriter, r *http.Request, u user) {

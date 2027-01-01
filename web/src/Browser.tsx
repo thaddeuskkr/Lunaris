@@ -2143,7 +2143,8 @@ export default function Browser({
             error(e);
         }
     }
-    const access = useLinkStatus(list ? id : '', items, path, !!sharing || !!section);
+    const pauseShareStatus = !!sharing || !!section;
+    const access = useLinkStatus(list ? id : '', items, path, pauseShareStatus);
     const inspectorProps = {
         editMarkings,
         download: (file: Item) => save([file]),
@@ -3797,6 +3798,7 @@ export default function Browser({
                         {showingSplit && (
                             <SecondPane
                                 presence={paneMotion.props}
+                                pauseShareStatus={pauseShareStatus}
                                 pendingEdits={edits}
                                 recordVisit={visits.record}
                                 profile={profile}
@@ -4061,7 +4063,6 @@ export default function Browser({
                         rights={sharing.rights}
                         close={() => {
                             share(undefined);
-                            if (sharing.secondary) refreshHistory();
                             // A right-click menu has no trigger to restore focus to.
                             requestAnimationFrame(() => {
                                 if (document.activeElement === document.body) {

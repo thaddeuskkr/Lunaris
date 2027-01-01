@@ -1,4 +1,10 @@
-import { ShareLocation, SharePeople, shareRights } from './DirectShares';
+import {
+    DirectRecipients,
+    ShareLocation,
+    SharePeople,
+    shareRights,
+    type DirectRecipient,
+} from './DirectShares';
 import { DialogLayer } from './DialogLayer';
 import { arrive, fadeIn, useSizeMotion } from './motion';
 import { LinkWatermark, type MarkDraft } from './Watermark';
@@ -12,7 +18,7 @@ import {
     type ReactNode,
 } from 'react';
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
-import { ArrowLeft, Download, Link2, LockKeyhole, Share2, QrCode } from 'lucide-react';
+import { ArrowLeft, Download, Link2, LockKeyhole, Share2, QrCode, Users } from 'lucide-react';
 import {
     api,
     ApiError,
@@ -64,6 +70,7 @@ export type LinkAccess = {
     inherited: number;
     ancestor?: string;
     permissions: number;
+    recipients?: number;
     failed?: boolean;
 };
 type AccessMap = Record<string, LinkAccess | undefined>;
@@ -123,11 +130,17 @@ function summary(access: LinkAccess) {
     return parts.join(' · ');
 }
 
+export function directShareLabel(access?: LinkAccess) {
+    const count = access?.recipients;
+    return count ? 'Shared directly with ' + count + (count === 1 ? ' person' : ' people') : '';
+}
+
 type AccessInfo = {
     rights: number;
     private: boolean;
     admin: boolean;
     publicFolder: boolean;
+    recipients: DirectRecipient[];
     grants: { name: string; team: number; rights: number }[];
     restrictions: { folder: string; name: string; rights: number }[];
 };
@@ -152,9 +165,15 @@ export function AccessSummary({
 }) {
     const [data, set] = useState<AccessInfo>(),
         [error, fail] = useState('');
+    const recipients = data?.recipients ?? [];
     useEffect(() => {
         const controller = new AbortController();
-        api<AccessInfo>('/access' + params({ volume, path }), undefined, 'GET', controller.signal)
+        api<AccessInfo>(
+            '/access' + params({ volume, path, pictures: '1' }),
+            undefined,
+            'GET',
+            controller.signal,
+        )
             .then((result) => {
                 if (!controller.signal.aborted) {
                     set(result);
@@ -215,7 +234,23 @@ export function AccessSummary({
             ) : (
                 <p>Checking access…</p>
             )}
-            <LinkStatus access={access} manage={manage} folder={folder} />
+            {recipients.length > 0 && <DirectRecipients recipients={recipients} />}
+            <section className="link-detail">
+                <h3>Your public links</h3>
+                <p>
+                    {!access
+                        ? 'Checking links…'
+                        : access.failed
+                          ? 'Couldn’t check your links.'
+                          : summary(access) || 'No active links from your account.'}
+                </p>
+                {access && !!access.permissions && (
+                    <small>Across these links · {existingPermissions(access, folder)}</small>
+                )}
+                <a {...manage}>
+                    {recipients.length || access?.recipients ? 'Manage sharing' : 'Manage public links'}
+                </a>
+            </section>
         </section>
     );
 }
@@ -230,42 +265,24 @@ function existingPermissions(access: LinkAccess, folder: boolean) {
     );
 }
 
-export function LinkStatus({
-    access,
-    manage,
-    folder = true,
-}: {
-    access?: LinkAccess;
-    manage?: ComponentProps<'a'>;
-    folder?: boolean;
-}) {
+export function LinkStatus({ access }: { access?: LinkAccess }) {
     const description = access && summary(access);
-    if (!manage)
-        return description ? (
-            <span
-                className="link-indicator"
-                role="img"
-                aria-label={'Your public links · ' + description}
-                title={'Your public links · ' + description}
-            >
-                <Link2 aria-hidden="true" />
-            </span>
-        ) : null;
+    const people = directShareLabel(access);
+    if (!description && !people) return null;
+    const links = description && 'Your public links · ' + description;
     return (
-        <section className="link-detail">
-            <h3>Your public links</h3>
-            <p>
-                {!access
-                    ? 'Checking links…'
-                    : access.failed
-                      ? 'Couldn’t check your links.'
-                      : description || 'No active links from your account.'}
-            </p>
-            {access && !!access.permissions && (
-                <small>Across these links · {existingPermissions(access, folder)}</small>
+        <span className="link-indicator">
+            {links && (
+                <span role="img" aria-label={links} title={links}>
+                    <Link2 aria-hidden="true" />
+                </span>
             )}
-            <a {...manage}>Manage public links</a>
-        </section>
+            {people && (
+                <span role="img" aria-label={people} title={people}>
+                    <Users aria-hidden="true" />
+                </span>
+            )}
+        </span>
     );
 }
 

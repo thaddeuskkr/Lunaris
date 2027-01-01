@@ -348,11 +348,16 @@ A private `label` can contain up to 80 Unicode characters after trimming. Use on
 
 `GET /access?volume=…&path=…` requires List on the target. It returns effective `rights`, `private`, `admin`, `grants` (name, numeric team flag, rights), `restrictions` (name, folder, rights), and a conservative `publicFolder` hint. Members see only contributing accounts and groups for their own access. Administrators can review configured grants on shared drives. See `POST /shares/status` for effective owner links.
 
+The `recipients` array lists active [direct account shares](#direct-account-sharing) from the caller on this exact item, including delegated grants. Each entry has the grant `id`, recipient `name`, `username` and effective direct-share `rights` after applying current drive, folder and delegation limits. Append `&pictures=1` for optional profile pictures under the same origin rules as `GET /direct-shares`. Email addresses and other senders’ grants are excluded.
+
 `GET /shares` and `GET /admin/shares` also report `views`, `downloads`, `uploads` and `lastActivity` (Unix seconds or zero). Counts reflect successful unlocked metadata opens, successful GET download requests including ranges, and completed guest uploads. They are request counts, not unique visitors. Revocation or expiry cleanup drops the counters.
 
 In GET /shares, `available` reflects the owner’s current grants, target identity and preview support. Missing or replaced targets have no available actions. The `effective` mask is the bitwise intersection of configured and available permissions, or zero if the location is inaccessible. The owner can still revoke a listed link.
 
-POST /shares/status requires List on the volume. Send `{"volume":"<volume ID>","paths":["work","work/draft.txt"]}` with 1–201 volume-relative paths. The response maps each matching path to `{direct,inherited,permissions,ancestor?}`. The counts cover the caller’s active links on the item and its ancestor folders. `ancestor` names the nearest contributing folder. Blind uploads apply only to the linked folder. The mask combines permissions across matching links. Each link still enforces its own mask and target restrictions. Omitted paths have no matching links visible to this caller. Other owners' links are outside this response.
+POST /shares/status requires List on the volume. Send `{"volume":"<volume ID>","paths":["work","work/draft.txt"]}` with 1–201 volume-relative paths. The response maps each matching path to `{direct,inherited,permissions,ancestor?,recipients?}`. It covers only the caller’s shares and omits paths with no active matches.
+
+- `direct` and `inherited` count active public links on the item and its ancestor folders. `ancestor` names the nearest contributing folder. Blind uploads apply only to the linked folder. `permissions` combines public link permissions. Each link still enforces its own mask and target restrictions.
+- `recipients` counts active accounts with a grant on the exact item, including delegated grants and upload-only access. It excludes access through a parent folder or drive and is omitted when zero. An item shared only with accounts has zeroes for all three public link fields.
 
 The URL returned on creation opens the public page at `/s/{token}`. These API requests need no account session. Keep tokens out of logs. Use the same origin and mutation headers as for other requests.
 

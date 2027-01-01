@@ -4935,6 +4935,10 @@ dialog.confirmation[inert] {
     .body .grid-view .link-indicator {
         left: calc(50% + 1.75rem);
     }
+    .body .grid-view .link-indicator:has(> :nth-child(2)) {
+        left: 50%;
+        gap: 2.5rem;
+    }
     .body .grid-view .entry > span:nth-child(4) {
         display: none;
     }

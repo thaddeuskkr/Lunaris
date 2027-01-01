@@ -307,9 +307,10 @@ type linkAccess struct {
 	Inherited   int    `json:"inherited"`
 	Permissions int    `json:"permissions"`
 	Ancestor    string `json:"ancestor,omitempty"`
+	Recipients  int    `json:"recipients,omitempty"`
 }
 
-// Return only the caller's active links relevant to a page of directory entries.
+// Return only the caller's active shares relevant to a page of directory entries.
 // Resolve parents at path boundaries, including for search results from other folders.
 func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 	var in struct {
@@ -368,6 +369,19 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 			folders[p] = folder
 		}
 	}
+	// Group by identity and access to avoid a stat per person.
+	for _, grant := range s.rows(`SELECT path,identity,count(*) recipients,rights & ?6 AS mask
+ FROM (`+activeDirectShares+` AND f.path IN (SELECT value FROM json_each(?5)))
+ GROUP BY path,identity,mask`, u.ID, v.ID, s.settings.Load().OIDC.Only, directDelegate, jsonText(in.Paths), directView|directUpload) {
+		p := grant["path"].(string)
+		if int(grant["mask"].(int64))&allowedDirect(v.rightsAt(p)) == 0 ||
+			shareAvailable(v, p, grant["identity"].(string), false) == 0 {
+			continue
+		}
+		entry := direct[p]
+		entry.Recipients += int(grant["recipients"].(int64))
+		direct[p] = entry
+	}
 	result := make(map[string]linkAccess)
 	for _, p := range in.Paths {
 		local := v
@@ -383,7 +397,7 @@ func (s *Server) shareStatus(w http.ResponseWriter, r *http.Request, u user) {
 				}
 			}
 		}
-		if entry.Inherited > 0 || entry.Direct > 0 {
+		if entry.Inherited > 0 || entry.Direct > 0 || entry.Recipients > 0 {
 			result[p] = entry
 		}
 	}

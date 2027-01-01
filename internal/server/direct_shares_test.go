@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/json"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,8 +124,31 @@ func TestDirectShares(t *testing.T) {
 	f.call("GET", endpoint+"/download?path=sub/a.txt", nil, 404)
 }
 
+func (f *fixture) expectRecipients(vid, path string, want map[string]int) {
+	f.Helper()
+	var info struct {
+		Recipients []struct {
+			ID, Name string
+			Rights   int
+		}
+	}
+	body := f.call("GET", "access?volume="+vid+"&path="+url.QueryEscape(path), nil, 200).Body
+	check(json.Unmarshal(body.Bytes(), &info))
+	got := map[string]int{}
+	for _, person := range info.Recipients {
+		if person.ID == "" {
+			f.Fatal("missing grant ID")
+		}
+		got[person.Name] = person.Rights
+	}
+	if !maps.Equal(got, want) || len(info.Recipients) != len(want) || strings.Contains(body.String(), `"email"`) {
+		f.Fatalf("expected recipients %v for %q, got %s", want, path, body)
+	}
+}
+
 func TestDirectShareIdentity(t *testing.T) {
 	f := setup(t)
+	admin := f.cookie
 	reader := f.post("admin/user", object{"name": "reader", "password": "reader-secret"})
 	cookie := f.call("POST", "login", object{"name": "reader", "password": "reader-secret"}, 200).Result().Cookies()[0].Value
 	check(os.WriteFile(f.file("a.txt"), []byte("first"), 0600))
@@ -143,6 +168,52 @@ func TestDirectShareIdentity(t *testing.T) {
 	if list := f.call("GET", "direct-shares", nil, 200).Body.String(); strings.Contains(list, "a.txt") || !strings.Contains(list, "b.txt") {
 		t.Fatal(list)
 	}
+	f.cookie = admin
+	var status map[string]linkAccess
+	check(json.Unmarshal(f.call("POST", "shares/status", object{"volume": f.vid, "paths": []string{"a.txt", "b.txt", "b.txt"}}, 200).Body.Bytes(), &status))
+	if len(status) != 1 || status["b.txt"] != (linkAccess{Recipients: 1}) {
+		t.Fatalf("unexpected status after replacement: %+v", status)
+	}
+	f.expectRecipients(f.vid, "a.txt", nil)
+	f.expectRecipients(f.vid, "b.txt", map[string]int{"reader": directView})
+}
+
+func TestDirectShareStatus(t *testing.T) {
+	f := setup(t)
+	admin := f.cookie
+	password := "test reader password"
+	reader := f.post("admin/user", object{"name": "reader", "password": password})
+	other := f.post("admin/user", object{"name": "other", "password": password})
+	check(os.WriteFile(f.file("report.txt"), []byte("report"), 0600))
+	via := f.shareItem(f.vid, reader, directView|directDelegate)
+	f.cookie = f.call("POST", "login", object{"name": "reader", "password": password}, 200).Result().Cookies()[0].Value
+	f.call("POST", "direct-shares", object{"via": via, "recipients": []string{other}}, 200)
+	f.cookie = admin
+	expect := func(count int) {
+		t.Helper()
+		var status map[string]linkAccess
+		body := f.call("POST", "shares/status", object{"volume": f.vid, "paths": []string{"report.txt"}}, 200).Body.Bytes()
+		check(json.Unmarshal(body, &status))
+		if status["report.txt"] != (linkAccess{Recipients: count}) || count == 0 && len(status) != 0 {
+			t.Fatalf("expected %d recipients, got %s", count, body)
+		}
+	}
+	expect(2)
+	f.expectRecipients(f.vid, "report.txt", map[string]int{"reader": directView | directDelegate, "other": directView})
+	run(f.s.db, "UPDATE users SET disabled=1 WHERE id=?", other)
+	expect(1)
+	f.expectRecipients(f.vid, "report.txt", map[string]int{"reader": directView | directDelegate})
+	run(f.s.db, "UPDATE users SET disabled=0 WHERE id=?", other)
+	run(f.s.db, "UPDATE users SET disabled=1 WHERE id=?", reader)
+	expect(0)
+	f.expectRecipients(f.vid, "report.txt", nil)
+	run(f.s.db, "UPDATE users SET disabled=0 WHERE id=?", reader)
+	f.call("PUT", "direct-shares/"+via, object{"rights": directView}, 200)
+	expect(1)
+	f.expectRecipients(f.vid, "report.txt", map[string]int{"reader": directView})
+	f.call("DELETE", "direct-shares/"+via, nil, 200)
+	expect(0)
+	f.expectRecipients(f.vid, "report.txt", nil)
 }
 
 func TestDirectSharePrivateFolder(t *testing.T) {
@@ -161,6 +232,8 @@ func TestDirectSharePrivateFolder(t *testing.T) {
 		t.Fatal(plan)
 	}
 	check(os.WriteFile(filepath.Join(root, "album", "notes.txt"), []byte("hello"), 0600))
+	f.expectRecipients(home, "album", map[string]int{"reader": directView})
+	f.expectRecipients(home, "album/notes.txt", nil)
 	f.cookie = f.call("POST", "login", object{"name": "reader", "password": "reader-secret"}, 200).Result().Cookies()[0].Value
 	f.call("GET", "files?volume="+home, nil, 403)
 	if list := f.call("GET", "direct-shares", nil, 200).Body.String(); !strings.Contains(list, "album") || strings.Contains(list, home) {
@@ -192,6 +265,11 @@ func TestSharePictures(t *testing.T) {
 	}
 	check(os.WriteFile(f.file("report.txt"), []byte("hello"), 0600))
 	via := f.shareItem(f.vid, viewer, directView|directDelegate)
+	access := "access?volume=" + f.vid + "&path=report.txt"
+	if strings.Contains(f.call("GET", access, nil, 200).Body.String(), `"picture"`) ||
+		strings.Contains(f.call("GET", access+"&pictures=1", nil, 200).Body.String(), "cdn.example") {
+		t.Fatal("untrusted recipient photo in item details")
+	}
 	run(f.s.db, "UPDATE sessions SET uid=? WHERE id=?", viewer, digest(f.cookie))
 
 	search := object{"via": via, "query": "recipient"}
@@ -208,6 +286,12 @@ func TestSharePictures(t *testing.T) {
 		strings.Contains(f.call("POST", "share-users", search, 200).Body.String(), `"picture"`) {
 		t.Fatal("pictures should be opt-in")
 	}
+	run(f.s.db, "UPDATE sessions SET uid=(SELECT uid FROM direct_shares WHERE id=?) WHERE id=?", via, digest(f.cookie))
+	details := f.call("GET", access+"&pictures=1", nil, 200).Body.String()
+	if !strings.Contains(details, `"picture":"https://id.example/one"`) || strings.Contains(details, "cdn.example") || strings.Contains(details, "other.example") {
+		t.Fatalf("unexpected recipient photos in item details: %s", details)
+	}
+	run(f.s.db, "UPDATE sessions SET uid=? WHERE id=?", viewer, digest(f.cookie))
 	run(f.s.db, "UPDATE direct_shares SET rights=? WHERE id=?", directView, via)
 	f.call("POST", "share-users?pictures=1", search, 403)
 }

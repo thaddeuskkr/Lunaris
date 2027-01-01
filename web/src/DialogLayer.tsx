@@ -1,5 +1,5 @@
 import { AnimatePresence, usePresence } from 'motion/react';
-import { useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useEffectEvent, useLayoutEffect, useState, type ReactNode, type RefObject } from 'react';
 import { play, reducedMotion, surfaceMotion } from './motion';
 
 export function useLayerSession(open: boolean, resume = false) {
@@ -21,13 +21,14 @@ let finishExit: (() => void) | undefined;
 
 export function useDialog(ref: RefObject<HTMLDialogElement | null>, open = true) {
     const [present, remove] = usePresence();
+    const onExitComplete = useEffectEvent(() => remove?.());
     useLayoutEffect(() => {
         const el = ref.current;
         if (!open || !el || (!present && reducedMotion())) {
             if (open) el?.close();
             // Even a zero-duration exit must wait for AnimatePresence to register it
             // in the parent's layout effect. This also covers the desktop file pane.
-            if (!present && remove) queueMicrotask(remove);
+            if (!present) queueMicrotask(onExitComplete);
             return;
         }
         if (present) {
@@ -55,7 +56,7 @@ export function useDialog(ref: RefObject<HTMLDialogElement | null>, open = true)
         const finish = () => {
             if (finishExit !== finish) return;
             finishExit = undefined;
-            remove?.();
+            onExitComplete();
         };
         finishExit?.();
         finishExit = finish;
@@ -64,7 +65,7 @@ export function useDialog(ref: RefObject<HTMLDialogElement | null>, open = true)
             if (finishExit === finish) finishExit = undefined;
             shade?.remove();
         };
-    }, [ref, open, present, remove]);
+    }, [ref, open, present]);
     useLayoutEffect(() => {
         const el = ref.current;
         return () => el?.close();

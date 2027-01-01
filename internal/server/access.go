@@ -11,7 +11,21 @@ func (s *Server) accessSummary(w http.ResponseWriter, r *http.Request, u user) {
 	q := r.URL.Query()
 	v := s.access(u, q.Get("volume"), List)
 	p := q.Get("path")
-	v.inspect(p, false)
+	st := v.inspect(p, false)
+	rights := v.rightsAt(p)
+	recipients := []object{}
+	if available := allowedDirect(rights); available != 0 && p != "" {
+		if !st.IsDir() {
+			available &^= directUpload
+		}
+		recipients = s.rows(shareProfiles+`SELECT g.id,b.name,b.username,b.picture,g.rights & ?7 AS rights
+ FROM (`+activeDirectShares+` AND f.path=?5 AND d.identity=?6) g JOIN profiles b ON b.id=g.recipient
+ WHERE g.rights & ?7 & ?8 ORDER BY b.name COLLATE NOCASE,b.username,b.id`,
+			u.ID, v.ID, s.settings.Load().OIDC.Only, directDelegate, p, linkIdentity(st), available, directView|directUpload)
+		if len(recipients) > 0 {
+			s.filterPictures(r, u, recipients)
+		}
+	}
 	grants := []object{}
 	restricted := []object{}
 	if !v.Personal {
@@ -36,7 +50,9 @@ func (s *Server) accessSummary(w http.ResponseWriter, r *http.Request, u user) {
 			}
 		}
 	}
-	respond(w, object{"rights": v.rightsAt(p), "private": v.Personal, "admin": u.Admin && !v.Personal, "grants": grants, "restrictions": restricted, "publicFolder": insideFolder(s.linkLocations(v.ID).public, p)})
+	respond(w, object{"rights": rights, "private": v.Personal, "admin": u.Admin && !v.Personal,
+		"grants": grants, "restrictions": restricted, "recipients": recipients,
+		"publicFolder": insideFolder(s.linkLocations(v.ID).public, p)})
 }
 
 // Count successful metadata opens, download requests and completed uploads.

@@ -47,7 +47,7 @@ import {
 } from './api';
 import { Button, Icon, useMediaQuery } from './controls';
 import { FileIcon } from './ui';
-import { AccessSummary, LinkStatus, type LinkAccess } from './Links';
+import { AccessSummary, directShareLabel, LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
 import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo, type Play } from './Media';
 import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
@@ -285,6 +285,12 @@ export const FileCells = memo(function FileCells({
     const marks = markings(item);
     const description = markSummary(marks);
     const locked = item.shared?.locked;
+    const hintText = locked
+        ? 'Link password required'
+        : !Dir && !read
+          ? 'Open details. Preview is unavailable with this level of access.'
+          : description;
+    const sharing = directShareLabel(access);
     const date = locked ? '—' : fileDate(item, captureSort);
     return (
         <>
@@ -292,11 +298,7 @@ export const FileCells = memo(function FileCells({
                 className="filename"
                 aria-label={drive ? drive + ' / ' + (Path || Name) : search ? Path : Name}
                 aria-description={
-                    locked
-                        ? 'Link password required'
-                        : !Dir && !read
-                          ? 'Open details. Preview is unavailable with this level of access.'
-                          : description || undefined
+                    hintText && sharing ? hintText + ' · ' + sharing : hintText || sharing || undefined
                 }
                 title={description ? Path + ' · ' + description : Path}
             >

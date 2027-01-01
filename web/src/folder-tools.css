@@ -32,6 +32,9 @@
         text-wrap: balance;
         text-align: end;
     }
+    .heading .link-indicator:has(+ .folder-count) {
+        margin-inline-end: 0.375rem;
+    }
 }
 @container (18rem < width <= 23rem) {
     .body .heading:has(.path-editor):has(.folder-count) h1 {
