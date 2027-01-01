@@ -76,6 +76,12 @@ func attribute(t *sql.Tx, vid, path, uid string, size int64) {
 type moveSource struct{ uid, vid, path string }
 
 func (s *Server) used(ctx context.Context, u user) int64 {
+	used, _ := s.usageBytes(ctx, u)
+	return used
+}
+
+// Capture the private subtotal during the same walk used for account quotas.
+func (s *Server) usageBytes(ctx context.Context, u user) (used, privateUsed int64) {
 	require(u.home != nil, 409, "Personal storage unavailable")
 	// Skip exactly the paths already charged at their destinations. A fixed
 	// byte deduction would over-credit a folder as its children disappear.
@@ -90,10 +96,10 @@ func (s *Server) used(ctx context.Context, u user) int64 {
 		}
 		return true
 	})
-	used := u.home.sizeExcept(ctx, "", skip[u.home.ID]) + s.retainedBytes(u.home.ID)
+	privateUsed = u.home.sizeExcept(ctx, "", skip[u.home.ID]) + s.retainedBytes(u.home.ID)
 	var retained int64
 	check(s.db.QueryRow("SELECT coalesce(sum(o.size),0) FROM retained_owners o JOIN retained h ON h.id=o.id WHERE o.uid=? AND h.state IN ('stored','restoring','purging')", u.ID).Scan(&retained))
-	used += retained
+	used = privateUsed + retained
 	rows, e := s.db.QueryContext(ctx, `SELECT v.root,f.vid,f.path,o.size FROM ownership o
  JOIN files f ON f.id=o.fid JOIN volumes v ON v.id=f.vid WHERE o.uid=?`, u.ID)
 	check(e)
@@ -118,5 +124,5 @@ func (s *Server) used(ctx context.Context, u user) int64 {
 		used += size
 	}
 	check(rows.Err())
-	return used
+	return used, privateUsed
 }

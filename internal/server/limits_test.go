@@ -62,6 +62,43 @@ func TestUsageAlwaysUsesPrivateDisk(t *testing.T) {
 	}
 }
 
+func TestPrivateUsageSeparateFromQuota(t *testing.T) {
+	f := setup(t)
+	shared, home := f.vid, f.home()
+	verify := func(private, account int64) {
+		t.Helper()
+		var got struct {
+			PrivateUsed *int64
+			Used        int64
+		}
+		body := f.call("GET", "usage", nil, 200).Body
+		check(json.Unmarshal(body.Bytes(), &got))
+		if got.PrivateUsed == nil || *got.PrivateUsed != private || got.Used != account {
+			t.Fatalf("expected %d private and %d account bytes, got %s", private, account, body)
+		}
+	}
+	upload := func(vid, name string) {
+		f.call("PUT", "rules?volume="+vid, driveRules{Retention: 7}, 200)
+		m := f.upload(name, []byte(name))
+		m.Volume = vid
+		path := "uploads/" + f.post("uploads", m)
+		f.call("PUT", path+"/0", []byte(name), 200)
+		f.call("POST", path+"/finish", nil, 200)
+	}
+	upload(shared, "shared")
+	verify(0, 6)
+	upload(home, "mine")
+	verify(4, 10)
+	uid := f.s.current(f.request("GET", "me", nil)).ID
+	f.post("admin/user", object{"id": uid, "name": "admin", "admin": true, "storageLimit": 10})
+	f.call("POST", "uploads", f.upload("extra", []byte("x")), 413)
+	verify(4, 10)
+	// Only the private drive's retained files belong in the displayed subtotal.
+	f.call("POST", "files", f.op("delete", "shared"), 200)
+	f.call("POST", "files", operation{Volume: home, Op: "delete", Paths: []string{"mine"}}, 200)
+	verify(4, 10)
+}
+
 func TestSharedDriveDisplayName(t *testing.T) {
 	f := setup(t)
 	checkNames := func(want map[string]string) {

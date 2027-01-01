@@ -1651,14 +1651,17 @@ async function checkStorageColours(p) {
     for (const used of [79, 80, 90, 100, 101]) {
         await p.route(
             '**/api/v1/usage',
-            (route) => route.fulfill({ json: { used, total: 100, limit: 100, reserved: 0 } }),
+            (route) => route.fulfill({ json: { used, privateUsed: 6, total: 100, limit: 100, reserved: 0 } }),
             { times: 1 },
         );
         await refresh();
         await p
             .locator('aside .storage')
-            .getByText(used + ' B of 100 B used', { exact: true })
+            .getByText(Math.max(0, 100 - used) + ' B left of 100 B', { exact: true })
             .waitFor();
+        if (used > 100) await p.getByText('Storage limit exceeded', { exact: true }).waitFor();
+        await p.locator('aside .storage').getByText('6 B used in Private files', { exact: true }).waitFor();
+        assert.equal(await meter.evaluate((el) => el.value), Math.min(100, used));
         assert.equal(await p.locator('aside .storage .flex > span').innerText(), 'Storage');
         colours.push(await meter.evaluate((el) => getComputedStyle(el).accentColor));
     }
@@ -2783,7 +2786,10 @@ try {
     for (const available of [0, 25]) {
         await p.route(
             '**/api/v1/usage',
-            (route) => route.fulfill({ json: { used: 6, total: 100, available, limit: 0, reserved: 4 } }),
+            (route) =>
+                route.fulfill({
+                    json: { used: 26, privateUsed: 6, total: 100, available, limit: 0, reserved: 4 },
+                }),
             { times: 1 },
         );
         await p.getByLabel('Refresh', { exact: true }).click();

@@ -149,7 +149,14 @@ export function PrivateLocation({
     );
 }
 
-type Usage = { reserved: number; used: number; total: number; limit: number; available?: number };
+type Usage = {
+    reserved: number;
+    used: number;
+    privateUsed: number;
+    total: number;
+    limit: number;
+    available?: number;
+};
 
 export function useStorageUsage(version: number, limit: number, active: boolean) {
     const [usage, set] = useState<Usage | null>();
@@ -172,24 +179,25 @@ export function StorageUsage({
     const title = 'Storage';
     const total = usage?.total ?? 0;
     let used: number | undefined;
-    let disk = '';
+    let space = '';
     if (usage?.limit === 0) {
         if (usage.available !== undefined && total > 0) {
             // Disk availability already reflects written chunks and other users' files.
             used = total - usage.available;
-            disk = bytes(usage.available, 2) + ' free of ' + bytes(total, 2);
+            space = bytes(usage.available, 2) + ' free of ' + bytes(total, 2);
         } else {
-            disk = 'Disk space unavailable';
+            space = 'Disk space unavailable';
         }
     } else if (usage) {
+        // Shared files and reservations still consume account quota.
         used = Math.min(usage.used + usage.reserved, total);
+        space = bytes(total - used, 2) + ' left of ' + bytes(total, 2);
     }
     const percent = used === undefined ? 0 : (used / total) * 100;
     const level =
         percent >= 100 ? 'full' : percent >= 90 ? 'critical' : percent >= 80 ? 'warning' : undefined;
-    const account = usage
-        ? bytes(usage.used, 2) +
-          (usage.limit ? ' of ' + bytes(usage.limit, 2) + ' used' : ' used · No account limit')
+    const privateUsage = usage
+        ? bytes(usage.privateUsed, 2) + (usage.limit ? ' used in Private files' : ' used · No account limit')
         : usage === null
           ? 'Usage unavailable'
           : 'Checking storage…';
@@ -202,7 +210,8 @@ export function StorageUsage({
                 ? 'Storage limit exceeded'
                 : 'Storage full'
             : '';
-    const details = [disk && 'Private files disk', disk, account, reserved].filter(Boolean).join('\n');
+    const source = usage?.limit ? 'Account quota' : 'Private files disk';
+    const details = [space && source, space, privateUsage, reserved].filter(Boolean).join('\n');
     return (
         <div
             className="storage"
@@ -230,12 +239,12 @@ export function StorageUsage({
                             max={total}
                         />
                     )}
-                    {disk && (
-                        <small className="disk-space" title="Private files disk">
-                            {disk}
+                    {space && (
+                        <small className="disk-space" title={source}>
+                            {space}
                         </small>
                     )}
-                    <small>{account}</small>
+                    <small>{privateUsage}</small>
                     {quota && <small>{quota}</small>}
                     {reserved && <small>{reserved}</small>}
                     {warning && <small className="font-semibold">{warning}</small>}

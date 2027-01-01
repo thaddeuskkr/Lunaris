@@ -299,10 +299,10 @@ Set the **Default storage limit** under **Administration → Server → General*
 2. Otherwise, the smallest configured group limit applies. An unlimited group overrides the default if no group has a finite limit. This includes groups synced from OIDC.
 3. With no overrides, the server default applies. Choose the inherited option to remove an override.
 
-**Storage** in the sidebar shows your account usage and any pending upload reservations. What the bar and collapsed ring measure depends on your account limit.
+**Storage** shows bytes used by **Private files**, including private Trash and previous versions. Shared files count toward your account quota but stay out of this number.
 
-- **Unlimited** always shows free space on the **Private files** disk, even on shared drives. The meter includes space used by other accounts and applications. Your account usage appears separately.
-- **With a limit**, the meter shows your account usage plus the full size of pending uploads as a share of your limit.
+- **Unlimited** shows free space on the **Private files** disk. The meter includes space used by other accounts and applications.
+- **With a limit**, the meter shows account usage and pending upload reservations. The remaining space reflects both.
 
 The meter refreshes after changes and every minute while the file browser is visible. It uses the app accent below 80%, turns amber at 80%, orange at 90% and red at 100%.
 

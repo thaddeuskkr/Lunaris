@@ -23,9 +23,9 @@ func (s *Server) storageLimit(uid string) int64 {
 }
 
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, u user) {
-	used := s.used(r.Context(), u)
+	used, privateUsed := s.usageBytes(r.Context(), u)
 	limit := s.storageLimit(u.ID)
-	result := object{"used": used, "total": limit, "limit": limit, "reserved": s.accountReservations(u.ID, "")}
+	result := object{"used": used, "privateUsed": privateUsed, "total": limit, "limit": limit, "reserved": s.accountReservations(u.ID, "")}
 	if limit == 0 {
 		dir, e := u.home.Root.Open(".")
 		check(e)
