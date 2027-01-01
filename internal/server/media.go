@@ -50,7 +50,7 @@ func (s *Server) mediaRoutes() {
 	s.storageRoute("POST /api/v1/admin/thumbnail-cache", s.thumbnailJob)
 	s.route("DELETE /api/v1/admin/thumbnail-cache", s.clearThumbnailCache)
 	tools, set := os.LookupEnv("LUNARIS_MEDIA_TOOLS")
-	if !set || tools == "1" || strings.EqualFold(tools, "true") {
+	if !set || flagEnabled(tools) {
 		for name, tool := range map[string]*string{"ffmpeg": &m.ffmpeg, "ffprobe": &m.ffprobe, "exiftool": &m.exiftool} {
 			if p, err := exec.LookPath(name); err == nil && filepath.IsAbs(p) {
 				*tool = p

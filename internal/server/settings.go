@@ -89,6 +89,20 @@ func canonical(p string) string {
 	check(e)
 	return real
 }
+
+func flagEnabled(value string) bool {
+	return value == "1" || strings.EqualFold(value, "true")
+}
+
+func envFlag(name string) bool {
+	value := os.Getenv(name)
+	if flagEnabled(value) {
+		return true
+	}
+	require(value == "" || value == "0" || strings.EqualFold(value, "false"), 400, name+" must be 0, 1, false or true")
+	return false
+}
+
 func environment() Config {
 	addr, e := ParseListen(os.Getenv("LUNARIS_LISTEN"))
 	check(e)

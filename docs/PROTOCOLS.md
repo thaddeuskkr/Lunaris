@@ -12,7 +12,9 @@ Both protocols recheck app passwords, account status and permissions. Revocation
 
 ## WebDAV
 
-Set `LUNARIS_WEBDAV=1`. Mount the same address you open in your browser, for example `https://files.example.com/`. The root lists the drives available to your app password. To mount one drive, choose it under **WebDAV drive** and copy its address, `https://files.example.com/<drive-id>/`. Normal browser visits still open the web app.
+Set `LUNARIS_WEBDAV=true` or `LUNARIS_WEBDAV=1`. With Docker Compose, add the setting to the `.env` file beside `compose.yaml` and run `docker compose up -d`.
+
+Mount the same address you open in your browser, for example `https://files.example.com/`. The root lists the drives available to your app password. To mount one drive, choose it under **WebDAV drive** and copy its address, `https://files.example.com/<drive-id>/`. Normal browser visits still open the web app.
 
 **Upgrading from the previous mount path?** Save and close open documents before upgrading. Eject the old mount and reconnect at the root. The previous `/dav/` path has been removed. Forward WebDAV requests at the site root and drive paths without rewriting the URL.
 

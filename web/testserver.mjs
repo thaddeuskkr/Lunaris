@@ -9,6 +9,11 @@ import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 
+export function envEnabled(name) {
+    const value = process.env[name];
+    return value === '1' || value?.toLowerCase() === 'true';
+}
+
 export async function setUploadConcurrency(api, values) {
     const { settings } = await api('admin/settings');
     await api(
@@ -43,7 +48,7 @@ export async function exercise(name, fn, { webdav = false } = {}) {
                     LUNARIS_DATA_DIR: join(tmp, 'data'),
                     LUNARIS_STORAGE_BASE: tmp,
                     LUNARIS_SFTP_LISTEN: '',
-                    LUNARIS_WEBDAV: webdav ? '1' : '',
+                    LUNARIS_WEBDAV: String(webdav),
                     LUNARIS_EVENT_HOOK: '',
                 },
                 stdio: ['ignore', 'ignore', 'pipe'],
@@ -55,10 +60,9 @@ export async function exercise(name, fn, { webdav = false } = {}) {
             });
         };
         start();
-        browser =
-            process.env.LUNARIS_TEST_WEBKIT === '1'
-                ? await webkit.launch()
-                : await chromium.launch({ executablePath: process.env.CHROME });
+        browser = envEnabled('LUNARIS_TEST_WEBKIT')
+            ? await webkit.launch()
+            : await chromium.launch({ executablePath: process.env.CHROME });
         const makePage = async (options) => {
             const page = await browser.newPage({ viewport: { width: 1320, height: 840 }, ...options });
             page.setDefaultTimeout(9000);

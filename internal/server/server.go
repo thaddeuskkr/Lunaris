@@ -255,11 +255,7 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 	s.liveSlots = make(chan struct{}, 4)
 	s.Config = environment()
 	s.lockData()
-	switch os.Getenv("LUNARIS_PORTABLE_IDENTITIES") {
-	case "", "0", "1":
-	default:
-		fail(400, "LUNARIS_PORTABLE_IDENTITIES must be 0 or 1")
-	}
+	portable := envFlag("LUNARIS_PORTABLE_IDENTITIES")
 	s.quotaInterval = 30 * time.Second
 	if raw := os.Getenv("LUNARIS_QUOTA_RECHECK"); raw != "" {
 		d, e := time.ParseDuration(raw)
@@ -402,7 +398,7 @@ func openServer(ui fs.FS, prepare bool, output io.Writer) (s *Server, err error)
 			}
 		}
 	})
-	s.portable = os.Getenv("LUNARIS_PORTABLE_IDENTITIES") == "1"
+	s.portable = portable
 	s.Logger().Info("Server initialized", "setup_required", s.setupToken != "", "shared_roots", len(s.roots),
 		"oidc", s.settings.Load().OIDC.Issuer != "", "webdav", s.protocols.dav, "sftp", s.protocols.listener != nil,
 		"ffmpeg", s.media.ffmpeg != "", "ffprobe", s.media.ffprobe != "", "exiftool", s.media.exiftool != "",

@@ -16,10 +16,10 @@ import (
 // Exercise WebDAVFS itself, including its OPTIONS capability probe, file
 // open/close locks, conditional PUT and save-by-rename behavior.
 func TestWebDAVMacOS(t *testing.T) {
-	if os.Getenv("LUNARIS_TEST_WEBDAV") != "1" {
+	if !flagEnabled(os.Getenv("LUNARIS_TEST_WEBDAV")) {
 		t.Skip("Set LUNARIS_TEST_WEBDAV=1 to run the macOS WebDAV mount integration")
 	}
-	t.Setenv("LUNARIS_WEBDAV", "1")
+	t.Setenv("LUNARIS_WEBDAV", "true")
 	f := setup(t)
 	d, other := f.mountPassword(false), f.mountPassword(false)
 	// Keep the mount and listener up while restarting the application.

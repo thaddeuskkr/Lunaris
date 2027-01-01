@@ -15,7 +15,7 @@ import (
 )
 
 func TestMountOpenSSH(t *testing.T) {
-	if os.Getenv("LUNARIS_TEST_OPENSSH") != "1" {
+	if !flagEnabled(os.Getenv("LUNARIS_TEST_OPENSSH")) {
 		t.Skip("Set LUNARIS_TEST_OPENSSH=1 to run the OpenSSH client integration")
 	}
 	t.Setenv("LUNARIS_SFTP_LISTEN", "127.0.0.1:0")

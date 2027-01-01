@@ -29,15 +29,11 @@ func (s *Server) startProtocols() {
 		s.protocols.proxy = net.ParseIP(peer)
 		require(s.protocols.proxy != nil && !s.protocols.proxy.IsUnspecified(), 400, "LUNARIS_DAV_PROXY requires a single proxy IP")
 	}
-	switch os.Getenv("LUNARIS_WEBDAV") {
-	case "", "0":
-	case "1":
+	if envFlag("LUNARIS_WEBDAV") {
 		for _, public := range s.Config.origins {
 			require(public.Scheme == "https" || loopback(public.Hostname()), 400, "WebDAV requires an HTTPS public URL or loopback")
 		}
 		s.protocols.dav = true
-	default:
-		fail(400, "Set LUNARIS_WEBDAV to 0 or 1")
 	}
 	if addr := os.Getenv("LUNARIS_SFTP_LISTEN"); addr != "" {
 		s.startSFTP(addr)

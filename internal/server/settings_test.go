@@ -198,8 +198,52 @@ func TestLiveIdentityChanges(t *testing.T) {
 		t.Fatal("stale flow")
 	}
 }
+
+func TestBooleanEnvironment(t *testing.T) {
+	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
+	t.Setenv("LUNARIS_PUBLIC_URL", "")
+	t.Setenv("LUNARIS_SFTP_LISTEN", "")
+	t.Setenv("LUNARIS_MEDIA_TOOLS", "0")
+	for _, tc := range []struct {
+		webdav, portable      string
+		wantDAV, wantPortable bool
+	}{
+		{"", "", false, false},
+		{"1", "0", true, false},
+		{"0", "1", false, true},
+		{"true", "false", true, false},
+		{"false", "true", false, true},
+		{"TRUE", "TrUe", true, true},
+		{"FaLsE", "FALSE", false, false},
+	} {
+		t.Setenv("LUNARIS_WEBDAV", tc.webdav)
+		t.Setenv("LUNARIS_PORTABLE_IDENTITIES", tc.portable)
+		s, err := New(fstest.MapFS{})
+		if err != nil {
+			t.Errorf("WebDAV=%q portable identities=%q: %v", tc.webdav, tc.portable, err)
+			continue
+		}
+		if s.protocols.dav != tc.wantDAV || s.portable != tc.wantPortable {
+			t.Errorf("WebDAV=%q portable identities=%q: got %t, %t", tc.webdav, tc.portable, s.protocols.dav, s.portable)
+		}
+		s.Close()
+	}
+}
+
 func TestInvalidEnvironment(t *testing.T) {
 	t.Setenv("LUNARIS_DATA_DIR", t.TempDir())
+	t.Setenv("LUNARIS_PUBLIC_URL", "")
+	for _, name := range []string{"LUNARIS_WEBDAV", "LUNARIS_PORTABLE_IDENTITIES"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "yes")
+			if s, err := New(fstest.MapFS{}); err == nil {
+				s.Close()
+				t.Errorf("accepted invalid %s", name)
+			} else if !strings.Contains(err.Error(), name) {
+				t.Errorf("expected error naming %s, got %v", name, err)
+			}
+		})
+	}
 	for _, value := range []string{
 		"https://files.example/path", "https://files.example,", "https://user@files.example",
 		"https://files.example:0", "https://files.example?query", "https://files.example#",

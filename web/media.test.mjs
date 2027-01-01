@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { exercise } from './testserver.mjs';
+import { envEnabled, exercise } from './testserver.mjs';
 
-const external = process.env.MEDIA_TOOLS_TEST === '1';
-process.env.LUNARIS_MEDIA_TOOLS = external ? '1' : '';
+const external = envEnabled('MEDIA_TOOLS_TEST');
+process.env.LUNARIS_MEDIA_TOOLS = String(external);
 
 // A synthetic PCM fixture with one isolated sample in each 1/160th segment.
 function wav() {

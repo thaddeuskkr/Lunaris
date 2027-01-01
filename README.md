@@ -44,7 +44,7 @@ To check which build is running, look in the bottom-right corner of the sign-in 
 
 ## Environment
 
-Lunaris stores runtime settings in SQLite. The process reads these deployment variables on startup.
+Lunaris stores runtime settings in SQLite. The process reads these deployment variables on startup. Boolean settings accept `true` or `1` to enable and `false` or `0` to disable. The words are case-insensitive.
 
 | Variable               | Default                               | Purpose                                                                                                                                                                                        |
 | ---------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -55,8 +55,8 @@ Lunaris stores runtime settings in SQLite. The process reads these deployment va
 | `LUNARIS_DATA_DIR`     | `./data`                              | Private directory containing lunaris.db and its SQLite sidecars.                                                                                                                               |
 | `LUNARIS_STORAGE_BASE` | Unset                                 | Optional existing parent directory restricting the paths administrators can connect. Paths are checked after resolving symlinks.                                                               |
 | `LUNARIS_QUOTA_RECHECK` | `30s` | Maximum age of usage totals for new reservations and upload completion. Use `0` to rescan every time. The upper limit is `5m`. |
-| `LUNARIS_PORTABLE_IDENTITIES` | Off | Set to `1` for storage that changes device or inode numbers between clean restarts. Read [Backup and restore](#backup-and-restore) first. |
-| `LUNARIS_WEBDAV` | Off | Set to `1` to serve [WebDAV](docs/PROTOCOLS.md#webdav) at the site root (`/`). Use a File management app password to edit in Finder. [File locks](docs/PROTOCOLS.md#file-locks) survive restarts and apply to the web app, API and SFTP. |
+| `LUNARIS_PORTABLE_IDENTITIES` | Off | Set to `true` or `1` for storage that changes device or inode numbers between clean restarts. Read [Backup and restore](#backup-and-restore) first. |
+| `LUNARIS_WEBDAV` | Off | Set to `true` or `1` to serve [WebDAV](docs/PROTOCOLS.md#webdav) at the site root (`/`). Use a File management app password to edit in Finder. [File locks](docs/PROTOCOLS.md#file-locks) survive restarts and apply to the web app, API and SFTP. |
 | `LUNARIS_DAV_PROXY` | Unset | One additional trusted proxy IP for forwarded HTTPS with WebDAV. |
 | `LUNARIS_SFTP_LISTEN` | Unset | Explicit SFTP listener address and port. Preserve the private host key in the data directory. |
 | `LUNARIS_MEDIA_TOOLS` | On when installed | Leave unset or use `1` or `true` to detect [FFmpeg, FFprobe and ExifTool](docs/MEDIA.md#optional-media-tools). Set to `0` or `false` to disable them. An explicitly empty value also disables them. |
