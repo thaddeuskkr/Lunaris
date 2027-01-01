@@ -18,17 +18,6 @@ import (
 	"golang.org/x/image/font/opentype"
 )
 
-// A test server re-executes the test binary instead of main.go.
-func TestMain(m *testing.M) {
-	if len(os.Args) >= 2 && os.Args[1] == "raw-preview" {
-		if RenderRaw(os.Args[2:]...) != nil {
-			os.Exit(1)
-		}
-		return
-	}
-	os.Exit(m.Run())
-}
-
 func TestNativeRawPreview(t *testing.T) {
 	t.Setenv("LUNARIS_MEDIA_TOOLS", "")
 	f := setup(t)

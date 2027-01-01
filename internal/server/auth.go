@@ -53,8 +53,10 @@ func (policy PasswordPolicy) hash(p string) string {
 	return password(p)
 }
 
+var passwordCost = 12
+
 func password(p string) string {
-	hash, err := bcrypt.GenerateFromPassword([]byte(p), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(p), passwordCost)
 	check(err)
 	return string(hash)
 }

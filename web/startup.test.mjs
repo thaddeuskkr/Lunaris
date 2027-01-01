@@ -57,29 +57,32 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
         if (r.url().endsWith('/dusk.svg')) wallpaper.push(r.url());
     });
 
-    // Hold the actual response so we can inspect the loading state without
-    // racing a local request or assuming how fast a particular device boots.
+    // The public link request can start after the 450 ms loading delay on a busy runner.
+    // Pause before navigation so the initial state is observable on every route.
+    await p.clock.install();
     async function pending(page, href, path, theme) {
+        await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
         const { promise, resolve } = Promise.withResolvers();
         await page.route('**/api/v1/' + path, resolve, { times: 1 });
         await page.goto(href);
+        await page.clock.fastForward(449);
+        const opacity = await page.locator('.startup').evaluate((el) => getComputedStyle(el).opacity);
+        assert.equal(opacity, '0');
+        await page.clock.resume();
         const route = await promise;
         assert.equal(await page.locator('.login-card').count(), 0);
         const state = await page.evaluate(() => {
             const body = getComputedStyle(document.body);
-            const status = getComputedStyle(document.querySelector('.startup'));
             return [
                 document.querySelector('meta[name="color-scheme"]').content,
                 body.backgroundImage,
                 body.backgroundColor,
-                status.opacity,
             ];
         });
         assert.deepEqual(state, [
             theme,
             'none',
             theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(25, 28, 37)',
-            '0',
         ]);
         await page.waitForFunction(
             () => getComputedStyle(document.querySelector('.startup')).opacity === '1',
@@ -152,6 +155,7 @@ await exercise('startup', async ({ p, api, url, vid, makePage, shot }) => {
 
     const share = await api('shares', { id: folderID, permissions: 4, ttl: 3600 });
     const guest = await makePage({ viewport: { width: 375, height: 812 }, colorScheme: 'dark' });
+    await guest.clock.install();
     const link = await pending(guest, share.url, 'public/*', 'light dark');
     await shot(guest, 'mobile');
     await link.continue();

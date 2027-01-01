@@ -4,7 +4,7 @@
     "scripts": {
         "test": "node e2e.mjs && npm run test:features",
         "test:ci": "node --test --test-concurrency=2 startup.test.mjs browsing.test.mjs operations.test.mjs access.test.mjs password-policy.test.mjs settings.test.mjs transfer.test.mjs hash-ahead.test.mjs upload-concurrency.test.mjs verification.test.mjs resume.test.mjs download.test.mjs direct-shares.test.mjs shared-browser.test.mjs shared-browsing.test.mjs shared-favourites.test.mjs shared-library.test.mjs public-download.test.mjs",
-        "test:features": "node --test --test-concurrency=1 *.test.mjs",
+        "test:features": "node --test --test-concurrency=2 *.test.mjs",
         "build": "tsc --noEmit && vite build",
         "dev": "vite"
     },

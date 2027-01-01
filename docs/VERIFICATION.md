@@ -2,11 +2,13 @@
 
 Run `make test` for the production build, vet, server and CLI tests. Run `make browser` for the main Chromium workflow and the feature checks below. Each browser run uses temporary drives and a loopback server. Once built, run an individual check from `web` with, for example, `node history.test.mjs`. Set `CHROME` to an installed Chromium executable if needed.
 
-On pushes and pull requests, the **Container** workflow runs the full Go checks alongside a non-root container health check and a focused Chromium suite against the packaged binary. Run `npm run test:ci` from `web` after `make build` to check startup, browsing, file operations, permissions, password policies, drive settings, transfers and sharing locally. Both jobs must pass before a push can publish images.
+On pushes and pull requests, the **Container** workflow runs the full Go checks alongside a non-root container health check. Three parallel jobs split the focused Chromium suite and use the same executable from that container. All checks must pass before a push can publish images.
 
-For the full browser suite, run `npm test` from `web` or choose **Actions → Container → Run workflow** on GitHub. Manual runs skip image publication.
+Run `npm run test:ci` from `web` after `make build` to check startup, browsing, file operations, permissions, password policies, drive settings, transfers and sharing locally. To repeat one CI job, use its shard number, for example `NODE_OPTIONS=--test-shard=2/3 npm run test:ci`.
 
-For concurrency checks use `go test -race -timeout 30m ./...`. The password hashing tests can exceed Go’s default ten-minute timeout under the race detector.
+For the full browser suite, run `npm test` from `web` or choose **Actions → Container → Run workflow** on GitHub. Manual runs split all feature files across three jobs and run `e2e.mjs` in a separate job. Each feature job runs up to two files at a time, as does the local suite. Manual runs skip image publication.
+
+For concurrency checks use `go test -race -timeout 30m ./...`. Only the `internal/server` test binary uses the minimum bcrypt cost. CLI and browser tests exercise the regular cost of 12. Server tests skip repeated codec probes by default. The media integration tests still select their own tool settings. Set `LUNARIS_MEDIA_TOOLS=1` to enable discovery across the suite.
 
 ## Feature coverage
 

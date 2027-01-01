@@ -18,9 +18,29 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const mib = 1 << 20
+
+func TestMain(m *testing.M) {
+	// A test server re-executes the test binary instead of main.go.
+	if len(os.Args) >= 2 && os.Args[1] == "raw-preview" {
+		if RenderRaw(os.Args[2:]...) != nil {
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Each fixture hashes a dummy password, creates an admin and signs in.
+	passwordCost = bcrypt.MinCost
+	// Avoid probing codecs on every startup. Media tests set their own modes.
+	if _, set := os.LookupEnv("LUNARIS_MEDIA_TOOLS"); !set {
+		check(os.Setenv("LUNARIS_MEDIA_TOOLS", "0"))
+	}
+	os.Exit(m.Run())
+}
 
 type fixture struct {
 	*testing.T

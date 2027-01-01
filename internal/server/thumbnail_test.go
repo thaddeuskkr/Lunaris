@@ -314,11 +314,14 @@ func TestThumbnailClearDuringRender(t *testing.T) {
 
 func TestThumbnailJobs(t *testing.T) {
 	f := setup(t)
+	// Hold the startup indexer and populate the inventory directly. Its automatic
+	// thumbnail pass would otherwise replace the manual job's progress between polls.
+	f.s.index.mu.Lock()
+	defer f.s.index.mu.Unlock()
 	const api = "admin/thumbnail-cache"
 	check(os.Mkdir(f.file("Event"), 0700))
 	photo := mediaFile(f, "Event/raw.nef", cameraSample(true))
-	f.s.refreshIndex(f.vid)
-	waitForIndex(f, "SELECT 1 FROM file_index WHERE path='Event/raw.nef'")
+	f.s.indexPass(t.Context(), map[string]bool{f.vid: true})
 	f.call("POST", api, object{"volume": f.vid, "path": "../Event"}, 400)
 	f.call("DELETE", api, nil, 200)
 	f.call("POST", api, object{"volume": f.vid, "path": "Event"}, 200)
@@ -329,7 +332,7 @@ func TestThumbnailJobs(t *testing.T) {
 	poll := func() { check(json.Unmarshal(f.call("GET", api, nil, 200).Body.Bytes(), &state)) }
 	for deadline := time.Now().Add(8 * time.Second); ; time.Sleep(30 * time.Millisecond) {
 		poll()
-		if state.Entries == 2 && state.Job.Checked == 1 && state.Job.State == "done" {
+		if state.Entries == 2 && state.Job.Manual && state.Job.Checked == 1 && state.Job.State == "done" {
 			break
 		}
 		if time.Now().After(deadline) {
