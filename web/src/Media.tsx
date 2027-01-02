@@ -1,10 +1,12 @@
-import { useIsPresent } from 'motion/react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { motion, useIsPresent } from 'motion/react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ListMusic, Music, Play } from 'lucide-react';
 import { scopedFile, fileURL, api, base, join, kind, message, type Item } from './api';
 import { Button } from './controls';
 import { engine } from './engine';
 import type { Play as StartPlayback } from './audioQueue';
+import { useMediaKeys } from './mediaKeys';
+import { fadeIn, ReducedMotion, useChangeMotion } from './motion';
 import './media.css';
 
 type Metadata = {
@@ -59,8 +61,28 @@ export function useMetadata(file: Item) {
 
 export function useCover(file: Item, meta?: Metadata) {
     const [failed, setFailed] = useState('');
+    const [loaded, setLoaded] = useState('');
+    const reduced = useContext(ReducedMotion);
     const url = meta?.cover ? base + fileURL(file, '/thumbnail?v=' + file.Modified) : '';
-    return { src: url !== failed ? url : '', onError: () => setFailed(url) };
+    const src = url !== failed ? url : '';
+    const hidden = { opacity: 0, scale: 0.94 };
+    return {
+        src,
+        image: src && (
+            <motion.img
+                key={src}
+                className="album-cover"
+                alt="Album cover"
+                src={src}
+                onLoad={() => setLoaded(src)}
+                onError={() => setFailed(src)}
+                initial={false}
+                animate={reduced || loaded === src ? { opacity: 1, scale: 1 } : hidden}
+                exit={hidden}
+                transition={{ duration: reduced ? 0 : 0.19, ease: [0.22, 0.58, 0.26, 1] }}
+            />
+        ),
+    };
 }
 
 export function createPlaylist(name: string, tracks: Item[], path: string, volume: string) {
@@ -115,19 +137,29 @@ export function AudioPreview({ file, play }: { file: Item; play: StartPlayback }
     const { data: meta } = useMetadata(file);
     const cover = useCover(file, meta);
     const native = kind(file.Name) === 'audio';
+    const reduced = useContext(ReducedMotion);
+    const heading = useChangeMotion<HTMLHeadingElement>(meta?.title);
+    const layout = {
+        layout: reduced ? false : 'position',
+        transition: { type: 'spring', visualDuration: 0.21, bounce: 0 },
+    } as const;
     return (
         <div className="media-info">
-            {cover.src ? (
-                <img {...cover} className="album-cover" alt="Album cover" />
-            ) : (
-                <Music aria-hidden className="audio-symbol" />
-            )}
-            <h2>{meta?.title || file.Name}</h2>
+            {cover.image || <Music aria-hidden className="audio-symbol" />}
+            <motion.h2 {...layout} ref={heading}>
+                {meta?.title || file.Name}
+            </motion.h2>
             {(meta?.artist || meta?.album) && (
-                <p className="muted">{[meta.artist, meta.album].filter(Boolean).join(' · ')}</p>
+                <p ref={fadeIn} className="muted">
+                    {[meta.artist, meta.album].filter(Boolean).join(' · ')}
+                </p>
             )}
-            {meta?.duration && <p className="muted">{clock(meta.duration)}</p>}
-            <div className="playback-options">
+            {meta?.duration && (
+                <p ref={fadeIn} className="muted">
+                    {clock(meta.duration)}
+                </p>
+            )}
+            <motion.div {...layout} className="playback-options">
                 {native && (
                     <Button onClick={() => play(file)}>
                         <Play />
@@ -142,13 +174,14 @@ export function AudioPreview({ file, play }: { file: Item; play: StartPlayback }
                 {!native && meta && !meta.transcode && (
                     <p>Playback requires media conversion on the server.</p>
                 )}
-            </div>
+            </motion.div>
         </div>
     );
 }
 
 function usePreviewVideo() {
     const video = useRef<HTMLVideoElement>(null);
+    useMediaKeys(video);
     const present = useIsPresent();
     useLayoutEffect(() => {
         if (!present) video.current?.pause();
@@ -158,7 +191,7 @@ function usePreviewVideo() {
 
 export function SharedVideo({ src, onError }: { src: string; onError: () => void }) {
     const { video } = usePreviewVideo();
-    return <video ref={video} controls src={src} onError={onError} />;
+    return <video ref={video} controls aria-keyshortcuts="K M J L" src={src} onError={onError} />;
 }
 
 export function VideoPreview({ file, play }: { file: Item; play: StartPlayback }) {
@@ -185,6 +218,7 @@ export function VideoPreview({ file, play }: { file: Item; play: StartPlayback }
             ) : (
                 <video
                     controls
+                    aria-keyshortcuts="K M J L"
                     ref={video}
                     preload="metadata"
                     autoPlay={converted && present}

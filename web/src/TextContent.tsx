@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { fadeIn, play, useChangeMotion } from './motion';
 import type { MarkedToken, Token, Tokens } from 'marked';
 import type { Run } from './text.worker';
 
@@ -129,13 +130,21 @@ export function TextContent({
         return stop;
     }, [text, extension, render, plain]);
     const active = result?.text === text && result.render === render ? result : undefined;
-    if (active?.tokens) return <article className="markdown-body">{markdown(active.tokens)}</article>;
+    const source = useChangeMotion<HTMLPreElement>(active?.runs, (el) => {
+        if (el && active?.runs) void play(el, { opacity: ['0.74', '1'] }, 0.18);
+    });
+    if (active?.tokens)
+        return (
+            <article className="markdown-body" ref={fadeIn}>
+                {markdown(active.tokens)}
+            </article>
+        );
     return (
         <>
             {render && (active || text.length > 262144) && (
                 <small className="muted">Showing the source for this large or complex document.</small>
             )}
-            <pre className="text-source" tabIndex={0}>
+            <pre ref={source} className="text-source" tabIndex={0}>
                 {active?.runs?.map(([css, value], i) =>
                     css ? (
                         <span className={css} key={i}>

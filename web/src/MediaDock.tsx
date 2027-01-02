@@ -1,7 +1,10 @@
 import { usePresence } from './Reveal';
-import { fadeIn } from './motion';
+import { AnimatePresence, motion } from 'motion/react';
+import { play as animate, ReducedMotion, useChangeMotion } from './motion';
+import { useMediaKeys } from './mediaKeys';
 import {
     memo,
+    useContext,
     useEffect,
     useLayoutEffect,
     useMemo,
@@ -195,7 +198,7 @@ export function MediaDock({
     return (
         <div className="folding-bar player-slot" {...dock.props}>
             <Track
-                key={request + '-' + index + '-' + converted}
+                trackKey={request + '-' + index + '-' + converted}
                 closing={dock.props.inert}
                 {...dock.value}
                 {...{ change, onNowPlaying, sound, setSound, timeKey }}
@@ -205,6 +208,7 @@ export function MediaDock({
 }
 
 function Track({
+    trackKey,
     closing,
     queue,
     change,
@@ -214,6 +218,7 @@ function Track({
     file,
     timeKey,
 }: Playback & {
+    trackKey: string;
     closing: boolean;
     sound: Sound;
     setSound: (sound: Sound) => void;
@@ -227,6 +232,14 @@ function Track({
     const [time, elapsed] = useState(resumeAt ?? 0);
     const [duration, length] = useState(0);
     const [error, fail] = useState('');
+    const [current, setCurrent] = useState(trackKey);
+    if (current !== trackKey) {
+        setCurrent(trackKey);
+        playing(false);
+        elapsed(resumeAt ?? 0);
+        length(0);
+        fail('');
+    }
     const { data: meta, error: metaError } = useMetadata(file);
     const cover = useCover(file, meta);
     const { data: wave } = useMedia<{ peaks: number[] }>(
@@ -244,6 +257,16 @@ function Track({
     const wrap = repeat === 'all';
     const previous = position > 0 || wrap;
     const following = position < tracks.length - 1 || wrap;
+    const canShuffle = tracks.length > 1 && !queue.more;
+    function toggleShuffle() {
+        change({ ...queue, order: order ? undefined : shuffle(tracks.length, index) });
+    }
+    function toggleRepeat() {
+        change({
+            ...queue,
+            repeat: repeat === 'one' ? undefined : repeat || tracks.length === 1 ? 'one' : 'all',
+        });
+    }
     function next(by: number) {
         const n = (position + by + tracks.length) % tracks.length;
         change({ ...queue, index: order ? order[n] : n, converted: false, resumeAt: undefined });
@@ -257,6 +280,7 @@ function Track({
         // Replaying a completed conversion needs the full stream again.
         if (offset && el.ended) return restart();
         el.play().catch((e) => {
+            if (audio.current !== el) return;
             if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') fail('Unable to play');
         });
     }
@@ -266,12 +290,56 @@ function Track({
         probe.volume = 0.5;
         return probe.volume === 0.5;
     });
+    const [volumeHint, hint] = useState(0);
+    const positionBar = useRef<HTMLDivElement>(null);
+    function toggleMute() {
+        setSound({ volume, muted: !muted });
+    }
+    function setVolume(level: number) {
+        setSound({ volume: level || volume, muted: level === 0 });
+    }
+    function seek(value: number) {
+        if (!audio.current) return;
+        audio.current.currentTime = Math.min(total, Math.max(0, value));
+        elapsed(audio.current.currentTime);
+    }
+    function togglePlayback() {
+        if (audio.current?.paused) play();
+        else audio.current?.pause();
+    }
+    useMediaKeys(audio, {
+        toggle: () => {
+            if (!problem && !unsupported) togglePlayback();
+        },
+        previous: tracks.length > 1 && previous ? () => next(-1) : undefined,
+        next: tracks.length > 1 && following ? () => next(1) : undefined,
+        shuffle: canShuffle ? toggleShuffle : undefined,
+        repeat: toggleRepeat,
+        mute: () => {
+            toggleMute();
+            hint((n) => n + 1);
+        },
+        volume: adjustable
+            ? (delta) => {
+                  setVolume(Math.min(100, Math.max(0, (muted ? 0 : volume) + delta)));
+                  hint((n) => n + 1);
+              }
+            : undefined,
+        seek:
+            total && !converted && !problem
+                ? (delta) => {
+                      seek((audio.current?.currentTime ?? 0) + delta);
+                      if (positionBar.current)
+                          void animate(positionBar.current, { opacity: ['0.55', '1'] }, 0.18);
+                  }
+                : undefined,
+    });
     useLayoutEffect(() => {
         if (audio.current && adjustable) audio.current.volume = volume / 100;
-    }, [volume, adjustable, closing]);
+    }, [volume, adjustable, closing, trackKey]);
     useLayoutEffect(() => {
         if (!unsupported && resumeAt === undefined) play();
-    }, [unsupported, resumeAt, closing]);
+    }, [unsupported, resumeAt, closing, trackKey]);
     useEffect(() => {
         const el = audio.current;
         if (!el) return;
@@ -293,25 +361,20 @@ function Track({
             el.removeEventListener('pause', saveTime);
             el.removeEventListener('seeked', saveTime);
         };
-    }, [timeKey, offset, closing]);
+    }, [timeKey, offset, closing, trackKey]);
     useEffect(() => {
         const el = audio.current;
         if (!el) return;
-        function exclusive(e: Event) {
-            if (e.target instanceof HTMLMediaElement && e.target.paused) return;
-            if (e.target === el) document.querySelector<HTMLVideoElement>('.video-preview video')?.pause();
-            if (e.target instanceof HTMLVideoElement && e.target.matches('.video-preview video')) el?.pause();
-        }
-        document.addEventListener('play', exclusive, true);
         return () => {
-            document.removeEventListener('play', exclusive, true);
             el.pause();
             el.removeAttribute('src');
             el.load();
         };
-    }, [closing]);
+    }, [closing, trackKey]);
     const title = meta?.title || file.Name;
     const artist = meta?.artist;
+    const reduced = useContext(ReducedMotion);
+    const info = useChangeMotion<HTMLDivElement>(file.ID + '\0' + title);
     useEffect(() => {
         if (closing || !running || problem) return;
         onNowPlaying(artist ? title + ' — ' + artist : title);
@@ -349,6 +412,7 @@ function Track({
         <section className="media-dock" aria-label="Audio player">
             {!closing && (
                 <audio
+                    key={trackKey}
                     ref={audio}
                     muted={muted}
                     preload={converted ? 'none' : 'metadata'}
@@ -382,6 +446,8 @@ function Track({
                 {tracks.length > 1 && (
                     <Icon
                         label="Previous track"
+                        aria-keyshortcuts="Shift+P"
+                        title="Previous track (Shift + P)"
                         icon={SkipBack}
                         disabled={!previous}
                         onClick={() => next(-1)}
@@ -389,13 +455,17 @@ function Track({
                 )}
                 <Icon
                     label={running ? 'Pause audio' : 'Play audio'}
+                    title={running ? 'Pause audio (K)' : 'Play audio (K)'}
+                    aria-keyshortcuts="K"
                     icon={running ? Pause : Play}
                     disabled={!!problem || unsupported}
-                    onClick={() => (running ? audio.current?.pause() : play())}
+                    onClick={togglePlayback}
                 />
                 {tracks.length > 1 && (
                     <Icon
                         label="Next track"
+                        title="Next track (Shift + N)"
+                        aria-keyshortcuts="Shift+N"
                         icon={SkipForward}
                         disabled={!following}
                         onClick={() => next(1)}
@@ -403,61 +473,57 @@ function Track({
                 )}
             </div>
             <div className="track-info">
-                {cover.src && (
-                    <img
-                        className="album-cover"
-                        alt="Album cover"
-                        {...cover}
-                        onLoad={(e) => fadeIn(e.currentTarget)}
-                    />
-                )}
-                <div ref={fadeIn} className="now-playing" aria-live="polite">
-                    <bdi className="truncate" title={file.Name}>
-                        {title}
-                    </bdi>
-                    <small className="truncate">
-                        {problem ||
-                            [
-                                artist,
-                                meta?.album,
-                                tracks.length > 1 ? position + 1 + ' of ' + tracks.length : '',
-                                converted ? 'MP3' : '',
-                            ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                    </small>
-                </div>
+                {reduced ? cover.image : <AnimatePresence mode="popLayout">{cover.image}</AnimatePresence>}
+                <motion.div
+                    layout={reduced ? false : 'position'}
+                    layoutDependency={cover.src}
+                    transition={{ type: 'spring', visualDuration: 0.19, bounce: 0 }}
+                    className="now-playing"
+                    aria-live="polite"
+                >
+                    <div ref={info}>
+                        <bdi className="truncate" title={file.Name}>
+                            {title}
+                        </bdi>
+                        <small className="truncate">
+                            {problem ||
+                                [
+                                    artist,
+                                    meta?.album,
+                                    tracks.length > 1 ? position + 1 + ' of ' + tracks.length : '',
+                                    converted ? 'MP3' : '',
+                                ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                        </small>
+                    </div>
+                </motion.div>
             </div>
             <div className="playback-modes">
                 <Icon
                     label="Shuffle"
+                    title="Shuffle (S)"
+                    aria-keyshortcuts="S"
                     icon={Shuffle}
                     active={!!order}
                     aria-pressed={!!order}
-                    disabled={tracks.length < 2 || !!queue.more}
-                    onClick={() =>
-                        change({ ...queue, order: order ? undefined : shuffle(tracks.length, index) })
-                    }
+                    disabled={!canShuffle}
+                    onClick={toggleShuffle}
                 />
                 <Icon
                     label={repeat === 'one' ? 'Repeat one' : repeat ? 'Repeat all' : 'Repeat'}
+                    aria-keyshortcuts="R"
                     title={
                         repeat === 'one'
-                            ? 'Turn off repeat'
-                            : repeat
-                              ? 'Repeat one track'
-                              : 'Repeat all tracks'
+                            ? 'Turn off repeat (R)'
+                            : repeat || tracks.length === 1
+                              ? 'Repeat one track (R)'
+                              : 'Repeat all tracks (R)'
                     }
                     icon={repeat === 'one' ? Repeat1 : Repeat}
                     active={!!repeat}
                     aria-pressed={!!repeat}
-                    onClick={() =>
-                        change({
-                            ...queue,
-                            repeat:
-                                repeat === 'one' ? undefined : repeat || tracks.length === 1 ? 'one' : 'all',
-                        })
-                    }
+                    onClick={toggleRepeat}
                 />
             </div>
             {problem ? (
@@ -487,7 +553,7 @@ function Track({
                     )}
                 </div>
             ) : (
-                <div className="media-position">
+                <div className="media-position" ref={positionBar}>
                     <small>{clock(time)}</small>
                     <label
                         className={'media-seek' + (wave ? ' with-wave' : '')}
@@ -505,6 +571,7 @@ function Track({
                         )}
                         <input
                             aria-label="Seek audio"
+                            aria-keyshortcuts="J L"
                             type="range"
                             min={0}
                             max={total || 1}
@@ -512,18 +579,13 @@ function Track({
                             value={Math.min(total, time)}
                             disabled={!total || converted}
                             aria-valuetext={clock(time) + ' of ' + clock(total)}
-                            onChange={(e) => {
-                                if (audio.current) {
-                                    audio.current.currentTime = e.target.valueAsNumber;
-                                    elapsed(audio.current.currentTime);
-                                }
-                            }}
+                            onChange={(e) => seek(e.target.valueAsNumber)}
                         />
                     </label>
                     <small>{total ? clock(total) : '–:––'}</small>
                 </div>
             )}
-            <VolumeControl {...{ adjustable, sound, setSound }} />
+            <VolumeControl {...{ adjustable, sound, setVolume, toggleMute, volumeHint }} />
             <Icon label="Close player" icon={X} onClick={() => change(undefined)} />
         </section>
     );
@@ -532,15 +594,26 @@ function Track({
 function VolumeControl({
     adjustable,
     sound: { muted, volume },
-    setSound,
+    setVolume,
+    toggleMute,
+    volumeHint,
 }: {
     adjustable: boolean;
     sound: Sound;
-    setSound: (sound: Sound) => void;
+    setVolume: (level: number) => void;
+    toggleMute: () => void;
+    volumeHint: number;
 }) {
     const panel = useRef<HTMLDivElement>(null);
     const [open, show] = useState(false);
+    const [hinted, flash] = useState(false);
     const touch = useRef(false);
+    useEffect(() => {
+        if (!volumeHint) return;
+        flash(true);
+        const timer = window.setTimeout(() => flash(false), 1100);
+        return () => window.clearTimeout(timer);
+    }, [volumeHint]);
     useEffect(() => {
         if (!open) return;
         const outside = (e: PointerEvent) => {
@@ -553,19 +626,22 @@ function VolumeControl({
         <div
             className="media-volume"
             ref={panel}
-            data-open={open || undefined}
+            data-open={open || hinted || undefined}
             onBlur={(e) => {
                 if (!e.currentTarget.contains(e.relatedTarget)) show(false);
             }}
             onKeyDown={(e) => {
-                if (e.key === 'Escape' && open) {
+                if (e.key === 'Escape' && (open || hinted)) {
                     e.preventDefault();
                     show(false);
+                    flash(false);
                 }
             }}
         >
             <Icon
                 label={muted ? 'Unmute audio' : 'Mute audio'}
+                aria-keyshortcuts="M"
+                title={muted ? 'Unmute audio (M)' : 'Mute audio (M)'}
                 icon={muted ? VolumeX : volume < 50 ? Volume1 : Volume2}
                 onPointerDown={(e) => {
                     touch.current = e.pointerType === 'touch';
@@ -573,8 +649,9 @@ function VolumeControl({
                 onClick={(e) => {
                     if (adjustable && !open && e.detail && touch.current) show(true);
                     else {
-                        setSound({ volume, muted: !muted });
+                        toggleMute();
                         show(false);
+                        flash(false);
                     }
                 }}
             />
@@ -588,7 +665,7 @@ function VolumeControl({
                             min={0}
                             max={100}
                             value={muted ? 0 : volume}
-                            onChange={(level) => setSound({ volume: level || volume, muted: level === 0 })}
+                            onChange={setVolume}
                         />
                         <small>{muted ? 0 : volume}%</small>
                     </div>

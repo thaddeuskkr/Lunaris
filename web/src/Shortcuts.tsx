@@ -44,6 +44,15 @@ const groups = {
         'Clear colour': '5',
     },
     Preview: { 'Previous or next file': '← / →', 'Close preview': 'Esc' },
+    Playback: {
+        'Play or pause': 'K',
+        'Back or forward 10 seconds': 'J / L',
+        'Mute or unmute': 'M',
+        'Volume down or up': '− / +',
+        'Previous or next track': apple ? '⇧ P / ⇧ N' : 'Shift + P / N',
+        'Toggle shuffle': 'S',
+        'Cycle repeat mode': 'R',
+    },
 };
 
 export function Shortcuts() {

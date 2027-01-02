@@ -42,7 +42,19 @@
 .pdf-paper canvas {
     display: block;
     background: white;
+}
+.pdf-paper {
+    overflow: clip;
     box-shadow: 0 0 0 1px var(--edge);
+}
+.pdf-outgoing {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    pointer-events: none;
 }
 /* Selection geometry adapted from Mozilla PDF.js's text layer. */
 .pdf-text {

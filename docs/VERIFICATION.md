@@ -24,8 +24,8 @@ Run the following commands in `web/`. Install Chromium with `npx playwright inst
 | `npm test` | End-to-end workflow followed by all feature tests |
 | `node e2e.mjs` | Desktop and mobile workflows, restart recovery, corrupt chunks and managed download resume |
 | `npm run test:features` | All `*.test.mjs` files, two at a time |
-| `node document-preview.test.mjs` | PDF ranges and rendering, page controls at 375px, shared access, syntax detection and binary fallback |
-| `node media.test.mjs` | Folder playback, shuffle, repeat, touch and keyboard volume, playlists and paused restoration. See [optional integrations](#optional-integrations) for cover art and conversion. |
+| `node document-preview.test.mjs` | PDF ranges and rendering, page transitions and reduced motion at 375px, shared access, syntax detection and binary fallback |
+| `node media.test.mjs` | Folder playback, shuffle, repeat, playback shortcuts and focus, touch volume, playlists and paused restoration. See [optional integrations](#optional-integrations) for cover art and conversion. |
 | `node webdav-locks.test.mjs` | Lock conflicts, restart and draft preservation |
 | `node webdav-finder.test.mjs` | Finder metadata toggle and limits, validation, desktop and mobile layout, concurrent edits and restart |
 | `npm run test:ci` | The subset selected in [package.json](../web/package.json) for pushes and pull requests |

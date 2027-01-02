@@ -269,6 +269,19 @@ await exercise('media', async ({ p: page, url, storage, shot, api, makePage, vid
         await page.locator('.now-playing').getByText('Clip.mkv').waitFor();
         await button('Pause audio').waitFor();
         assert(await page.locator('.video-preview video').evaluate((el) => el.paused && !el.autoplay));
+        await page.keyboard.press('k');
+        await button('Play audio').waitFor();
+        await page.keyboard.press('k');
+        await button('Pause audio').waitFor();
+        const video = page.locator('.video-preview video');
+        await video.press('m');
+        assert(await video.evaluate((el) => el.muted));
+        await checkSound(42);
+        await video.press('k');
+        await page.waitForFunction(() => !document.querySelector('.video-preview video').paused);
+        await button('Play audio').waitFor();
+        await video.press('k');
+        await page.waitForFunction(() => document.querySelector('.video-preview video').paused);
         await capture('video');
     }
     await page.keyboard.press('Escape');
@@ -436,6 +449,96 @@ await exercise('playing-title', async ({ p, url, storage, api, shot }) => {
     await title(track + branding);
     await p.locator('.media-dock audio').evaluate((el) => (el.currentTime = el.duration - 0.2));
     await title(branding);
+});
+
+await exercise('media-keys', async ({ p, url, storage, shot, vid }) => {
+    for (const name of ['A.wav', 'B.wav', 'C.wav']) await writeFile(join(storage, name), wav());
+    await p.goto(url + '/drive/' + vid);
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const key = (name) => p.keyboard.press(name);
+    const audio = p.locator('.media-dock audio');
+    const seek = p.getByLabel('Seek audio');
+    const volume = p.getByLabel('Volume', { exact: true });
+    const entry = button('A.wav');
+    await entry.press('Enter');
+    await button('Pause audio').waitFor();
+    await key('k');
+    await button('Play audio').waitFor();
+    await seek.fill('7');
+    await key('l');
+    assert.equal(await seek.inputValue(), '17');
+    await key('j');
+    assert.equal(await seek.inputValue(), '7');
+    await key('ArrowRight');
+    assert.equal(await seek.inputValue(), '8');
+    await key('Space');
+    await button('Pause audio').waitFor();
+    await key('Space');
+    await button('Play audio').waitFor();
+    await key('-');
+    assert.equal(await volume.inputValue(), '95');
+    await p.locator('.media-volume[data-open]').waitFor();
+    await key('=');
+    assert.equal(await volume.inputValue(), '100');
+    await key('m');
+    assert(await audio.evaluate((a) => a.muted));
+    await key('m');
+    assert(await audio.evaluate((a) => !a.muted));
+    await key('s');
+    assert.equal(await button('Shuffle').getAttribute('aria-pressed'), 'true');
+    await key('s');
+    await p.keyboard.down('r');
+    await p.keyboard.down('r');
+    await p.keyboard.up('r');
+    await button('Repeat all').waitFor();
+    await key('r');
+    await button('Repeat one').waitFor();
+    await key('r');
+    await button('Repeat').waitFor();
+    await button('Next track').focus();
+    await key('Shift+n');
+    await p.locator('.now-playing').getByText('B.wav').waitFor();
+    assert(await button('Next track').evaluate((el) => el === document.activeElement));
+    await key('Shift+p');
+    await p.locator('.now-playing').getByText('A.wav').waitFor();
+    await button('Pause audio').waitFor();
+    await key('k');
+    await button('Play audio').waitFor();
+    await entry.press('Space');
+    assert(await p.getByLabel('Select A.wav', { exact: true }).isChecked());
+    assert(await audio.evaluate((a) => a.paused));
+    await key('Escape');
+    await button('Actions for A.wav').click();
+    await p.getByRole('menuitem', { name: 'Preview', exact: true }).waitFor();
+    await key('m');
+    assert(await audio.evaluate((a) => !a.muted));
+    await key('Escape');
+    await p.getByLabel('Search files').pressSequentially('kjlsmr-=');
+    assert.equal(await p.getByLabel('Search files').inputValue(), 'kjlsmr-=');
+    assert(await audio.evaluate((a) => a.paused && !a.muted && a.volume === 1));
+    assert.equal(await button('Shuffle').getAttribute('aria-pressed'), 'false');
+    await button('Repeat').waitFor();
+    await p.getByLabel('Search files').press('Escape');
+    await p.setViewportSize({ width: 375, height: 667 });
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await button('Play audio').focus();
+    await key('Shift+n');
+    await p.locator('.now-playing').getByText('B.wav').waitFor();
+    await button('Pause audio').waitFor();
+    await key('ArrowDown');
+    await shot(p, 'mobile');
+    assert.equal(await volume.inputValue(), '95');
+    assert.equal(
+        await p.locator('.media-dock').evaluate((el) => el.getAnimations({ subtree: true }).length),
+        0,
+    );
+    await button('Close player').click();
+    await key('k');
+    assert.equal(await audio.count(), 0);
+    await p.goto(url + '/settings/shortcuts');
+    await p.locator('.shortcuts').getByText('Playback').scrollIntoViewIfNeeded();
+    await shot(p, 'shortcuts');
+    assert(await p.locator('.shortcuts').evaluate((el) => el.scrollWidth <= el.clientWidth));
 });
 
 await exercise('folder-player', async ({ p, url, storage, shot, vid, makePage }) => {
@@ -633,4 +736,21 @@ if (external)
         const play = await button('Play').boundingBox();
         assert(play.y + play.height <= preview.y + preview.height, 'Player clips the preview at 375px');
         assert(await p.locator('.media-dock').evaluate((el) => el.scrollWidth <= el.clientWidth));
+        await button('Pause audio').focus();
+        await p.keyboard.press('Shift+p');
+        await p.locator('.now-playing').getByText('Source.wav').waitFor();
+        await p.locator('.media-dock .with-wave').waitFor();
+        await p.locator('.media-dock .album-cover').waitFor({ state: 'detached' });
+        await p.keyboard.press('Shift+n');
+        await p.keyboard.press('Shift+p');
+        await p.keyboard.press('Shift+n');
+        await p.locator('.now-playing').getByText('Evening').waitFor();
+        await p.waitForFunction(() => {
+            const covers = document.querySelectorAll('.media-dock .album-cover');
+            return (
+                covers.length === 1 && covers[0].naturalWidth && getComputedStyle(covers[0]).opacity === '1'
+            );
+        });
+        assert.equal(await p.locator('.media-dock audio').count(), 1);
+        assert.equal(await p.locator('.media-dock .with-wave').count(), 0);
     });

@@ -79,7 +79,7 @@ await exercise('document-preview', async ({ p, url, storage, vid, api, shot, mak
     await p.getByText('Preview unavailable for this file type').waitFor();
     await button('Back to files').click();
     await entry('Notes.PDF').click();
-    const canvas = p.locator('.pdf-paper canvas');
+    const canvas = p.locator('.pdf-paper canvas:not([aria-hidden])');
     const text = p.locator('.pdf-text');
     await text.getByText('Field recordings').waitFor();
     assert(ranges > 0);
@@ -89,9 +89,30 @@ await exercise('document-preview', async ({ p, url, storage, vid, api, shot, mak
         ),
     );
     await shot(p, 'desktop');
+    await p.emulateMedia({ reducedMotion: 'no-preference' });
+    await p.locator('.pdf-paper').evaluate((paper) => {
+        const observer = new MutationObserver(() => {
+            const old = document.querySelector('.pdf-outgoing');
+            const transition = old?.getAnimations()[0];
+            if (!transition) return;
+            observer.disconnect();
+            transition.pause();
+            transition.currentTime = 80;
+        });
+        observer.observe(paper, { childList: true });
+    });
     await button('Next page').click();
+    const blend = await p.locator('.pdf-outgoing').evaluate(async (old) => {
+        await new Promise(requestAnimationFrame);
+        const opacity = Number(getComputedStyle(old).opacity);
+        old.getAnimations()[0].play();
+        return opacity;
+    });
+    assert(blend > 0 && blend < 1, 'Expected a crossfade between rendered pages, got opacity ' + blend);
     await text.getByText('Session notes').waitFor();
     assert(await button('Next page').isDisabled());
+    await p.locator('.pdf-outgoing').waitFor({ state: 'detached' });
+    assert.equal(await p.locator('.pdf-paper canvas').count(), 1);
     const height = (await canvas.boundingBox()).height;
     await button('Zoom in').click();
     await p.waitForFunction(
@@ -104,10 +125,18 @@ await exercise('document-preview', async ({ p, url, storage, vid, api, shot, mak
     await p.getByLabel('Page number').fill('1');
     await p.getByLabel('Page number').press('Enter');
     await text.getByText('Field recordings').waitFor();
+    await p.locator('.pdf-frame').press('PageDown');
+    await p.locator('.pdf-frame').press('PageUp');
+    await text.getByText('Field recordings').waitFor();
+    await p.locator('.pdf-outgoing').waitFor({ state: 'detached' });
     await shot(p, 'mobile');
     await p.evaluate(() => (document.documentElement.style.fontSize = '20px'));
     await shot(p, 'mobile-large');
     assert(await p.locator('.pdf-reader').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await button('Next page').click();
+    await text.getByText('Session notes').waitFor();
+    assert.equal(await p.locator('.pdf-paper canvas').count(), 1);
     await p.evaluate(() => (document.documentElement.style.fontSize = ''));
     await button('Back to files').click();
     await entry('broken.pdf').click();

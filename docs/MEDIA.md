@@ -61,6 +61,22 @@ The histogram plots red, green, blue and brightness counts across 256 levels. Bl
 - Local M3U and M3U8 track lists can contain up to 5,000 relative audio paths in the same drive and occupy up to 2 MiB. Missing, restricted, remote and unsupported entries are skipped. HLS manifests are rejected. Moving or renaming the referenced files can break paths.
 - With conversion enabled, AAC, WMA and AIFF files play through a temporary MP3 stream. You can also choose **Play as MP3** from an audio preview or **Convert and play** and **Audio only** from a video preview. Originals stay untouched. Conversion produces MP3 or fragmented H.264/AAC MP4 up to 1080p. Converted audio can resume after a reload by starting a new stream at the saved position. Seeking within a converted stream remains unavailable. Browser decoder support still applies.
 
+### Playback shortcuts
+
+With a video preview and the audio player both open, focus the player you want to control. Shortcuts leave typing, menus, dialogs and file selection alone.
+
+| Keys | Action |
+| --- | --- |
+| K | Play or pause audio or video |
+| J / L | Go back or forward 10 seconds when seeking is available |
+| M | Mute or unmute |
+| − / + | Lower or raise volume by 5 percentage points on supported devices |
+| Shift + P / Shift + N | Previous or next track |
+| S | Turn shuffle on or off |
+| R | Cycle repeat modes |
+
+With an audio player button focused, use **← / →** to seek and **↑ / ↓** to change volume. A focused slider keeps its usual arrow keys for finer adjustments. **Space** toggles playback on the seek bar or when the page itself has focus. On a file it still selects the file.
+
 ## Operation and limits
 
 Each file pane prioritizes visible thumbnails and looks a few rows ahead. In list view, Lunaris can use the thumbnail embedded in a JPEG's EXIF data. It applies the photo orientation and re-encodes the thumbnail without metadata. If the thumbnail is missing or unreadable, Lunaris scales the photo itself. Some editors leave the embedded thumbnail unchanged after a crop or edit. Grid view and the image viewer use the main JPEG.

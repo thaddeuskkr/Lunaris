@@ -11,7 +11,7 @@ import {
 } from 'pdfjs-dist';
 import worker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url';
 import { Button, Icon } from './controls';
-import { fadeIn } from './motion';
+import { fadeIn, play, reducedMotion } from './motion';
 import './pdf.css';
 
 GlobalWorkerOptions.workerSrc = worker;
@@ -85,6 +85,7 @@ function PDFReader({ doc, fallback }: { doc: PDFDocumentProxy; fallback: ReactNo
     const [failed, fail] = useState(false);
     const frame = useRef<HTMLDivElement>(null);
     const paper = useRef<HTMLDivElement>(null);
+    const rendered = useRef<{ number: number; zoom: number }>(undefined);
     const [size, resize] = useState({ width: 0, height: 0 });
     useLayoutEffect(() => {
         const observer = new ResizeObserver(([entry]) => {
@@ -96,7 +97,7 @@ function PDFReader({ doc, fallback }: { doc: PDFDocumentProxy; fallback: ReactNo
     }, []);
     useLayoutEffect(() => {
         frame.current?.scrollTo(0, 0);
-        paper.current?.replaceChildren();
+        paper.current?.querySelector('.pdf-text')?.remove();
         fail(false);
     }, [number]);
     useEffect(() => {
@@ -132,9 +133,22 @@ function PDFReader({ doc, fallback }: { doc: PDFDocumentProxy; fallback: ReactNo
             const text = document.createElement('div');
             text.className = 'pdf-text';
             text.style.setProperty('--total-scale-factor', String(scale * current.userUnit));
-            const first = !target.childElementCount;
+            const previous = target.querySelector('canvas');
+            const last = rendered.current;
+            const before = previous?.getBoundingClientRect().width;
+            rendered.current = { number, zoom };
             target.replaceChildren(canvas, text);
-            if (first) fadeIn(target);
+            if (!previous || !last) fadeIn(target);
+            else if (!reducedMotion()) {
+                if (last.number !== number) {
+                    previous.className = 'pdf-outgoing';
+                    previous.setAttribute('aria-hidden', 'true');
+                    target.append(previous);
+                    void play(previous, { opacity: ['1', '0'] }, 0.18)?.then(() => previous.remove());
+                } else if (last.zoom !== zoom && before) {
+                    void play(canvas, { transform: ['scale(' + before / width + ')', 'none'] }, 0.19);
+                }
+            }
             // Text selection is independent of the page bitmap. No forms, scripts or links.
             layer = new TextLayer({
                 container: text,

@@ -55,6 +55,7 @@ Sorting preserves the selection, including items outside the loaded pages. Chang
 | Search files or transfers | / or Ctrl+K (⌘K) |
 | Rename the selection | F2 |
 | Review deletion | Delete (⌘⌫ on Mac) |
+| Play or pause [media](MEDIA.md#playback-shortcuts) | K |
 | Cancel or leave a preview | Escape |
 
 See **Settings → Keyboard shortcuts** for the full list. Deletion is permanent unless the drive keeps [Trash and versions](DRIVES.md#trash-and-versions).
