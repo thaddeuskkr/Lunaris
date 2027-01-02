@@ -168,7 +168,8 @@ import {
     NameEditor,
     type Edit,
 } from './FileViews';
-import { createPlaylist, type Queue } from './Media';
+import { createPlaylist } from './Media';
+import { queueTracks, type Queue, type TrackFolder } from './audioQueue';
 import { MediaDock, restoreQueue } from './MediaDock';
 import { FolderDescription } from './TextPreview';
 import { apple, shortcuts } from './Shortcuts';
@@ -466,10 +467,16 @@ export default function Browser({
     const { includeHidden, showDots } = visibility;
     const [folderLink, setFolderLink] = useState<{ volume: string; path: string; id: string }>();
     const [playback, setPlayback] = useState<Queue | undefined>(() => restoreQueue(profile.user.ID));
-    function play(tracks: Item[], index = 0, converted = false, volume = fromFavourite || id) {
+    function play(
+        source: Item | Item[],
+        index = 0,
+        converted = false,
+        volume = fromFavourite || id,
+        folder?: TrackFolder,
+    ) {
+        const selection = queueTracks(source, index, folder);
         setPlayback((prior) => ({
-            tracks,
-            index,
+            ...selection,
             converted,
             volume,
             request: (prior?.request ?? 0) + 1,
@@ -1647,13 +1654,14 @@ export default function Browser({
             ) ?? null;
         showFile({ preview: f.ID });
     }
+    const trackFolder = searching ? undefined : { items, rights, cursor, query: listingParams };
     function enter(f: Item) {
         if (f.Dir) {
             position.focused = f.ID;
             position.top = scroll.current?.scrollTop ?? 0;
             open(f.Path);
         } else if ((f.Rights ?? rights) & 2) {
-            if (kind(f.Name, true) === 'audio') play([f]);
+            if (kind(f.Name, true) === 'audio') play(f, 0, false, id, trackFolder);
             else previewFile(f);
         } else {
             select([f]);
@@ -2280,7 +2288,7 @@ export default function Browser({
             [
                 singleSong ? 'Play' : 'Open',
                 singleSong ? Play : FolderOpen,
-                () => (singleSong ? play(selected, 0, false, id) : enter(first)),
+                () => enter(first),
                 selected.length === 1 && (first.Dir || canRead),
             ],
             ['Preview', Eye, () => previewFile(first), singleSong],
@@ -2836,7 +2844,9 @@ export default function Browser({
                             profile={profile}
                             mobile={mobile}
                             workspace={workspace}
-                            play={(tracks, index, converted) => play(tracks, index, converted, 'shared')}
+                            play={(source, index, converted, folder) =>
+                                play(source, index, converted, 'shared', folder)
+                            }
                         />
                     ) : (
                         <SharedWithMe link={link} query={savedSearch} back={back} />
@@ -2973,7 +2983,15 @@ export default function Browser({
                             back={back}
                             drawer={!showTransfers && drawerToggle}
                             changed={refreshHistory}
-                            play={play}
+                            play={(source, index, converted) =>
+                                play(
+                                    source,
+                                    index,
+                                    converted,
+                                    viewerDrive.ID,
+                                    !standalone ? trackFolder : undefined,
+                                )
+                            }
                             volume={viewerDrive.Name}
                             files={previewFiles}
                             more={cursor && !standalone ? () => void load(cursor) : undefined}
@@ -3746,6 +3764,7 @@ export default function Browser({
                                         true,
                                     ).finally(() => pasteBusy(false));
                                 }}
+                                play={(item, folder) => play(item, 0, false, second.id, folder)}
                                 preview={(item, origin) => {
                                     returnFocus.current = origin;
                                     showFile({

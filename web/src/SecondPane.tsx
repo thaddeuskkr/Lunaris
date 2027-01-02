@@ -19,6 +19,7 @@ import {
 import {
     api,
     compactPage,
+    kind,
     parentPath,
     join,
     params,
@@ -32,6 +33,7 @@ import { Icon, Button, Select, LoadError, MoreFiles } from './controls';
 import { FileMenu, type useFileMenu, type FileAction } from './FileMenu';
 import { FoldingBar, usePresence } from './Reveal';
 import { apple } from './Shortcuts';
+import type { TrackFolder } from './audioQueue';
 import { createPlaylist } from './Media';
 import {
     NameEditor,
@@ -147,6 +149,7 @@ export function SecondPane({
     drop,
     paste,
     pasteDevice,
+    play,
     preview,
     download,
     error,
@@ -180,6 +183,7 @@ export function SecondPane({
     drop: (e: DragEvent, to: string, volume: Volume) => void;
     paste: () => void;
     pasteDevice: () => void;
+    play: (item: Item, folder?: TrackFolder) => void;
     preview: (item: Item, origin: HTMLElement) => void;
     download: (items: Item[]) => void;
     error: (e: unknown) => void;
@@ -423,6 +427,11 @@ export function SecondPane({
             />
         );
     }
+    function openFile(item: Item, origin: HTMLElement) {
+        if (kind(item.Name, true) === 'audio')
+            play(item, q || filters ? undefined : { items, rights, cursor: page?.cursor, query });
+        else preview(item, origin);
+    }
     const rowActions = useRowActions({
         mark,
         choose: targetForMenu,
@@ -432,7 +441,7 @@ export function SecondPane({
         },
         open(file, target) {
             if (file.Dir) go(file.Path);
-            else if ((file.Rights ?? rights) & 2) preview(file, target);
+            else if ((file.Rights ?? rights) & 2) openFile(file, target);
             else {
                 select([file]);
                 detailsFor([file], target);
@@ -490,7 +499,7 @@ export function SecondPane({
             searching: !!(q || filters),
             hold,
             beginEdit,
-            enter: (f) => (f.Dir ? go(f.Path) : previewFile(f)),
+            enter: (f) => (f.Dir ? go(f.Path) : openFile(f, origin)),
             previewFile,
             access: access[chosen[0].Path],
             details: () => detailsFor(chosen, origin),

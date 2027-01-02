@@ -36,6 +36,7 @@ type mediaMetadata struct {
 	Title       string   `json:"title,omitempty"`
 	Album       string   `json:"album,omitempty"`
 	Artist      string   `json:"artist,omitempty"`
+	Cover       *bool    `json:"cover,omitempty"`
 	orientation int
 }
 
@@ -97,10 +98,10 @@ func (m *mediaMetadata) readPhotoHeader(f *os.File) string {
 }
 
 // Called by the index worker after hashing, or on demand before the worker
-// reaches a file. Native parsing only looks at a small fixed-size prefix.
+// reaches a file. Native parsing uses bounded header reads.
 func (s *Server) indexMedia(ctx context.Context, f *os.File, name string) (string, string) {
 	var m mediaMetadata
-	switch mediaType(name) {
+	switch kind := mediaType(name); kind {
 	case "image":
 		if m.readPhotoHeader(f) == "" {
 			s.media.cameraProbe(ctx, f, &m)
@@ -112,6 +113,13 @@ func (s *Server) indexMedia(ctx context.Context, f *os.File, name string) (strin
 			m.Width, m.Height = m.Height, m.Width
 		}
 	case "audio", "video":
+		if kind == "audio" {
+			m.Cover = new(bool)
+			if pic := readFLAC(f, &m); m.Codec == "flac" {
+				*m.Cover = pic.size != 0
+				break
+			}
+		}
 		if wave, ok := waveHeader(f); ok {
 			m.Codec = "PCM"
 			m.Duration = float64(wave.bytes) / float64(wave.rate*wave.alignment)

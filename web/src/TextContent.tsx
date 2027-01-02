@@ -105,7 +105,7 @@ export function TextContent({
 }) {
     const [result, set] = useState<Result>();
     const extension = name.split('.').at(-1)?.toLowerCase() || '';
-    const plain = !render && ['txt', 'log', 'readme', 'license', 'changelog'].includes(extension);
+    const plain = !render && ['readme', 'license', 'changelog'].includes(extension);
     useEffect(() => {
         if (!text || plain || text.length > 262144) return;
         const worker = new Worker(new URL('./text.worker.ts', import.meta.url), { type: 'module' });

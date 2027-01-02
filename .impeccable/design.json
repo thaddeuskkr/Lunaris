@@ -1,72 +1,72 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-25T08:04:01.380Z",
+  "generatedAt": "2027-01-01T20:19:59.170Z",
   "title": "Design System: Lunaris",
   "extensions": {
     "colorMeta": {
       "accent": {
         "role": "primary",
-        "displayName": "Indigo",
-        "canonical": "#4752d6",
+        "displayName": "Accent",
+        "canonical": "#7447dc",
         "tonalRamp": [
-          "oklch(15% 0.0459 273.3)",
-          "oklch(26% 0.0884 273.3)",
-          "oklch(38% 0.1360 273.3)",
-          "oklch(49% 0.1700 273.3)",
-          "oklch(61% 0.1700 273.3)",
-          "oklch(72% 0.1275 273.3)",
-          "oklch(84% 0.0748 273.3)",
-          "oklch(95% 0.0272 273.3)"
+          "oklch(15% 0.0513 291.3)",
+          "oklch(26% 0.1048 291.3)",
+          "oklch(38% 0.1626 291.3)",
+          "oklch(49% 0.2033 291.3)",
+          "oklch(61% 0.2140 291.3)",
+          "oklch(72% 0.1540 291.3)",
+          "oklch(84% 0.0834 291.3)",
+          "oklch(95% 0.0278 291.3)"
         ]
       },
       "link": {
         "role": "primary",
-        "displayName": "Deep indigo",
-        "canonical": "#3e48bc",
+        "displayName": "Link",
+        "canonical": "#643fc1",
         "tonalRamp": [
-          "oklch(15% 0.0459 273.4)",
-          "oklch(26% 0.0884 273.4)",
-          "oklch(38% 0.1360 273.4)",
-          "oklch(49% 0.1700 273.4)",
-          "oklch(61% 0.1700 273.4)",
-          "oklch(72% 0.1275 273.4)",
-          "oklch(84% 0.0748 273.4)",
-          "oklch(95% 0.0272 273.4)"
+          "oklch(15% 0.0460 290.5)",
+          "oklch(26% 0.0940 290.5)",
+          "oklch(38% 0.1457 290.5)",
+          "oklch(49% 0.1822 290.5)",
+          "oklch(61% 0.1918 290.5)",
+          "oklch(72% 0.1381 290.5)",
+          "oklch(84% 0.0748 290.5)",
+          "oklch(95% 0.0249 290.5)"
         ]
       },
       "focus": {
         "role": "primary",
-        "displayName": "Selection wash",
-        "canonical": "#ebecfa",
+        "displayName": "Focus",
+        "canonical": "#f0ebfb",
         "tonalRamp": [
-          "oklch(15% 0.0051 282.8)",
-          "oklch(26% 0.0098 282.8)",
-          "oklch(38% 0.0150 282.8)",
-          "oklch(49% 0.0188 282.8)",
-          "oklch(61% 0.0188 282.8)",
-          "oklch(72% 0.0141 282.8)",
-          "oklch(84% 0.0083 282.8)",
-          "oklch(95% 0.0030 282.8)"
+          "oklch(15% 0.0053 300.2)",
+          "oklch(26% 0.0108 300.2)",
+          "oklch(38% 0.0167 300.2)",
+          "oklch(49% 0.0209 300.2)",
+          "oklch(61% 0.0220 300.2)",
+          "oklch(72% 0.0158 300.2)",
+          "oklch(84% 0.0086 300.2)",
+          "oklch(95% 0.0029 300.2)"
         ]
       },
       "danger": {
         "role": "error",
-        "displayName": "Destructive red",
+        "displayName": "Danger",
         "canonical": "#bd334c",
         "tonalRamp": [
-          "oklch(15% 0.0459 15.2)",
-          "oklch(26% 0.0884 15.2)",
-          "oklch(38% 0.1360 15.2)",
-          "oklch(49% 0.1700 15.2)",
-          "oklch(61% 0.1700 15.2)",
-          "oklch(72% 0.1275 15.2)",
-          "oklch(84% 0.0748 15.2)",
-          "oklch(95% 0.0272 15.2)"
+          "oklch(15% 0.0417 15.2)",
+          "oklch(26% 0.0851 15.2)",
+          "oklch(38% 0.1320 15.2)",
+          "oklch(49% 0.1650 15.2)",
+          "oklch(61% 0.1737 15.2)",
+          "oklch(72% 0.1251 15.2)",
+          "oklch(84% 0.0678 15.2)",
+          "oklch(95% 0.0226 15.2)"
         ]
       },
       "base": {
         "role": "neutral",
-        "displayName": "Workspace base",
+        "displayName": "Base",
         "canonical": "#ffffff",
         "tonalRamp": [
           "oklch(15% 0.0000 0.0)",
@@ -81,47 +81,32 @@
       },
       "rail": {
         "role": "neutral",
-        "displayName": "Navigation rail",
-        "canonical": "#f5f5fd",
+        "displayName": "Rail",
+        "canonical": "#f7f5fd",
         "tonalRamp": [
-          "oklch(15% 0.0029 286.2)",
-          "oklch(26% 0.0055 286.2)",
-          "oklch(38% 0.0085 286.2)",
-          "oklch(49% 0.0106 286.2)",
-          "oklch(61% 0.0106 286.2)",
-          "oklch(72% 0.0080 286.2)",
-          "oklch(84% 0.0047 286.2)",
-          "oklch(95% 0.0017 286.2)"
-        ]
-      },
-      "paper": {
-        "role": "neutral",
-        "displayName": "Paper",
-        "canonical": "#ffffff",
-        "tonalRamp": [
-          "oklch(15% 0.0000 0.0)",
-          "oklch(26% 0.0000 0.0)",
-          "oklch(38% 0.0000 0.0)",
-          "oklch(49% 0.0000 0.0)",
-          "oklch(61% 0.0000 0.0)",
-          "oklch(72% 0.0000 0.0)",
-          "oklch(84% 0.0000 0.0)",
-          "oklch(95% 0.0000 0.0)"
+          "oklch(15% 0.0026 297.6)",
+          "oklch(26% 0.0053 297.6)",
+          "oklch(38% 0.0082 297.6)",
+          "oklch(49% 0.0102 297.6)",
+          "oklch(61% 0.0108 297.6)",
+          "oklch(72% 0.0078 297.6)",
+          "oklch(84% 0.0042 297.6)",
+          "oklch(95% 0.0014 297.6)"
         ]
       },
       "surface": {
         "role": "neutral",
-        "displayName": "Field surface",
+        "displayName": "Surface",
         "canonical": "#f7f8fb",
         "tonalRamp": [
-          "oklch(15% 0.0011 271.4)",
-          "oklch(26% 0.0021 271.4)",
-          "oklch(38% 0.0033 271.4)",
-          "oklch(49% 0.0041 271.4)",
+          "oklch(15% 0.0010 271.4)",
+          "oklch(26% 0.0020 271.4)",
+          "oklch(38% 0.0031 271.4)",
+          "oklch(49% 0.0039 271.4)",
           "oklch(61% 0.0041 271.4)",
-          "oklch(72% 0.0031 271.4)",
-          "oklch(84% 0.0018 271.4)",
-          "oklch(95% 0.0007 271.4)"
+          "oklch(72% 0.0030 271.4)",
+          "oklch(84% 0.0016 271.4)",
+          "oklch(95% 0.0005 271.4)"
         ]
       },
       "ink": {
@@ -129,119 +114,74 @@
         "displayName": "Ink",
         "canonical": "#1a2033",
         "tonalRamp": [
-          "oklch(15% 0.0101 270.1)",
-          "oklch(26% 0.0194 270.1)",
-          "oklch(38% 0.0299 270.1)",
-          "oklch(49% 0.0374 270.1)",
+          "oklch(15% 0.0090 270.1)",
+          "oklch(26% 0.0183 270.1)",
+          "oklch(38% 0.0284 270.1)",
+          "oklch(49% 0.0355 270.1)",
           "oklch(61% 0.0374 270.1)",
-          "oklch(72% 0.0280 270.1)",
-          "oklch(84% 0.0164 270.1)",
-          "oklch(95% 0.0060 270.1)"
+          "oklch(72% 0.0269 270.1)",
+          "oklch(84% 0.0146 270.1)",
+          "oklch(95% 0.0049 270.1)"
         ]
       },
-      "muted": {
+      "dark-base": {
         "role": "neutral",
-        "displayName": "Muted ink",
-        "canonical": "#566078",
+        "displayName": "Dark base",
+        "canonical": "#191c25",
         "tonalRamp": [
-          "oklch(15% 0.0110 267.2)",
-          "oklch(26% 0.0211 267.2)",
-          "oklch(38% 0.0325 267.2)",
-          "oklch(49% 0.0406 267.2)",
-          "oklch(61% 0.0406 267.2)",
-          "oklch(72% 0.0304 267.2)",
-          "oklch(84% 0.0179 267.2)",
-          "oklch(95% 0.0065 267.2)"
+          "oklch(15% 0.0043 270.5)",
+          "oklch(26% 0.0089 270.5)",
+          "oklch(38% 0.0138 270.5)",
+          "oklch(49% 0.0172 270.5)",
+          "oklch(61% 0.0181 270.5)",
+          "oklch(72% 0.0130 270.5)",
+          "oklch(84% 0.0071 270.5)",
+          "oklch(95% 0.0024 270.5)"
         ]
       },
-      "edge": {
+      "dark-ink": {
         "role": "neutral",
-        "displayName": "Divider",
-        "canonical": "#dde1eb",
+        "displayName": "Dark ink",
+        "canonical": "#f1f3fa",
         "tonalRamp": [
-          "oklch(15% 0.0039 268.5)",
-          "oklch(26% 0.0074 268.5)",
-          "oklch(38% 0.0114 268.5)",
-          "oklch(49% 0.0143 268.5)",
-          "oklch(61% 0.0143 268.5)",
-          "oklch(72% 0.0107 268.5)",
-          "oklch(84% 0.0063 268.5)",
-          "oklch(95% 0.0023 268.5)"
+          "oklch(15% 0.0023 273.4)",
+          "oklch(26% 0.0047 273.4)",
+          "oklch(38% 0.0073 273.4)",
+          "oklch(49% 0.0091 273.4)",
+          "oklch(61% 0.0096 273.4)",
+          "oklch(72% 0.0069 273.4)",
+          "oklch(84% 0.0037 273.4)",
+          "oklch(95% 0.0012 273.4)"
         ]
       },
-      "stroke": {
-        "role": "neutral",
-        "displayName": "Control border",
-        "canonical": "#cdd3e1",
+      "dark-link": {
+        "role": "primary",
+        "displayName": "Dark link",
+        "canonical": "#cdbdf2",
         "tonalRamp": [
-          "oklch(15% 0.0055 267.3)",
-          "oklch(26% 0.0106 267.3)",
-          "oklch(38% 0.0163 267.3)",
-          "oklch(49% 0.0204 267.3)",
-          "oklch(61% 0.0204 267.3)",
-          "oklch(72% 0.0153 267.3)",
-          "oklch(84% 0.0090 267.3)",
-          "oklch(95% 0.0033 267.3)"
+          "oklch(15% 0.0180 298.6)",
+          "oklch(26% 0.0368 298.6)",
+          "oklch(38% 0.0571 298.6)",
+          "oklch(49% 0.0714 298.6)",
+          "oklch(61% 0.0751 298.6)",
+          "oklch(72% 0.0541 298.6)",
+          "oklch(84% 0.0293 298.6)",
+          "oklch(95% 0.0098 298.6)"
         ]
       },
-      "tint": {
-        "role": "neutral",
-        "displayName": "Button tint",
-        "canonical": "#edf0f7",
+      "dark-focus": {
+        "role": "primary",
+        "displayName": "Dark focus",
+        "canonical": "#362a60",
         "tonalRamp": [
-          "oklch(15% 0.0027 267.4)",
-          "oklch(26% 0.0052 267.4)",
-          "oklch(38% 0.0079 267.4)",
-          "oklch(49% 0.0099 267.4)",
-          "oklch(61% 0.0099 267.4)",
-          "oklch(72% 0.0074 267.4)",
-          "oklch(84% 0.0044 267.4)",
-          "oklch(95% 0.0016 267.4)"
-        ]
-      },
-      "hover": {
-        "role": "neutral",
-        "displayName": "Hover wash",
-        "canonical": "#e8ecf6",
-        "tonalRamp": [
-          "oklch(15% 0.0038 268.5)",
-          "oklch(26% 0.0073 268.5)",
-          "oklch(38% 0.0113 268.5)",
-          "oklch(49% 0.0141 268.5)",
-          "oklch(61% 0.0141 268.5)",
-          "oklch(72% 0.0106 268.5)",
-          "oklch(84% 0.0062 268.5)",
-          "oklch(95% 0.0023 268.5)"
-        ]
-      },
-      "folder-tab": {
-        "role": "secondary",
-        "displayName": "Folder tab",
-        "canonical": "#454cc6",
-        "tonalRamp": [
-          "oklch(15% 0.0459 274.6)",
-          "oklch(26% 0.0884 274.6)",
-          "oklch(38% 0.1360 274.6)",
-          "oklch(49% 0.1700 274.6)",
-          "oklch(61% 0.1700 274.6)",
-          "oklch(72% 0.1275 274.6)",
-          "oklch(84% 0.0748 274.6)",
-          "oklch(95% 0.0272 274.6)"
-        ]
-      },
-      "folder-sheet": {
-        "role": "secondary",
-        "displayName": "Folder insert",
-        "canonical": "#cedaff",
-        "tonalRamp": [
-          "oklch(15% 0.0142 271.1)",
-          "oklch(26% 0.0274 271.1)",
-          "oklch(38% 0.0421 271.1)",
-          "oklch(49% 0.0526 271.1)",
-          "oklch(61% 0.0526 271.1)",
-          "oklch(72% 0.0395 271.1)",
-          "oklch(84% 0.0232 271.1)",
-          "oklch(95% 0.0084 271.1)"
+          "oklch(15% 0.0221 290.7)",
+          "oklch(26% 0.0452 290.7)",
+          "oklch(38% 0.0701 290.7)",
+          "oklch(49% 0.0876 290.7)",
+          "oklch(61% 0.0922 290.7)",
+          "oklch(72% 0.0664 290.7)",
+          "oklch(84% 0.0359 290.7)",
+          "oklch(95% 0.0120 290.7)"
         ]
       }
     },
@@ -293,9 +233,9 @@
     },
     "shadows": [
       {
-        "name": "segment",
-        "value": "0 1px 4px var(--shadow)",
-        "purpose": "Current view or theme"
+        "name": "selection",
+        "value": "0 3px 8px var(--shadow), 0 10px 26px var(--shadow)",
+        "purpose": "Floating selection actions"
       },
       {
         "name": "file-menu",
@@ -310,39 +250,34 @@
       {
         "name": "field-focus",
         "value": "0 0 0 3px var(--focus)",
-        "purpose": "Focused field"
+        "purpose": "Keyboard focus on a field"
       }
     ],
     "motion": [
       {
-        "name": "ease",
-        "value": "cubic-bezier(0.22, 0.8, 0.22, 1)",
-        "purpose": "Drawer and control transitions"
-      },
-      {
-        "name": "open-time",
-        "value": "260ms",
-        "purpose": "Open drawer"
-      },
-      {
-        "name": "close-time",
-        "value": "200ms",
-        "purpose": "Close drawer"
+        "name": "settle",
+        "value": "cubic-bezier(0.22, 0.58, 0.26, 1)",
+        "purpose": "Default easing"
       },
       {
         "name": "feedback",
-        "value": "150ms",
-        "purpose": "Menu and field feedback"
+        "value": "155ms",
+        "purpose": "Control feedback"
       },
       {
         "name": "folder",
-        "value": "220ms",
-        "purpose": "Tip the front of the folder"
+        "value": "180ms",
+        "purpose": "Folder front on hover"
       },
       {
-        "name": "segment",
-        "value": "240ms",
-        "purpose": "Move the view indicator"
+        "name": "dialog-open",
+        "value": "235ms",
+        "purpose": "Native dialog entrance"
+      },
+      {
+        "name": "dialog-close",
+        "value": "155ms",
+        "purpose": "Native dialog exit"
       }
     ],
     "breakpoints": [
@@ -359,16 +294,12 @@
         "value": "800px"
       },
       {
+        "name": "coarse-drawer-max-height",
+        "value": "480px"
+      },
+      {
         "name": "compact-names-max",
         "value": "600px"
-      },
-      {
-        "name": "compact-admin-tabs-max",
-        "value": "500px"
-      },
-      {
-        "name": "name-only-max",
-        "value": "380px"
       }
     ]
   },
@@ -378,16 +309,16 @@
       "kind": "button",
       "refersTo": "button-primary",
       "description": "Start the primary file action.",
-      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12M7 8l5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Upload</button>",
-      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--accent,#4752d6);box-shadow:inset 0 0 0 1px #0000000a;color:white}.ds-btn:enabled:hover{background:color-mix(in srgb,var(--accent,#4752d6) 90%,black)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"1.125rem\" height=\"1.125rem\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12M7 8l5-5 5 5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Upload</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);height:var(--control-height,2.875rem);padding:0 1rem;background:var(--accent,#7447dc);color:var(--on-accent,#fff)}.ds-btn:enabled:hover{background:var(--accent-hover,#6840c6)}.ds-btn:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-btn:active{opacity:.88}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:no-preference){.ds-btn{transition:background-color 155ms var(--settle,cubic-bezier(.22,.58,.26,1))}}@media(pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
     },
     {
       "name": "New",
       "kind": "button",
       "refersTo": "button-secondary",
       "description": "Offer creation beside Upload.",
-      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>New</button>",
-      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--paper,#fff);border:1px solid var(--stroke,#cdd3e1);color:var(--ink,#1a2033)}.ds-btn:enabled:hover{background:var(--tint,#edf0f7)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+      "html": "<button type=\"button\" class=\"ds-btn\"><svg width=\"1.125rem\" height=\"1.125rem\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M5 12h14\"/></svg>New</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);height:var(--control-height,2.875rem);padding:0 1rem;background:var(--inset,#fff);border:1px solid var(--stroke,#cdced2)}.ds-btn:enabled:hover{background:var(--tint,#eeeff3)}.ds-btn:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-btn:active{opacity:.88}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:no-preference){.ds-btn{transition:background-color 155ms var(--settle,cubic-bezier(.22,.58,.26,1))}}@media(pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
     },
     {
       "name": "Cancel",
@@ -395,15 +326,15 @@
       "refersTo": "button-quiet",
       "description": "Offer an unobtrusive exit.",
       "html": "<button type=\"button\" class=\"ds-btn\">Cancel</button>",
-      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:transparent;color:var(--ink,#1a2033)}.ds-btn:enabled:hover{background:var(--hover,#e8ecf6)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);height:var(--control-height,2.875rem);padding:0 1rem;background:transparent}.ds-btn:enabled:hover{background:var(--hover,#eaebef)}.ds-btn:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-btn:active{opacity:.88}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:no-preference){.ds-btn{transition:background-color 155ms var(--settle,cubic-bezier(.22,.58,.26,1))}}@media(pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
     },
     {
       "name": "Delete",
       "kind": "button",
       "refersTo": "button-danger",
-      "description": "Confirm permanent deletion.",
+      "description": "Confirm a destructive action.",
       "html": "<button type=\"button\" class=\"ds-btn\">Delete</button>",
-      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;height:var(--control-height,2.875rem);border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:#bd334c;box-shadow:inset 0 0 0 1px #0000000a;color:white}.ds-btn:enabled:hover{background:color-mix(in srgb,#bd334c 90%,black)}.ds-btn:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-btn:enabled:active{transform:scale(.975)}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-btn,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);height:var(--control-height,2.875rem);padding:0 1rem;color:white;background:#bd334c}.ds-btn:enabled:hover{background:#aa2e44}.ds-btn:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-btn:active{opacity:.88}.ds-btn:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:no-preference){.ds-btn{transition:background-color 155ms var(--settle,cubic-bezier(.22,.58,.26,1))}}@media(pointer:coarse),(max-width:800px){.ds-btn{min-height:44px}}"
     },
     {
       "name": "Text field",
@@ -411,15 +342,15 @@
       "refersTo": "input",
       "description": "Edit a value with an accent focus ring.",
       "html": "<input class=\"ds-field\" aria-label=\"Name\" value=\"Design\">",
-      "css": ".ds-field{box-sizing:border-box;width:100%;min-height:var(--control-height,2.875rem);padding:.625rem .75rem;border-radius:.55rem;background:var(--surface,#f7f8fb);color:var(--ink,#1a2033);caret-color:var(--link,#3e48bc);border:1px solid var(--edge,#dde1eb);font:430 1rem/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;transition:border-color .15s,box-shadow .15s}.ds-field:hover{cursor:text}.ds-field:focus,.ds-field:focus-visible,.ds-field:active{outline:none;border-color:var(--accent,#4752d6);box-shadow:0 0 0 3px var(--focus,#ebecfa)}@media(prefers-reduced-motion:reduce){.ds-field{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-field{min-height:max(44px,var(--control-height,2.875rem));font-size:max(1rem,16px)}}"
+      "css": ".ds-field{box-sizing:border-box;width:100%;min-height:var(--control-height,2.875rem);padding:.625rem .75rem;border-radius:.55rem;background:var(--surface,#f7f8fb);color:var(--ink,#1a2033);border:1px solid var(--edge,#dfe0e2);font:430 1rem/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif}.ds-field:hover{cursor:text}.ds-field:active,.ds-field:focus-visible{outline:none;box-shadow:0 0 0 3px var(--focus,#f0ebfb);border-color:var(--control,#7447dc)}@media(pointer:coarse),(max-width:800px){.ds-field{min-height:44px;font-size:max(1rem,16px)}}"
     },
     {
       "name": "Current location",
       "kind": "nav",
       "refersTo": "location-current",
       "description": "Mark the active drive in the rail.",
-      "html": "<button class=\"ds-nav\" type=\"button\" aria-current=\"page\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12l3-8h12l3 8M4 12h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2M6 16h.01M10 16h.01\"/></svg>Shared storage</button>",
-      "css": ".ds-nav{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:var(--focus,#ebecfa);color:var(--link,#3e48bc);gap:.75rem;width:100%;padding:0 .75rem;justify-content:start;height:2.75rem;font-weight:520;letter-spacing:normal}.ds-nav:hover{cursor:pointer}.ds-nav:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-nav:enabled:active{transform:scale(.975)}.ds-nav:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-nav,.ds-folder::after{transition:none}}"
+      "html": "<button class=\"ds-nav\" type=\"button\" aria-current=\"page\"><svg width=\"1.125rem\" height=\"1.125rem\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12l3-8h12l3 8M4 12h16q2 0 2 2v4q0 2-2 2H4q-2 0-2-2v-4q0-2 2-2M6 16h.01M10 16h.01\"/></svg>Shared storage</button>",
+      "css": ".ds-nav{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);background:var(--focus,#f0ebfb);color:var(--link,#643fc1);gap:.75rem;width:100%;padding:0 .75rem;justify-content:flex-start;height:2.75rem;font-weight:520;letter-spacing:normal}.ds-nav:hover{background:var(--focus-solid,#f0ebfb)}.ds-nav:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-nav:active{opacity:.88}@media(max-width:800px),(pointer:coarse) and (max-height:480px){.ds-nav{height:44px}}"
     },
     {
       "name": "Folder row",
@@ -427,7 +358,7 @@
       "refersTo": "file-row",
       "description": "Show a folder and its filename in list view.",
       "html": "<button class=\"ds-name ds-row\" type=\"button\"><span class=\"ds-folder\" aria-hidden=\"true\"><i></i></span><span>Design</span></button>",
-      "css": ".ds-name{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));height:var(--row-height,3.65rem);padding:0 .75rem;border-bottom:1px solid color-mix(in srgb,var(--edge,#dde1eb) 72%,transparent);border-radius:0;justify-content:start;gap:.75rem;background:var(--paper,#fff);color:var(--ink,#1a2033);width:100%;font:var(--font-weight-medium,520) var(--filename-size,1rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:normal}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-folder {\n    position: relative;\n    flex: none;\n    width: 2rem;\n    height: 1.4rem;\n    margin-top: 4px;\n    border-radius: 3px;\n    background: light-dark(#454cc6, #6169eb);\n}\n.ds-folder::before,\n.ds-folder::after {\n    content: '';\n    position: absolute;\n    border-radius: inherit;\n}\n.ds-folder::before {\n    inset: -20% 0 30%;\n    background: inherit;\n    clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%);\n}\n.ds-folder i {\n    position: absolute;\n    inset: 7% 6% 4%;\n    border-radius: 2px;\n    background: #cedaff;\n}\n.ds-folder::after {\n    inset: 11% 0 0;\n    transform-origin: bottom;\n    background: linear-gradient(165deg, #90aaff 0%, #667df8 74%, #5066df);\n    clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%);\n    transition: transform 0.22s var(--ease,cubic-bezier(.22,.8,.22,1));\n}\n@media (hover: hover) {\n    .ds-name:hover .ds-folder::after {\n        transform: perspective(54px) rotateX(-16deg);\n    }\n}\n.ds-name:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-name:enabled:active{transform:scale(.975)}.ds-name:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-name,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-name{min-height:60px}}@media(max-width:600px){.ds-name{font-size:var(--label-size,.9375rem)}}"
+      "css": ".ds-name{box-sizing:border-box;width:100%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border:0;background:var(--paper,#fff);color:var(--ink,#1a2033);font:520 var(--filename-size,1rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;padding:0 .75rem;gap:.75rem;height:var(--row-height,3.65rem);border-bottom:1px solid var(--edge,#dfe0e2);justify-content:flex-start}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-name:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-name:active{opacity:.88} .ds-folder { position: relative; flex: none; width: 2rem; height: 1.4rem; margin-top: 4px; border-radius: 3px; background: color-mix(in srgb, var(--folder,#7447dc) 92%, black); } .ds-folder::before, .ds-folder::after { content: ''; position: absolute; border-radius: inherit; } .ds-folder::before { inset: -20% 0 30%; background: inherit; clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%); } .ds-folder i { position: absolute; inset: 7% 6% 4%; border-radius: 2px; background: color-mix(in srgb, var(--folder,#7447dc) 24%, white); } .ds-folder::after { inset: 11% 0 0; background: linear-gradient( 165deg, color-mix(in srgb, var(--folder,#7447dc), white 40%), color-mix(in srgb, var(--folder,#7447dc), white 12%) 74%, var(--folder,#7447dc) ); clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%); }@media(hover:hover) and (prefers-reduced-motion:no-preference){.ds-folder::after{transform-origin:bottom;transition:transform 180ms var(--settle,cubic-bezier(.22,.58,.26,1))}.ds-name:hover .ds-folder::after{transform:scaleY(.935)}}"
     },
     {
       "name": "Folder tile",
@@ -435,47 +366,40 @@
       "refersTo": "file-tile",
       "description": "Show a folder and its filename in grid view.",
       "html": "<button class=\"ds-name ds-tile\" type=\"button\"><span class=\"ds-folder\" aria-hidden=\"true\"><i></i></span><span>Design</span></button>",
-      "css": ".ds-name{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;padding:0 1rem;border:none;border-radius:.55rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));height:var(--tile-height,11rem);padding:1rem .625rem;border:1px solid var(--edge,#dde1eb);border-radius:.75rem;flex-direction:column;gap:.5rem;background:var(--paper,#fff);color:var(--ink,#1a2033);width:100%;font:var(--font-weight-medium,520) var(--filename-size,1rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:normal}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-folder {\n    position: relative;\n    flex: none;\n    width: 2rem;\n    height: 1.4rem;\n    margin-top: 4px;\n    border-radius: 3px;\n    background: light-dark(#454cc6, #6169eb);\n}\n.ds-folder::before,\n.ds-folder::after {\n    content: '';\n    position: absolute;\n    border-radius: inherit;\n}\n.ds-folder::before {\n    inset: -20% 0 30%;\n    background: inherit;\n    clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%);\n}\n.ds-folder i {\n    position: absolute;\n    inset: 7% 6% 4%;\n    border-radius: 2px;\n    background: #cedaff;\n}\n.ds-folder::after {\n    inset: 11% 0 0;\n    transform-origin: bottom;\n    background: linear-gradient(165deg, #90aaff 0%, #667df8 74%, #5066df);\n    clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%);\n    transition: transform 0.22s var(--ease,cubic-bezier(.22,.8,.22,1));\n}\n@media (hover: hover) {\n    .ds-name:hover .ds-folder::after {\n        transform: perspective(54px) rotateX(-16deg);\n    }\n}\n.ds-tile .ds-folder {\n    width: 4.5rem;\n    height: 3.25rem;\n    border-radius: 0.5rem;\n    margin-top: 0.5rem;\n}\n.ds-tile .ds-folder::before {\n    inset-block-start: -0.5rem;\n}\n.ds-tile .ds-folder::after {\n    inset-block-start: 0.5rem;\n}\n.ds-name:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-name:enabled:active{transform:scale(.975)}.ds-name:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-name,.ds-folder::after{transition:none}}@media(max-width:600px){.ds-name{font-size:var(--label-size,.9375rem)}}"
+      "css": ".ds-name{box-sizing:border-box;width:100%;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;border:0;background:var(--paper,#fff);color:var(--ink,#1a2033);font:520 var(--filename-size,1rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;padding:var(--compact-height,2.25rem) .5rem .75rem;gap:.25rem;min-height:var(--tile-height,11rem);flex-direction:column;border-radius:.75rem;border:1px solid var(--edge,#dfe0e2)}.ds-name:hover{background:var(--surface,#f7f8fb)}.ds-name:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-name:active{opacity:.88} .ds-folder { position: relative; flex: none; width: 2rem; height: 1.4rem; margin-top: 4px; border-radius: 3px; background: color-mix(in srgb, var(--folder,#7447dc) 92%, black); } .ds-folder::before, .ds-folder::after { content: ''; position: absolute; border-radius: inherit; } .ds-folder::before { inset: -20% 0 30%; background: inherit; clip-path: polygon(0 0, 36% 0, 55% 26%, 100% 26%, 100% 100%, 0 100%); } .ds-folder i { position: absolute; inset: 7% 6% 4%; border-radius: 2px; background: color-mix(in srgb, var(--folder,#7447dc) 24%, white); } .ds-folder::after { inset: 11% 0 0; background: linear-gradient( 165deg, color-mix(in srgb, var(--folder,#7447dc), white 40%), color-mix(in srgb, var(--folder,#7447dc), white 12%) 74%, var(--folder,#7447dc) ); clip-path: polygon(0 17%, 38% 17%, 52% 0, 100% 0, 100% 100%, 0 100%); }@media(hover:hover) and (prefers-reduced-motion:no-preference){.ds-folder::after{transform-origin:bottom;transition:transform 180ms var(--settle,cubic-bezier(.22,.58,.26,1))}.ds-name:hover .ds-folder::after{transform:scaleY(.935)}}.ds-tile .ds-folder{width:4.5rem;height:3.25rem;border-radius:.5rem;margin-top:.5rem}.ds-tile .ds-folder::before{top:-.5rem}.ds-tile .ds-folder::after{top:.5rem}"
     },
     {
       "name": "Selection actions",
       "kind": "custom",
-      "refersTo": "selection",
+      "refersTo": "selection-floating",
       "description": "Group the selected count with permitted actions.",
-      "html": "<div class=\"ds-bar\" role=\"group\" aria-label=\"Selection actions\"><button type=\"button\" class=\"ds-action\" aria-label=\"Clear selection\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 6l12 12M6 18L18 6\"/></svg></button><b>2 selected</b><button type=\"button\" class=\"ds-action\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Download</button></div>",
-      "css": ".ds-bar{display:flex;align-items:center;gap:.25rem;padding:.4rem;border-radius:.8rem;background:var(--focus,#ebecfa);color:var(--link,#3e48bc);font:400 .9375rem/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif}.ds-bar b{font-weight:var(--font-weight-label,560);margin-right:auto}.ds-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.45rem;padding:0 .8rem;height:var(--control-height,2.875rem);border:none;border-radius:.5rem;font:var(--font-weight-action,590) var(--label-size,.9375rem)/1.45 var(--font, \"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;cursor:pointer;transition:background-color .17s,color .17s,transform .2s var(--ease,cubic-bezier(.22,.8,.22,1));background:transparent;color:inherit;min-width:var(--control-height,2.875rem)}.ds-action:first-child{padding:0}.ds-action svg{width:1.25rem;height:1.25rem}.ds-action:hover{background:var(--pane,#fff)}.ds-action:focus-visible{outline:2px solid var(--link,#3e48bc);outline-offset:2px}.ds-action:enabled:active{transform:scale(.975)}.ds-action:disabled{opacity:.5;cursor:default}@media(prefers-reduced-motion:reduce){.ds-action,.ds-folder::after{transition:none}}@media (pointer:coarse),(max-width:800px){.ds-action{min-height:44px;min-width:max(44px,var(--control-height,2.875rem));padding-inline:.65rem}}"
+      "html": "<div class=\"ds-bar\" role=\"group\" aria-label=\"Selection actions\"><button type=\"button\" class=\"ds-action\" aria-label=\"Clear selection\"><svg width=\"1.125rem\" height=\"1.125rem\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 6l12 12M6 18L18 6\"/></svg></button><b>2 selected</b><button type=\"button\" class=\"ds-action\"><svg width=\"1.125rem\" height=\"1.125rem\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4\"/></svg>Download</button></div>",
+      "css": ".ds-bar{display:flex;align-items:center;gap:.25rem;padding:.4rem;border-radius:1rem;box-shadow:0 3px 8px var(--shadow,#1723471f),0 10px 26px var(--shadow,#1723471f);background:var(--focus-solid,#f0ebfb);color:var(--link,#643fc1);font:400 .9375rem/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif}.ds-bar b{font-weight:560;margin-right:auto}.ds-action{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:.5rem;cursor:pointer;font:590 var(--label-size,.9375rem)/1.45 var(--font,\"Inter Variable\"),system-ui,sans-serif;letter-spacing:-.01em;border:0;border-radius:.55rem;background:transparent;color:var(--ink,#1a2033);height:var(--control-height,2.875rem);padding:0 .8rem;border-radius:.5rem;color:inherit;min-width:var(--control-height,2.875rem)}.ds-action:first-child{padding:0}.ds-action svg{width:1.25rem;height:1.25rem}.ds-action:hover{background:var(--pane,#fff)}.ds-action:focus-visible{outline:2px solid var(--link,#643fc1);outline-offset:2px}.ds-action:active{opacity:.88}"
     }
   ],
   "narrative": {
     "northStar": "The Photographic Contact Sheet",
-    "overview": "Lunaris gives the current directory most of the window. A cool navigation rail frames a continuous sheet of files. Names line up in the list and sit directly under the artwork in the grid. The spacing stays regular so a change in selection is easy to spot.\n\nThe default mark cuts a white crescent into a blue folder. Its folded edge reappears at a much larger scale in the sign-in landscape. Inside the workspace the simpler tabbed folders leave room for the files themselves.",
+    "overview": "Give the current folder most of the window. Align list metadata with its headings. Let grid tiles grow with captions and reserve the top corners for selection and actions.",
     "keyCharacteristics": [
-      "Edge-to-edge paper and a narrow blue-grey rail",
-      "Clear filenames, fine dividers and aligned numbers",
-      "Layered folder artwork and restrained indigo actions",
-      "Contextual tools within reach of the selection"
+      "The sidebar becomes a drawer at widths up to 800px or with a coarse pointer at heights up to 480px. Keep selection actions reachable in split view."
     ],
     "rules": [
       {
         "name": "The Selection Rule",
-        "body": "Pair the tinted row with a checked box and a visible count. Keyboard focus has its own outline.",
+        "body": "Pair a tinted row or tile with a checked box and a visible selection count.",
         "section": "colors"
       },
       {
         "name": "The Filename Rule",
-        "body": "When space runs out, truncate the stem first and keep room for the extension. Search results place the parent path on a second line.",
+        "body": "Keep extensions and distinguishing version or sequence numbers visible when [shortening names](web/src/FileLabel.tsx).",
         "section": "typography"
       }
     ],
     "dos": [
-      "Do align metadata with its column heading and keep filenames easy to scan.",
-      "Do use the configured type, accent and imagery across sign-in and the workspace.",
-      "Do preserve keyboard focus and keep phone actions reachable when selection changes."
+      "Keep keyboard focus visible through transitions in [controls](web/src/controls.tsx) and [dialogs](web/src/DialogLayer.tsx).",
+      "Keep rows flat. Reserve shadows for floating actions, menus and dialogs.",
+      "Respect [reduced motion](web/src/motion.ts) on entrance, exit and resize."
     ],
-    "donts": [
-      "Don't use a tinted background as the only sign of selection.",
-      "Don't give every file row a floating panel or a shadow.",
-      "Don't hide the file extension to make room for secondary metadata."
-    ]
+    "donts": []
   }
 }

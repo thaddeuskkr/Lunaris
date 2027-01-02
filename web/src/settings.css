@@ -52,34 +52,35 @@
         align-items: center;
     }
 }
-.raw-limits {
+.settings-limits {
     container-type: inline-size;
     display: flex;
     flex-wrap: wrap;
     gap: var(--field-gap, 1rem);
 }
-.raw-limits label {
+.settings-limits label {
     display: grid;
     gap: var(--label-gap);
     flex: 1 1 0;
     min-width: 0;
     align-content: start;
 }
-.raw-limits input {
+.settings-limits input {
+    scroll-margin-bottom: 7rem;
     font-variant-numeric: tabular-nums;
 }
-.raw-limits small:not([role]) {
+.settings-limits small:not([role]) {
     color: var(--muted);
     font-weight: var(--font-weight-normal, 400);
 }
 @container (max-width: 37rem) {
-    .raw-limits label {
+    .settings-limits label {
         flex-basis: 100%;
         grid-template-columns: minmax(0, 1fr) 7rem;
         gap: 0 1rem;
         align-items: center;
     }
-    .raw-limits input {
+    .settings-limits input {
         grid-area: 1 / 2 / 3;
     }
 }

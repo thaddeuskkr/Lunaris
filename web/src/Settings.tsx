@@ -78,6 +78,22 @@ const uploadLabels = {
     MaxChunks: 'Maximum chunks per file',
     ServerVerifications: 'Server-wide verifications',
 } satisfies Record<keyof UploadConcurrency, string>;
+const finderFields = [
+    {
+        key: 'LimitMiB',
+        label: 'Finder metadata limit (MiB)',
+        min: 1,
+        max: 1048576,
+        hint: 'Shared across all accounts. Oldest unlocked views are removed first.',
+    },
+    {
+        key: 'ExpiryDays',
+        label: 'Expire after (days)',
+        min: 0,
+        max: 3650,
+        hint: 'Counted from the last save. Set to 0 to disable expiry.',
+    },
+] as const;
 const rawFields = [
     { key: 'MaxFileMiB', label: 'Max file size (MiB)', max: 256 },
     { key: 'TimeoutSeconds', label: 'Timeout (seconds)', max: 600 },
@@ -95,6 +111,8 @@ type Settings = {
     UploadInactivityDays: number;
     UploadRetries: number;
     UploadConcurrency: UploadConcurrency;
+    WebDAVBlockDSStore: boolean;
+    FinderMetadata: Record<(typeof finderFields)[number]['key'], number>;
     ThumbnailCacheMB: number;
     RAWPreviews: Record<(typeof rawFields)[number]['key'], number>;
     Browsing: Profile['browsing'];
@@ -745,6 +763,52 @@ export function Setup({ profile, onComplete }: { profile: Profile; onComplete: (
 const serverTabs = ['General', 'Thumbnails', 'RAW previews', 'Browsing'] as const;
 type ServerTab = (typeof serverTabs)[number];
 
+function LimitFields<K extends string>({
+    prefix,
+    fields,
+    values,
+    change,
+    field,
+    error,
+}: {
+    prefix: string;
+    fields: readonly { key: K; label: string; min?: number; max: number; hint?: string }[];
+    values: Record<K, number>;
+    change: (next: Record<K, number>) => void;
+    field?: string;
+    error: string;
+}) {
+    return (
+        <div className={'settings-limits ' + prefix + '-limits'}>
+            {fields.map(({ key, label, min = 1, max, hint }) => {
+                const name = prefix + key;
+                const invalid = field === '[name=' + name + ']' && !!error;
+                return (
+                    <label key={key}>
+                        {label}
+                        <input
+                            type="number"
+                            inputMode="numeric"
+                            name={name}
+                            aria-label={label}
+                            aria-describedby={name + '-hint'}
+                            aria-invalid={invalid}
+                            min={min}
+                            max={max}
+                            required
+                            value={Number.isNaN(values[key]) ? '' : values[key]}
+                            onChange={(e) => change({ ...values, [key]: e.target.valueAsNumber })}
+                        />
+                        <small role={invalid ? 'alert' : undefined} id={name + '-hint'}>
+                            {invalid ? error : (hint ?? min + '–' + max)}
+                        </small>
+                    </label>
+                );
+            })}
+        </div>
+    );
+}
+
 function UploadFields({
     value,
     change,
@@ -830,6 +894,8 @@ function serverChanges(initial: Settings, current: Settings) {
             Number(initial.DefaultStorageLimit !== current.DefaultStorageLimit) +
             Number(initial.UploadInactivityDays !== current.UploadInactivityDays) +
             Number(initial.UploadRetries !== current.UploadRetries) +
+            Number(initial.WebDAVBlockDSStore !== current.WebDAVBlockDSStore) +
+            changed(initial.FinderMetadata, current.FinderMetadata) +
             changed(initial.UploadConcurrency, current.UploadConcurrency),
         Thumbnails: Number(initial.ThumbnailCacheMB !== current.ThumbnailCacheMB),
         'RAW previews': changed(initial.RAWPreviews, current.RAWPreviews),
@@ -1027,6 +1093,15 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
         browsing[key] = merge(browseLabels[key], base.Browsing[key], mine.Browsing[key], saved.Browsing[key]);
     }
     for (const key of Object.keys(browsing) as (keyof typeof browsing)[]) mergeBrowse(key);
+    const finder = { ...saved.FinderMetadata };
+    for (const { key, label } of finderFields) {
+        finder[key] = merge(
+            label,
+            base.FinderMetadata[key],
+            mine.FinderMetadata[key],
+            saved.FinderMetadata[key],
+        );
+    }
     const raw = { ...saved.RAWPreviews };
     for (const { key, label } of rawFields) {
         raw[key] = merge(
@@ -1088,6 +1163,7 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
         ...saved,
         UploadConcurrency: uploads,
         PasswordPolicies: policies,
+        FinderMetadata: finder,
         RAWPreviews: raw,
         Browsing: browsing,
         Appearance: appearance,
@@ -1119,6 +1195,12 @@ function reconcile(base: Settings, mine: Settings, enabled: boolean, latest: Vie
             mine.UploadRetries,
             saved.UploadRetries,
             (x) => (x ? x + (x === 1 ? ' retry' : ' retries') : 'Off'),
+        ),
+        WebDAVBlockDSStore: merge(
+            'Store Finder metadata separately',
+            base.WebDAVBlockDSStore,
+            mine.WebDAVBlockDSStore,
+            saved.WebDAVBlockDSStore,
         ),
         ThumbnailCacheMB: merge(
             'Thumbnail cache limit',
@@ -1748,6 +1830,15 @@ export function ServerSettings({
                 '[name=uploadChunks]',
                 'Choose a default within the maximum chunks per file.',
             );
+        for (const { key, min, max } of finderFields) {
+            const value = c.FinderMetadata[key];
+            if (!Number.isInteger(value) || value < min || value > max)
+                return problem(
+                    'server',
+                    '[name=finder' + key + ']',
+                    'Enter a whole number from ' + min + ' to ' + max.toLocaleString() + '.',
+                );
+        }
         if (!Number.isInteger(c.ThumbnailCacheMB) || c.ThumbnailCacheMB < 0 || c.ThumbnailCacheMB > 1048576)
             return problem('server', '[name=thumbnailCache]', 'Enter a whole number from 0 to 1,048,576 MB.');
         for (const { key, max } of rawFields) {
@@ -2047,6 +2138,29 @@ export function ServerSettings({
                                         value={c.UploadConcurrency}
                                         change={(UploadConcurrency) => edit({ UploadConcurrency })}
                                     />
+                                    <h2>WebDAV</h2>
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            className="scroll-mb-16"
+                                            checked={c.WebDAVBlockDSStore}
+                                            aria-describedby="webdav-finder-hint"
+                                            onChange={(e) => edit({ WebDAVBlockDSStore: e.target.checked })}
+                                        />
+                                        Store Finder metadata separately
+                                    </label>
+                                    <small id="webdav-finder-hint">
+                                        Save .DS_Store files in Lunaris data so Finder remembers folder views
+                                        without adding files to drives.
+                                    </small>
+                                    <LimitFields
+                                        prefix="finder"
+                                        fields={finderFields}
+                                        values={c.FinderMetadata}
+                                        change={(FinderMetadata) => edit({ FinderMetadata })}
+                                        field={field}
+                                        error={error}
+                                    />
                                 </>
                             )}
                             {serverTab === 'Thumbnails' && (
@@ -2064,44 +2178,14 @@ export function ServerSettings({
                                         For RAW files without an embedded JPEG. Changes apply to new renders
                                         in the viewer and background scans.
                                     </small>
-                                    <div className="raw-limits">
-                                        {rawFields.map(({ key, label, max }) => {
-                                            const value = c.RAWPreviews[key];
-                                            const name = 'raw' + key;
-                                            const invalid = field === '[name=' + name + ']' && !!error;
-                                            return (
-                                                <label key={key}>
-                                                    {label}
-                                                    <input
-                                                        type="number"
-                                                        inputMode="numeric"
-                                                        name={name}
-                                                        aria-label={label}
-                                                        aria-describedby={name + '-hint'}
-                                                        aria-invalid={invalid}
-                                                        min={1}
-                                                        max={max}
-                                                        required
-                                                        value={Number.isNaN(value) ? '' : value}
-                                                        onChange={(e) =>
-                                                            edit({
-                                                                RAWPreviews: {
-                                                                    ...c.RAWPreviews,
-                                                                    [key]: e.target.valueAsNumber,
-                                                                },
-                                                            })
-                                                        }
-                                                    />
-                                                    <small
-                                                        role={invalid ? 'alert' : undefined}
-                                                        id={name + '-hint'}
-                                                    >
-                                                        {invalid ? error : '1–' + max}
-                                                    </small>
-                                                </label>
-                                            );
-                                        })}
-                                    </div>
+                                    <LimitFields
+                                        prefix="raw"
+                                        fields={rawFields}
+                                        values={c.RAWPreviews}
+                                        change={(RAWPreviews) => edit({ RAWPreviews })}
+                                        field={field}
+                                        error={error}
+                                    />
                                     <small>
                                         Each decoder uses up to 640 MiB plus file buffers. High-resolution
                                         photos can exceed the decoder limit.
@@ -2139,6 +2223,7 @@ export function ServerSettings({
                     section === 'server' &&
                     (field === '[name=hours]' ||
                         field === '[name=thumbnailCache]' ||
+                        field?.startsWith('[name=finder') ||
                         field?.startsWith('[name=raw'))
                         ? ''
                         : error

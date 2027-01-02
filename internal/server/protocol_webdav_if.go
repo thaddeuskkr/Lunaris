@@ -119,7 +119,7 @@ func (d *davRequest) evaluate(locks davLocks, u user, v volume, p string, st fs.
 		for _, term := range list.terms {
 			var match bool
 			if term.etag {
-				match = info != nil && !info.IsDir() && term.value == `"`+digest(stamp(info))+`"`
+				match = info != nil && !info.IsDir() && term.value == davETag(info)
 			} else {
 				match = lock.token == term.value && lock.device == u.device.id
 				submitted = submitted || match && !term.not

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { defineConfig } from 'vite';
@@ -8,6 +8,24 @@ export default defineConfig({
     plugins: [
         react(),
         tailwindcss(),
+        {
+            name: 'pdf-resources',
+            apply: 'build',
+            writeBundle({ dir }) {
+                if (!dir) return;
+                // Keep fonts, character maps and image decoders local. Include their licenses.
+                for (const folder of ['cmaps', 'standard_fonts', 'wasm']) {
+                    cpSync(join('node_modules/pdfjs-dist', folder), join(dir, 'pdfjs', folder), {
+                        recursive: true,
+                        filter: (file) =>
+                            folder !== 'wasm' ||
+                            file === join('node_modules/pdfjs-dist', folder) ||
+                            file.endsWith('_nowasm_fallback.js') ||
+                            file.includes('LICENSE'),
+                    });
+                }
+            },
+        },
         {
             name: 'precompress-ui',
             apply: 'build',

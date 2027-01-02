@@ -187,6 +187,7 @@ func (s *Server) requireDAVToken(key string, accepted map[string]bool) {
 
 func (s *Server) checkMountedWrite(d *davRequest, u user, v volume, p string, st fs.FileInfo) map[string]bool {
 	if d != nil {
+		s.checkDAVFileWrite(p)
 		davConditions(d.header, st)
 	}
 	accepted := d.evaluate(s.activeDAVLocks(), u, v, p, st)
@@ -239,7 +240,10 @@ func (l davLock) active(device string, remaining time.Duration, drive string) *d
 		return nil
 	}
 	_, p := mountPath(l.name)
-	root := url.URL{Path: "/" + drive + "/" + p}
+	root := url.URL{Path: "/" + drive}
+	if p != "" {
+		root.Path += "/" + p
+	}
 	seconds := int((remaining + time.Second - 1) / time.Second)
 	out := &davActiveLock{Depth: l.depth, Timeout: "Second-" + strconv.Itoa(seconds), Root: davHref{root.EscapedPath()}}
 	if device == l.device {
@@ -271,7 +275,7 @@ func davTimeout(header string) time.Duration {
 
 func (m mount) lockDAV(w http.ResponseWriter, r *http.Request, name string, d *davRequest) {
 	vid, p := mountPath(name)
-	require(p != "" && !strings.HasSuffix(name, "/"), 403, "Select a file to lock")
+	require((p != "" || m.s.finderRoot(r)) && !strings.HasSuffix(name, "/"), 403, "Select a file to lock")
 	key := davKey(vid, p)
 	var info davLockInfo
 	var timeout time.Duration
@@ -306,33 +310,51 @@ func (m mount) lockDAV(w http.ResponseWriter, r *http.Request, name string, d *d
 	var result *davActiveLock
 	m.withUser(r.Context(), true, func(u user) {
 		v := m.access(u, vid, p, Write)
-		st := v.inspect(p, true)
+		var st fs.FileInfo
+		allLocks := m.s.activeDAVLocks()
+		locks, lockKey := allLocks, key
+		if m.s.finderMetadata(r, r.URL.Path) {
+			id, real := m.finderTarget(u, v, p, r, false)
+			st = real
+			if real == nil {
+				f := m.s.finderStore().files[id]
+				require(f != nil, 403, "Create Finder metadata before locking it")
+				st, lockKey = f.info, f.lockKey()
+				locks = davLocks{key: allLocks[lockKey]}
+			}
+		} else {
+			require(p != "", 403, "Select a file to lock")
+			st = v.inspect(p, true)
+		}
 		require(st == nil || st.Mode().IsRegular(), 403, "Only files can be locked")
 		davConditions(r.Header, st)
-		locks := m.s.activeDAVLocks()
 		accepted := d.evaluate(locks, u, v, p, st)
 		l := locks[key]
 		switch {
 		case unlock != "":
 			require(l.token == unlock, 409, "Lock token does not match this file")
 			require(l.device == u.device.id, 403, "Lock belongs to another device")
-			m.s.setDAVLock(key, davLock{})
+			m.s.setDAVLock(lockKey, davLock{})
 			status = http.StatusNoContent
 			return
 		case refresh:
 			require(accepted[l.token], 412, "Lock token does not match this file")
 		default:
+			if lockKey != key {
+				m.s.requireDAVToken(lockKey, nil)
+			}
 			m.s.requireDAVToken(key, nil)
 			count := 0
-			for _, held := range locks {
+			for _, held := range allLocks {
 				if held.device == u.device.id {
 					count++
 				}
 			}
-			require(count < 256 && len(locks) < 4096, 507, "Too many active locks")
+			require(count < 256 && len(allLocks) < 4096, 507, "Too many active locks")
 			m.s.guardPaths(r.Context(), v, p)
 			l = davLock{name: name, device: u.device.id, token: "opaquelocktoken:" + uuid.NewString(), depth: depth, owner: info.Owner}
 			if st == nil {
+				m.s.checkDAVFileWrite(p)
 				dir := v.inspect(parent(p), true)
 				require(dir != nil && dir.IsDir(), 409, "Missing parent folder")
 				m.s.admitUpload(r.Context(), u, v, 0, "")
@@ -348,7 +370,7 @@ func (m mount) lockDAV(w http.ResponseWriter, r *http.Request, name string, d *d
 			require(timeout > 0, 401, "App password required")
 		}
 		l.until = at.Add(timeout)
-		m.s.setDAVLock(key, l)
+		m.s.setDAVLock(lockKey, l)
 		drive, _ := mountPath(r.URL.Path)
 		result = l.active(u.device.id, timeout, drive)
 	})

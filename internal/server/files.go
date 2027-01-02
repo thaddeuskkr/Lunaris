@@ -408,7 +408,12 @@ func (v volume) selectPage(r *http.Request, dirs bool, photos *photoQuery, walk 
 	after := decodeCursor(q.Get("cursor"))
 	best := pageSorter{items: make([]item, 0, 2*pageSize), compare: compare}
 	count, total := 0, 0
+	// Keep the folder's cursor and ordering while filling a playback queue.
+	audioOnly := !dirs && q.Get("audioOnly") == "1"
 	accept := func(it item) {
+		if audioOnly && (it.Dir || mediaType(it.Name) != "audio") {
+			return
+		}
 		total++
 		if after.Path != "" && compare(&it, &after) <= 0 {
 			return

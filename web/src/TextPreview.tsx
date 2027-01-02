@@ -1,9 +1,9 @@
 import { Reveal } from './Reveal';
 import { fadeIn } from './motion';
 import { useIsPresent } from 'motion/react';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronRight, Code, Eye, FileText, Pencil, RefreshCw, WrapText } from 'lucide-react';
-import { fileURL, api, bytes, message, params, type Item } from './api';
+import { ApiError, fileURL, api, bytes, message, params, type Item } from './api';
 import { Button, Icon, LoadError } from './controls';
 import { confirmDiscard, useUnsavedChanges } from './navigation';
 import { TextContent } from './TextContent';
@@ -24,16 +24,20 @@ const lines = (text: string) => text.replace(/^\ufeff/, '').replace(/\r\n?/g, '\
 
 export const TextPreview = memo(function TextPreview({
     locked,
+    unknownFallback,
     file,
     changed,
     measure,
 }: {
     file: Item;
     locked?: boolean;
+    unknownFallback?: ReactNode;
     changed: () => void;
     measure?: (value: { id: string; size: number }) => void;
 }) {
-    const url = fileURL(file, '/text');
+    const detect = unknownFallback !== undefined;
+    const url = fileURL(file, detect ? '/text?detect=1' : '/text');
+    const [binary, setBinary] = useState(false);
     const [doc, set] = useState<Document>();
     const [error, fail] = useState('');
     const [saved, status] = useState('');
@@ -56,12 +60,15 @@ export const TextPreview = memo(function TextPreview({
         set(undefined);
         fail('');
         status('');
-        api<Document>(full ? url : fileURL(file, '/text?preview=1'), undefined, 'GET', signal).then(
+        const previewURL = fileURL(file, '/text?preview=1' + (detect ? '&detect=1' : ''));
+        api<Document>(full ? url : previewURL, undefined, 'GET', signal).then(
             (next) => {
                 if (!signal.aborted) set(next);
             },
             (e) => {
-                if (!signal.aborted) fail(message(e));
+                if (signal.aborted) return;
+                if (detect && e instanceof ApiError && e.status === 415) setBinary(true);
+                else fail(message(e));
             },
         );
         return () => controller.abort();
@@ -98,6 +105,7 @@ export const TextPreview = memo(function TextPreview({
             saving(false);
         }
     }
+    if (binary) return unknownFallback;
     if (!doc)
         return error ? (
             <LoadError retry={() => reload((n) => n + 1)}>{error}</LoadError>

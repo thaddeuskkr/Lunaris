@@ -250,6 +250,11 @@ func (s *Server) guestPreview(w http.ResponseWriter, r *http.Request, g guestTar
 // Every public route (including flat selections) must use the same
 // representation. Range and HEAD apply to the derivative, never its source.
 func (s *Server) guestPreviewFile(w http.ResponseWriter, r *http.Request, v volume, p string, st fs.FileInfo, name string, link publicShare) {
+	// PDF.js needs the complete original, including any private annotations.
+	if link.permissions&guestGet != 0 && strings.EqualFold(path.Ext(name), ".pdf") {
+		serveSharedFile(w, r, v, p, st, name, false)
+		return
+	}
 	if mediaType(name) != "image" || (link.permissions&guestGet != 0 && strings.HasPrefix(previewTypes[strings.ToLower(path.Ext(name))], "image/")) {
 		serveSharedFile(w, r, v, p, st, name, true)
 		return

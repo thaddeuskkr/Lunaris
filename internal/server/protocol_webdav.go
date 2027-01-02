@@ -24,6 +24,21 @@ func davName(p string) string {
 	return p
 }
 
+// Check file destinations only. Existing files can still be read, moved
+// away or deleted, and Finder's ._ sidecars may contain resource forks.
+func (s *Server) checkDAVFileWrite(p string) {
+	if s.settings.Load().WebDAVBlockDSStore && strings.EqualFold(path.Base(p), ".DS_Store") {
+		fail(403, "WebDAV writes to .DS_Store are disabled")
+	}
+}
+
+func davETag(st fs.FileInfo) string {
+	if info, ok := st.(mountInfo); ok {
+		return info.etag
+	}
+	return `"` + digest(stamp(st)) + `"`
+}
+
 func davConditions(h http.Header, st fs.FileInfo) {
 	if h == nil {
 		return
@@ -35,7 +50,7 @@ func davConditions(h http.Header, st fs.FileInfo) {
 		if tags == "*" {
 			return true
 		}
-		etag := `"` + digest(stamp(st)) + `"`
+		etag := davETag(st)
 		for tag := range strings.SplitSeq(tags, ",") {
 			tag = strings.TrimSpace(tag)
 			if weak {
@@ -82,12 +97,19 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(200)
 		return
 	}
-	drives := s.davPaths(account.ID)
-	name = drives.resolve(name)
 	m := mount{s, secret}
 	ctx := r.Context()
+	if s.finderRoot(r) {
+		m.serveFinderRoot(w, r, d, account)
+		return
+	}
+	drives := s.davPaths(account.ID)
+	name = drives.resolve(name)
 	for i := range d.lists {
 		d.lists[i].name = drives.resolve(d.lists[i].name)
+	}
+	if s.finderMetadata(r, name) && m.serveFinderMetadata(w, r, name, d, account) {
+		return
 	}
 	if len(d.lists) > 0 && (r.Method == "GET" || r.Method == "HEAD" || r.Method == "PROPFIND" || r.Method == "OPTIONS") {
 		vid, p := mountPath(name)
@@ -102,7 +124,7 @@ func (s *Server) serveDAV(w http.ResponseWriter, r *http.Request) {
 	case "LOCK", "UNLOCK":
 		m.lockDAV(w, r, name, d)
 	case "PROPFIND":
-		m.propfind(w, r, name, account.device.id)
+		m.propfind(w, r, name, account.device.id, nil)
 	case "HEAD", "GET":
 		reader := m.open(ctx, name)
 		defer reader.file.Close()
@@ -288,7 +310,7 @@ func davXMLBody(w http.ResponseWriter, r *http.Request) []byte {
 	return body
 }
 
-func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device string) {
+func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device string, view *finderView) {
 	depth := r.Header.Get("Depth")
 	require(depth == "" || depth == "1" || depth == "0", 403, "Use Depth 0 or 1")
 	body := davXMLBody(w, r)
@@ -315,9 +337,15 @@ func (m mount) propfind(w http.ResponseWriter, r *http.Request, name, device str
 	default:
 		fail(503, "Too many active listings")
 	}
-	info, children := m.list(r.Context(), name, depth != "0")
+	var info mountInfo
+	var children []fs.FileInfo
+	if view != nil {
+		info, q.locks = view.info, view.locks
+	} else {
+		info, children = m.list(r.Context(), name, depth != "0")
+	}
 	q.vid = info.driveID
-	if discover && q.Names == nil && (!info.IsDir() || len(children) > 0) {
+	if view == nil && discover && q.Names == nil && (!info.IsDir() || len(children) > 0) {
 		q.locks = m.s.listDAVLocks(name, info.IsDir())
 	}
 	w.Header().Set("Content-Type", "application/xml; charset=utf-8")

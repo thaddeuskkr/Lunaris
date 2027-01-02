@@ -80,7 +80,7 @@ import { guest, UploadResults, useSubmissions, type GuestInfo } from './GuestPag
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { OpenShare } from './Links';
 import { focusRow, useBand } from './Listing';
-import type { Play } from './Media';
+import type { Play } from './audioQueue';
 import { arrive, fadeIn } from './motion';
 import { markingKey, type EditMarkings } from './Photos';
 import { FoldingBar, Reveal, usePresence } from './Reveal';
@@ -846,7 +846,16 @@ function SharedFiles({
                         count={files.length + (page?.cursor ? count - items.length : 0)}
                         volume={locationName}
                         opened={() => {}}
-                        play={play}
+                        play={(source, index, converted) =>
+                            play(
+                                source,
+                                index,
+                                converted,
+                                folder && !term
+                                    ? { items, rights: 3, cursor: page?.cursor, query: listingParams }
+                                    : undefined,
+                            )
+                        }
                         changed={reload}
                         save={save}
                         editMarkings={editMarkings}

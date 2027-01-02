@@ -421,6 +421,9 @@ func (s *Server) Close() {
 		s.index.cancel()
 	}
 	s.wg.Wait()
+	if store := s.protocols.finder; store != nil {
+		store.root.Close()
+	}
 	if s.media.disk != nil {
 		s.media.disk.root.Close()
 	}

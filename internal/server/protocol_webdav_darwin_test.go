@@ -61,6 +61,20 @@ func TestWebDAVMacOS(t *testing.T) {
 		t.Fatalf("unexpected WebDAV root: %v", entries)
 	}
 	drive := filepath.Join(dir, entries[0].Name())
+	// Finder can delete invalid metadata while the mount is live. This
+	// fixture is an actual Finder layout from an isolated test folder.
+	layout := checked(os.ReadFile("testdata/finder.view"))
+	// Finder writes the drive's own view one level above the drive.
+	for _, parent := range []string{dir, drive} {
+		metadata := filepath.Join(parent, ".DS_Store")
+		check(os.WriteFile(metadata, layout, 0600))
+		if !bytes.Equal(checked(os.ReadFile(metadata)), layout) {
+			t.Fatal("WebDAVFS metadata differs from the saved layout")
+		}
+	}
+	if _, err := os.Stat(f.file(".DS_Store")); !os.IsNotExist(err) {
+		t.Fatal("WebDAVFS persisted .DS_Store on the drive")
+	}
 	const name = "test & file.txt"
 	file := filepath.Join(drive, name)
 	uri := "/" + f.vid + "/test%20%26%20file.txt"
@@ -82,6 +96,13 @@ func TestWebDAVMacOS(t *testing.T) {
 			f.restart()
 		}()
 		f.dav(other.Password, "PUT", uri, "after restart", 423)
+		// Read through a second device to avoid WebDAVFS's local cache.
+		for _, path := range []string{"/.DS_Store", "/" + f.vid + "/.DS_Store"} {
+			saved := f.dav(other.Password, "GET", path, "", 200, "User-Agent", "WebDAVFS/4.0")
+			if !bytes.Equal(saved.Body.Bytes(), layout) {
+				t.Fatal("WebDAVFS layout did not survive restart", path)
+			}
+		}
 		replacement := f.upload(name, []byte("competing upload"))
 		replacement.Policy = "replace"
 		f.call("POST", "uploads", replacement, 423)

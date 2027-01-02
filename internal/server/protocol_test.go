@@ -146,6 +146,85 @@ func TestWebDAV(t *testing.T) {
 	call(rw, "GET", base+"moved", "", 401)
 }
 
+func TestWebDAVDSStore(t *testing.T) {
+	t.Setenv("LUNARIS_WEBDAV", "1")
+	f := setup(t)
+	secret := f.mountPassword(false).Password
+	base := "/" + f.vid + "/photos/"
+	target := base + ".DS_Store"
+	f.dav(secret, "MKCOL", base, "", 201)
+	f.dav(secret, "PUT", "/Shared%20storage/photos/%2eDS_Store", "metadata", 403)
+	f.dav(secret, "LOCK", target, davExclusive, 403)
+	f.dav(secret, "GET", target, "", 404)
+	for _, name := range []string{".env", ".gitignore", "._photo.jpg", ".DS_Store.bak"} {
+		f.dav(secret, "PUT", base+name, "data", 201)
+	}
+	for _, method := range []string{"COPY", "MOVE"} {
+		f.dav(secret, method, base+".env", "", 403, "Destination", "/Shared%20storage/photos/%2EDS_Store")
+	}
+	if got := f.dav(secret, "GET", base+".env", "", 200).Body.String(); got != "data" {
+		t.Fatal("failed rename damaged the source")
+	}
+	// An existing file remains accessible, including one created through the web API.
+	f.call("POST", "files", f.op("create", "photos/.DS_Store"), 200)
+	f.dav(secret, "PUT", target, "changed", 403)
+	f.dav(secret, "MOVE", base+".env", "", 403, "Destination", target, "Overwrite", "T")
+	if got := f.dav(secret, "GET", target, "", 200).Body.Len(); got != 0 {
+		t.Fatal("existing metadata changed")
+	}
+	f.dav(secret, "DELETE", target, "", 204)
+	f.dav(secret, "GET", target, "", 404)
+}
+
+func TestWebDAVDSStoreSettings(t *testing.T) {
+	t.Setenv("LUNARIS_WEBDAV", "1")
+	f := setup(t)
+	secret := f.mountPassword(false).Password
+	target := "/" + f.vid + "/.DS_Store"
+	const endpoint = "admin/settings"
+	current := func() object {
+		var view struct{ Settings object }
+		check(json.Unmarshal(f.call("GET", endpoint, nil, 200).Body.Bytes(), &view))
+		return view.Settings
+	}
+	cfg := current()
+	if cfg["WebDAVBlockDSStore"] != true {
+		t.Fatal("expected blocking by default")
+	}
+	cfg["WebDAVBlockDSStore"] = "false"
+	f.call("PUT", endpoint, cfg, 400)
+	cfg["WebDAVBlockDSStore"] = false
+	f.call("PUT", endpoint, cfg, 200)
+	f.call("PUT", endpoint, cfg, 409)
+	f.dav(secret, "PUT", target, "saved", 201)
+	cfg = current()
+	delete(cfg, "WebDAVBlockDSStore")
+	f.call("PUT", endpoint, cfg, 200)
+	f.restart()
+	if current()["WebDAVBlockDSStore"] != false {
+		t.Fatal("legacy client or restart lost the saved setting")
+	}
+	f.dav(secret, "PUT", target, "updated", 204)
+
+	// A setting change during a streamed PUT must still prevent publication.
+	m := mount{f.s, secret}
+	w := m.newWriter(t.Context(), target, mountWriteOptions{create: true, truncate: true, size: 3, dav: &davRequest{}})
+	_, err := w.Write([]byte("new"))
+	check(err)
+	cfg = current()
+	cfg["WebDAVBlockDSStore"] = true
+	f.call("PUT", endpoint, cfg, 200)
+	if w.Close() == nil || f.dav(secret, "GET", target, "", 200).Body.String() != "updated" {
+		t.Fatal("in-flight PUT replaced metadata after blocking was enabled")
+	}
+	run(f.s.db, "UPDATE settings SET value=json_remove(value,'$.WebDAVBlockDSStore') WHERE key='runtime'")
+	f.restart()
+	if current()["WebDAVBlockDSStore"] != true {
+		t.Fatal("upgrade did not enable blocking")
+	}
+	f.dav(secret, "PUT", target, "new", 403)
+}
+
 func TestMountedWrites(t *testing.T) {
 	t.Setenv("LUNARIS_WEBDAV", "1")
 	t.Setenv("LUNARIS_DAV_PROXY", "")
@@ -332,6 +411,14 @@ func TestSFTP(t *testing.T) {
 	}
 	base := "/Shared storage/"
 	legacy := "/" + f.vid + "/"
+	metadata := checked(client.Create(base + ".DS_Store"))
+	_, e = metadata.Write([]byte("metadata"))
+	check(e)
+	check(metadata.Close())
+	if got := f.dav(d.Password, "GET", legacy+".DS_Store", "", 200).Body.String(); got != "metadata" {
+		t.Fatal("SFTP could not write Finder metadata")
+	}
+	check(client.Remove(base + ".DS_Store"))
 	if _, err := client.ReadDir("/Private files"); err == nil {
 		t.Fatal("drive-scoped app password listed private files")
 	}

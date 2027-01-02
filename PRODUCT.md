@@ -6,54 +6,34 @@
 
 web
 
-## Users
-
-Everyday users and administrators have equal priority. When their needs conflict and a decision would favor one group, ask the project owner before choosing.
-
-- Everyday users need to find, organize and transfer files in their own storage and in shared directories, including when a large upload is interrupted.
-- Administrators connect existing directories, manage sign-in and decide who can access each shared volume and how much storage each account can use.
-- Photographers are a future audience for publishing. They should be able to build a portfolio website or make selected images publicly available through a gallery.
-
 ## Product Purpose
 
-Lunaris is a self-hosted file manager for reliable large-file transfers and controlled access to personal and shared storage. Success means people can tell where their files went, who can access them and how to finish an interrupted transfer without resending verified chunks.
+Lunaris is a self-hosted file manager for existing directories. People should be able to tell where a file lives, who can access it and how to finish an interrupted transfer.
 
-## Positioning
+## Users
 
-Lunaris works directly with existing directory trees. Files stay on the server's filesystem, where other tools can continue to use them. A single Go executable serves the web app and versioned API. SQLite tracks identities, permissions and transfer progress. The server verifies uploaded chunks and remembers which ones it has accepted across restarts.
+Everyday users and administrators have equal priority. Ask the project owner before resolving a tradeoff in favour of either group.
 
-## Operating Context
-
-People browse, search, preview and manage files on desktop and mobile. They can open Transfers, personal settings or Administration in the same tab while transfers continue, then use **Back to files** to return to their folder.
-
-Administrators set up local accounts, OpenID Connect or both. They manage shared volumes, user and group permissions, storage limits and instance branding. An administrator may also use Lunaris for their own files.
+- People who manage files need to find, organize, review and share work across private and shared drives on desktop and mobile.
+- Administrators connect storage, configure sign-in and control access and quotas. They may also use the same workspace for their own files.
+- Photographers can [review and compare images](docs/MEDIA.md#review-photos) and invite others to [review a shared folder](docs/SHARING.md#review-a-shared-folder).
 
 ## Capabilities and Constraints
 
-- **Access.** Under **Locations**, the sidebar lists accessible shared drives first, followed by **Private files**. Only the owner can browse **Private files** through Lunaris. Administrators have full access to enabled shared volumes. Other users receive the combined **List**, **Read**, **Write**, **Delete** and **Share** permissions granted to them and their groups. The API enforces these rules.
-- **Transfers.** Keep the tab open for active transfers. After closing it, users can resume a recorded upload by reselecting the original file in **Transfers**. The client checks the source again and skips verified chunks. Managed download resume depends on browser support and the running tab. ZIP downloads restart from the beginning.
-- **File safety.** Deletion is permanent. **Cancel upload** discards pending work. **Delete uploaded file** can remove an unchanged upload within 24 hours. It cannot restore overwritten contents. Detaching a volume leaves its files on disk.
-- **Future gallery.** Public portfolios and image galleries are planned. Public links grant selected guest actions on an individual file or folder. Browsing the full workspace requires sign-in. How photographers select, publish and withdraw images remains open. Keep private storage, shared access and public publication distinct.
-
-## Brand Commitments
-
-Preserve a clean, modern look with smooth motion. Lunaris is the default identity. Respect each installation's configured name, icons, sign-in copy and appearance, along with each account’s Light, System or Dark colour mode. Only administrators can edit the shared style.
-
-## Evidence on Hand
-
-- [README.md](README.md) covers setup, operating limits and recovery. [docs/API.md](docs/API.md) defines access and transfer behavior.
-- [Desktop](docs/desktop.png), [mobile](docs/mobile.png), [selection](docs/selection.png) and [branded sign-in](docs/branded-login.png) screenshots show existing workflows and customization.
-- [Browser tests](web/e2e.mjs) exercise interrupted uploads, corrupt chunk retries and download recovery. The [server tests](internal/server/server_test.go) cover authorization and storage behavior.
+- Files stay on the server’s filesystem. The web app, [CLI](docs/CLI.md) and [mounted clients](docs/PROTOCOLS.md) use the same underlying storage.
+- Distinguish drive access, [direct shares](docs/SHARING.md#share) and [public links](docs/SHARING.md#public-link-permissions). A public link can cover a file, a live folder or a selection of files.
+- Public portfolios and galleries are planned. How photographers select, publish and withdraw images remains open.
 
 ## Product Principles
 
-Evaluate changes against reliability, security and usability for both everyday users and administrators.
+1. **Show the consequences.** Identify the destination and who gains or loses access. Before replacement or deletion, explain whether [retention](docs/DRIVES.md#trash-and-versions) allows recovery.
+2. **Make interruptions recoverable.** Distinguish local checks, server-confirmed progress and completion. Show which [jobs continue](docs/BROWSER.md#background-jobs) after a tab closes, how to [resume a transfer](docs/BROWSER.md#retries-and-resume) and what changed after a partial failure.
+3. **Preserve context.** Keep the current folder and active transfers available when people visit settings or administration.
 
-1. **Make recovery predictable.** Distinguish hashing, server-confirmed progress and completion. After interruption, explain what was saved and what the user needs to do next.
-2. **Make access understandable.** Show the current storage location and the consequences of a permission change. Never imply that shared files are public.
-3. **Protect real files.** Explain what will be removed or replaced before confirmation. After a partial failure, show what actually changed.
-4. **Keep everyday tasks usable.** Preserve the current folder and active transfers as people move between file management and administration. Keep frequent actions within reach on both desktop and mobile.
+## Brand Commitments
+
+Lunaris is the default identity. Respect the administrator’s [branding and appearance](docs/ADMINISTRATION.md#branding) and each person’s colour mode. Follow the [design system](DESIGN.md) across the workspace and guest pages.
 
 ## Accessibility & Inclusion
 
-Preserve keyboard navigation, visible focus, accessible control names and alternatives to dragging. Respect reduced-motion preferences. Progress, errors and completion must remain understandable without animation.
+Keep keyboard focus visible, name controls and offer alternatives to dragging. Honour reduced motion. Communicate progress, errors and completion without relying on animation or colour alone.

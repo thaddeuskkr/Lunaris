@@ -314,12 +314,14 @@ function labels(mask: number, folder: boolean) {
 }
 function Permissions({
     folder,
+    pdf,
     selection,
     available,
     value,
     set,
 }: {
     folder: boolean;
+    pdf?: boolean;
     selection?: boolean;
     available: number;
     value: number;
@@ -331,7 +333,9 @@ function Permissions({
             ? 'See the selected filenames and preview supported files'
             : folder
               ? 'Browse folders and preview files'
-              : 'Preview the file in the browser',
+              : pdf
+                ? 'PDF previews require Download.'
+                : 'Preview the file in the browser',
         folder ? 'Download files or ZIPs, even without browsing' : 'Download the file',
         'Upload new files without replacing existing ones',
         folder
@@ -370,11 +374,21 @@ function Permissions({
                             type="checkbox"
                             aria-label={name}
                             aria-describedby={description + i}
-                            disabled={!(available & bit) || (bit === guest.review && !(value & guest.read))}
+                            disabled={
+                                !(available & bit) ||
+                                (bit === guest.review && !(value & guest.read)) ||
+                                (pdf && bit === guest.read && !(value & guest.get))
+                            }
                             checked={!!(value & bit)}
                             onChange={() => {
                                 const next = value ^ bit;
-                                set(next & guest.read ? next : next & ~guest.review);
+                                set(
+                                    pdf && !(next & guest.get)
+                                        ? next & ~guest.read
+                                        : next & guest.read
+                                          ? next
+                                          : next & ~guest.review,
+                                );
                             }}
                         />
                         <span className={bit === guest.delete && value & bit ? 'destructive' : ''}>
@@ -490,7 +504,7 @@ export function ShareDialog({
     const preview =
         folder ||
         image ||
-        (item.Name.includes('.') && ['image', 'video', 'audio', 'text'].includes(kind(item.Name)));
+        (item.Name.includes('.') && ['image', 'video', 'audio', 'text', 'pdf'].includes(kind(item.Name)));
     const available = selection
         ? guest.get | guest.read
         : (rights & (guest.write | guest.delete)) |
@@ -669,6 +683,7 @@ export function ShareDialog({
                             {access?.failed && <small>Couldn’t check your other public links.</small>}
                             <Permissions
                                 folder={folder}
+                                pdf={!folder && kind(item.Name) === 'pdf'}
                                 selection={selection}
                                 available={available}
                                 value={permissions}
@@ -840,6 +855,7 @@ function EditPermissions({ link, close, saved }: { link: Share; close: () => voi
                 </div>
                 <Permissions
                     folder={!!link.folder}
+                    pdf={!link.folder && !link.items && kind(link.location ?? '') === 'pdf'}
                     selection={!!link.items}
                     available={available}
                     value={value}

@@ -977,6 +977,7 @@ func (s *Server) sweep() {
 			s.loadDAVLocks()
 		}
 	})
+	s.trimFinderMetadata()
 	run(s.db, "DELETE FROM audit_log WHERE at<? OR id<=(SELECT max(id)-100000 FROM audit_log)", now()-90*86400)
 	run(s.db, "DELETE FROM transfer_usage WHERE day<?", transferDay()-29)
 	s.expireGuestJobs()

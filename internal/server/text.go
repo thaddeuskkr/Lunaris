@@ -73,19 +73,30 @@ func textVersion(v volume, p string, st fs.FileInfo, data []byte) string {
 	return digest(v.ID + "\x00" + p + "\x00" + linkIdentity(st) + "\x00" + digest(string(data)))
 }
 
-func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
-	v, p, st := s.linkedItem(u, r.PathValue("id"), List|Read)
-	require(!st.IsDir() && textName(p), 415, "Choose a text file")
+// Detection is opt-in for unknown names and never expands the editor's allowlist.
+func readDocument(r *http.Request, v volume, p string, st fs.FileInfo) ([]byte, bool, bool) {
+	known := textName(p)
+	require(st.Mode().IsRegular() && (known || r.URL.Query().Get("detect") == "1"), 415, "Choose a text file")
 	limit := int64(textLimit)
 	if r.URL.Query().Get("preview") == "1" {
 		limit = 256 << 10
 	}
 	data := textWindow(v, p, st, limit)
 	require(validText(data), 415, "This file is not UTF-8 text.")
+	if !known {
+		require(len(data) > 0 && bytes.IndexFunc(data, func(c rune) bool {
+			return c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != '\f' || c >= 0x7f && c <= 0x9f
+		}) < 0, 415, "Preview unavailable for this file type")
+	}
+	return data, st.Size() > limit, known
+}
+
+func (s *Server) readText(w http.ResponseWriter, r *http.Request, u user) {
+	v, p, st := s.linkedItem(u, r.PathValue("id"), List|Read)
+	data, truncated, known := readDocument(r, v, p, st)
 	version := textVersion(v, p, st, data)
-	truncated := st.Size() > limit
 	expires := s.davLockExpiry(v, p)
-	editable := expires == 0 && !truncated && v.permits(p, Write|Delete)
+	editable := known && expires == 0 && !truncated && v.permits(p, Write|Delete)
 	var warning string
 	if editable {
 		links := s.linkLocations(v.ID)

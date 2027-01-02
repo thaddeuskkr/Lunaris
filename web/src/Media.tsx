@@ -4,6 +4,7 @@ import { ListMusic, Music, Play } from 'lucide-react';
 import { scopedFile, fileURL, api, base, join, kind, message, type Item } from './api';
 import { Button } from './controls';
 import { engine } from './engine';
+import type { Play as StartPlayback } from './audioQueue';
 import './media.css';
 
 type Metadata = {
@@ -21,19 +22,9 @@ type Metadata = {
     iso?: number;
     shutter?: string;
     aperture?: string;
+    cover?: boolean;
     waveform?: boolean;
     transcode?: boolean;
-};
-
-export type Play = (tracks: Item[], index?: number, converted?: boolean) => void;
-export type Queue = {
-    // A restored queue resolves each ID against current access as it reaches that track.
-    tracks: (Item | string)[];
-    volume: string;
-    index: number;
-    converted: boolean;
-    request: number;
-    resumeAt?: number;
 };
 
 export function clock(seconds: number) {
@@ -64,6 +55,12 @@ export function useMedia<T>(url: string): { data?: T; error?: string } {
 
 export function useMetadata(file: Item) {
     return useMedia<Metadata>(fileURL(file, '/metadata?v=' + file.Modified));
+}
+
+export function useCover(file: Item, meta?: Metadata) {
+    const [failed, setFailed] = useState('');
+    const url = meta?.cover ? base + fileURL(file, '/thumbnail?v=' + file.Modified) : '';
+    return { src: url !== failed ? url : '', onError: () => setFailed(url) };
 }
 
 export function createPlaylist(name: string, tracks: Item[], path: string, volume: string) {
@@ -114,12 +111,17 @@ export function MediaDetails({ file }: { file: Item }) {
     );
 }
 
-export function AudioPreview({ file, play }: { file: Item; play: Play }) {
+export function AudioPreview({ file, play }: { file: Item; play: StartPlayback }) {
     const { data: meta } = useMetadata(file);
+    const cover = useCover(file, meta);
     const native = kind(file.Name) === 'audio';
     return (
         <div className="media-info">
-            <Music aria-hidden className="audio-symbol" />
+            {cover.src ? (
+                <img {...cover} className="album-cover" alt="Album cover" />
+            ) : (
+                <Music aria-hidden className="audio-symbol" />
+            )}
             <h2>{meta?.title || file.Name}</h2>
             {(meta?.artist || meta?.album) && (
                 <p className="muted">{[meta.artist, meta.album].filter(Boolean).join(' · ')}</p>
@@ -127,13 +129,13 @@ export function AudioPreview({ file, play }: { file: Item; play: Play }) {
             {meta?.duration && <p className="muted">{clock(meta.duration)}</p>}
             <div className="playback-options">
                 {native && (
-                    <Button onClick={() => play([file])}>
+                    <Button onClick={() => play(file)}>
                         <Play />
                         Play
                     </Button>
                 )}
                 {meta?.transcode && (
-                    <Button tone={native ? 'secondary' : 'primary'} onClick={() => play([file], 0, true)}>
+                    <Button tone={native ? 'secondary' : 'primary'} onClick={() => play(file, 0, true)}>
                         Play as MP3
                     </Button>
                 )}
@@ -159,7 +161,7 @@ export function SharedVideo({ src, onError }: { src: string; onError: () => void
     return <video ref={video} controls src={src} onError={onError} />;
 }
 
-export function VideoPreview({ file, play }: { file: Item; play: Play }) {
+export function VideoPreview({ file, play }: { file: Item; play: StartPlayback }) {
     const { data: meta, error } = useMetadata(file);
     const native = kind(file.Name) === 'video';
     const [converted, convert] = useState(false);
@@ -208,7 +210,11 @@ export function VideoPreview({ file, play }: { file: Item; play: Play }) {
                         compact
                         tone="quiet"
                         onClick={() => {
-                            video.current?.pause();
+                            // Conversion can still be buffering when audio playback takes over.
+                            if (video.current) {
+                                video.current.autoplay = false;
+                                video.current.pause();
+                            }
                             play([file], 0, true);
                         }}
                     >
@@ -221,7 +227,7 @@ export function VideoPreview({ file, play }: { file: Item; play: Play }) {
     );
 }
 
-export function PlaylistPreview({ file, play }: { file: Item; play: Play }) {
+export function PlaylistPreview({ file, play }: { file: Item; play: StartPlayback }) {
     const { data, error } = useMedia<{ tracks: Item[]; skipped: number }>(
         fileURL(file, '/playlist?v=' + file.Modified),
     );

@@ -21,7 +21,8 @@
 .playlist-preview h2,
 .playback-options,
 .media-transport,
-.media-adjustments,
+.playback-modes,
+.track-info,
 .media-volume,
 .media-position,
 .media-dock {
@@ -54,19 +55,21 @@
 }
 /* The player and the viewer controls share the viewport. Size the audio
    preview against the space left over, including when the dock opens. */
-.preview:has(> .media-info > .audio-symbol) {
+.preview:has(> .media-info > :is(.audio-symbol, .album-cover)) {
     container: audio / size;
 }
-@container audio (max-height: 16rem) {
+@container audio (max-height: 27rem) {
     .preview .media-info {
         padding-block: 0.375rem;
         gap: 0.375rem;
     }
-    .preview .audio-symbol {
-        display: none;
-    }
     .media-info .playback-options {
         padding: 0;
+    }
+}
+@container audio (max-height: 16rem) {
+    .preview :is(.audio-symbol, .album-cover) {
+        display: none;
     }
 }
 @container audio (max-height: 9rem) {
@@ -97,6 +100,20 @@
     gap: 0.5rem;
     padding: 0.625rem;
 }
+.album-cover {
+    flex: none;
+    object-fit: contain;
+    border-radius: 0.5rem;
+    aspect-ratio: 1;
+}
+.preview .album-cover {
+    width: min(18rem, 68cqw, 48cqh, 100cqh - 10rem);
+}
+.player-slot:not([inert]) {
+    overflow: visible;
+    position: relative;
+    z-index: 3;
+}
 .media-dock {
     container: media-dock / inline-size;
     flex: none;
@@ -105,29 +122,82 @@
     border-top: 1px solid var(--edge);
     background: var(--surface);
 }
-.media-transport {
+.media-transport,
+.playback-modes,
+.media-volume {
     flex: none;
 }
-.media-transport .icon-btn[aria-label$=' audio'] {
+.media-transport .icon-btn[aria-label$=' audio'],
+.playback-modes .icon-btn.active {
     color: var(--link);
     background-color: var(--focus);
+}
+.track-info {
+    min-width: 0;
+    flex: 0 1 21rem;
+    gap: 0.75rem;
+}
+.track-info .album-cover {
+    width: 3rem;
 }
 .now-playing {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    flex: 0 1 18rem;
 }
 .now-playing bdi {
     font-weight: var(--font-weight-label);
 }
-.media-adjustments {
-    min-width: 0;
-    flex: 1 0 50%;
-    gap: 0.75rem;
+.now-playing small {
+    white-space: nowrap;
+    color: var(--muted);
 }
 .media-volume {
-    flex: none;
+    position: relative;
+}
+.volume-popover {
+    position: absolute;
+    bottom: 100%;
+    right: -0.25rem;
+    padding-bottom: 0.375rem;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(0.25rem);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .volume-popover {
+        transition:
+            opacity 0.14s,
+            transform 0.14s;
+    }
+}
+.media-volume:is([data-open], :has(:focus-visible), :has(input:active)) .volume-popover {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+}
+@media (hover: hover) {
+    .media-volume:hover .volume-popover {
+        opacity: 1;
+        pointer-events: auto;
+        transform: none;
+    }
+}
+.volume-popover > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0.875rem;
+    gap: 0.75rem;
+    border: 1px solid var(--edge);
+    background: var(--raised);
+    border-radius: 0.75rem;
+    box-shadow: 0 0.375rem 1.5rem var(--shadow);
+    font-variant-numeric: tabular-nums;
+}
+.volume-popover small {
+    width: 4.5ch;
+    text-align: right;
 }
 .media-position,
 .media-retry {
@@ -161,8 +231,8 @@
     height: 100%;
 }
 .media-volume input {
-    width: clamp(4.5rem, 20cqi, 7rem);
-    height: max(2.75rem, var(--compact-height));
+    width: min(9rem, 42cqi);
+    height: max(44px, 2.75rem, var(--compact-height));
 }
 .media-seek svg {
     position: absolute;
@@ -186,53 +256,94 @@
     outline-offset: 2px;
     border-radius: 0.25rem;
 }
-.media-dock > .icon-btn {
-    margin-left: auto;
-}
 @media (max-width: 950px), (pointer: coarse) {
     .media-seek {
         min-height: 44px;
     }
     .media-dock {
-        flex-wrap: wrap;
-        gap: 0.125rem 0.625rem;
-        padding: 0.375rem 1rem;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        grid-template-areas:
+            'info info transport close'
+            'modes seek seek volume';
+        gap: 0.125rem 5px;
+        padding: 0.375rem 10px;
     }
-    .media-adjustments {
-        order: 1;
-        flex-basis: 100%;
+    .track-info {
+        grid-area: info;
     }
-    .now-playing {
-        flex: 1;
+    .media-transport {
+        grid-area: transport;
     }
-    .media-transport .icon-btn {
-        min-width: 2.75rem;
-        min-height: 2.75rem;
+    .media-dock > .icon-btn {
+        grid-area: close;
     }
-}
-@container media-dock (max-width: 26rem) {
-    .media-adjustments,
-    .media-position {
+    .playback-modes {
+        grid-area: modes;
+    }
+    .media-position,
+    .media-retry {
+        grid-area: seek;
+    }
+    .media-volume {
+        grid-area: volume;
+    }
+    .media-dock .icon-btn {
+        width: 44px;
+        height: 44px;
+    }
+    /* On two rows, cover the seek bar and leave the transport controls reachable. */
+    .volume-popover {
+        right: 100%;
+        bottom: auto;
+        padding: 0 5px 0 0;
+    }
+    .volume-popover > div {
+        width: min(18rem, 100cqi - 142px);
+        padding-inline: 0.625rem;
         gap: 0.375rem;
     }
     .media-volume input {
-        width: clamp(3.5rem, 22cqi, 5rem);
+        flex: 1;
+        width: 0;
+    }
+    .volume-popover small {
+        flex: none;
     }
 }
-@container media-dock (max-width: 17rem) {
+@container media-dock (max-width: 24rem) {
+    .track-info {
+        gap: 0.45rem;
+    }
+    .track-info .album-cover {
+        width: 2.375rem;
+    }
+    .media-position {
+        gap: 0.375rem;
+    }
     .media-position small:last-child {
+        display: none;
+    }
+}
+@container media-dock (max-width: 18rem) {
+    .media-position small {
         display: none;
     }
 }
 @media (max-height: 450px) and (min-width: 560px) {
     .media-dock {
-        flex-wrap: nowrap;
+        display: flex;
+        gap: 0.25rem;
     }
     .media-dock .media-position small {
         display: none;
     }
-    .media-dock .media-adjustments {
-        order: 0;
-        flex: 1 0 40%;
+    .media-dock .media-position {
+        flex: 1 0 18%;
+    }
+    .volume-popover {
+        right: -0.25rem;
+        bottom: 100%;
+        padding: 0 0 0.375rem;
     }
 }

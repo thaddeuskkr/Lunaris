@@ -268,6 +268,7 @@ await exercise('media', async ({ p: page, url, storage, shot, api, makePage, vid
         await button('Audio only').click();
         await page.locator('.now-playing').getByText('Clip.mkv').waitFor();
         await button('Pause audio').waitFor();
+        assert(await page.locator('.video-preview video').evaluate((el) => el.paused && !el.autoplay));
         await capture('video');
     }
     await page.keyboard.press('Escape');
@@ -436,3 +437,200 @@ await exercise('playing-title', async ({ p, url, storage, api, shot }) => {
     await p.locator('.media-dock audio').evaluate((el) => (el.currentTime = el.duration - 0.2));
     await title(branding);
 });
+
+await exercise('folder-player', async ({ p, url, storage, shot, vid, makePage }) => {
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const playing = (name) => p.locator('.now-playing bdi').getByText(name, { exact: true }).waitFor();
+    const entry = (name) => p.locator('.listing').getByRole('button', { name, exact: true });
+    const audio = p.locator('.media-dock audio');
+    await mkdir(join(storage, 'Nested'));
+    for (const name of ['A.wav', 'B.wav', 'Z.wav', 'Nested/Other.wav'])
+        await writeFile(join(storage, name), wav());
+    // Z is beyond the first page. Shuffle should include it but skip other file types and subfolders.
+    await Promise.all(
+        Array.from({ length: 202 }, (_, i) => writeFile(join(storage, 'Notes' + i + '.txt'), 'notes')),
+    );
+    await p.goto(url + '/drive/' + vid);
+    await entry('B.wav').click();
+    await button('Pause audio').waitFor();
+    await p.locator('.now-playing').getByText('2 of 3').waitFor();
+    await button('Previous track').click();
+    await playing('A.wav');
+    assert(await button('Previous track').isDisabled());
+    await button('Repeat').click();
+    await button('Previous track').click();
+    await playing('Z.wav');
+    await button('Pause audio').waitFor();
+    await audio.evaluate((el) => (el.currentTime = el.duration - 0.2));
+    await playing('A.wav');
+    await button('Repeat all').click();
+    await button('Pause audio').waitFor();
+    const before = await audio.elementHandle();
+    await audio.evaluate((el) => (el.currentTime = el.duration - 0.2));
+    await p.waitForFunction((el) => !el.isConnected, before);
+    await playing('A.wav');
+    await button('Repeat one').click();
+    await button('Pause audio').click();
+    await button('Shuffle').click();
+    assert.equal(await button('Shuffle').getAttribute('aria-pressed'), 'true');
+    assert(await audio.evaluate((el) => el.paused));
+    const sequence = ['A.wav'];
+    for (const n of [2, 3]) {
+        await button('Next track').click();
+        await p
+            .locator('.now-playing')
+            .getByText(n + ' of 3')
+            .waitFor();
+        sequence.push(await p.locator('.now-playing bdi').textContent());
+    }
+    assert.deepEqual([...sequence].sort(), ['A.wav', 'B.wav', 'Z.wav']);
+    assert(await button('Next track').isDisabled());
+    await button('Repeat').click();
+    await p.reload();
+    await playing(sequence[2]);
+    assert(await audio.evaluate((el) => el.paused));
+    assert.equal(await button('Shuffle').getAttribute('aria-pressed'), 'true');
+    await button('Repeat all').waitFor();
+    await button('Previous track').click();
+    await playing(sequence[1]);
+    await button('Previous track').click();
+    await playing('A.wav');
+    await button('Shuffle').click();
+    await button('Next track').click();
+    await playing('B.wav');
+    const popup = p.locator('.volume-popover');
+    await button('Mute audio').hover();
+    await p.waitForFunction(
+        () => getComputedStyle(document.querySelector('.volume-popover')).opacity === '1',
+    );
+    await popup.getByLabel('Volume').hover();
+    await shot(p, 'volume');
+    await p.mouse.move(1, 1);
+    await p.waitForFunction(
+        () => getComputedStyle(document.querySelector('.volume-popover')).opacity === '0',
+    );
+    await button('Close player').click();
+    const phone = await makePage({
+        viewport: { width: 375, height: 667 },
+        hasTouch: true,
+        storageState: await p.context().storageState(),
+    });
+    await phone.goto(url + '/drive/' + vid);
+    await phone.locator('.listing').getByRole('button', { name: 'A.wav', exact: true }).tap();
+    const speaker = phone.getByRole('button', { name: 'Mute audio' });
+    const slider = phone.getByLabel('Volume', { exact: true });
+    await speaker.tap();
+    if (await slider.count()) {
+        await phone.waitForFunction(
+            () => getComputedStyle(document.querySelector('.volume-popover')).opacity === '1',
+        );
+        await slider.tap();
+        assert(Number(await slider.inputValue()) > 0 && Number(await slider.inputValue()) < 100);
+        await shot(phone, 'touch');
+        await speaker.tap();
+    }
+    await phone.getByRole('button', { name: 'Unmute audio' }).waitFor();
+    await phone.getByRole('button', { name: 'Next track' }).tap();
+    await phone.locator('.now-playing').getByText('B.wav').waitFor();
+});
+
+if (external)
+    await exercise('covers', async ({ p, api, url, storage, vid, shot }) => {
+        const source = join(storage, 'Source.wav');
+        const art = join(storage, 'Art.png');
+        await writeFile(source, wav());
+        const png = await p.evaluate(() => {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = 480;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#324769';
+            ctx.fillRect(0, 0, 480, 480);
+            ctx.fillStyle = '#f3b574';
+            ctx.beginPath();
+            ctx.arc(270, 235, 150, 0, 2 * Math.PI);
+            ctx.fill();
+            ctx.fillStyle = '#1b2a38';
+            for (let i = 0; i < 6; i++) ctx.fillRect(0, 236 + i * 42, 480, 8 + i * 5);
+            return canvas.toDataURL().split(',')[1];
+        });
+        await writeFile(art, Buffer.from(png, 'base64'));
+        for (const [ext, codec] of [
+            ['flac', 'flac'],
+            ['mp3', 'libmp3lame'],
+            ['m4a', 'aac'],
+        ]) {
+            execFileSync(
+                'ffmpeg',
+                [
+                    '-v',
+                    'error',
+                    '-i',
+                    source,
+                    '-i',
+                    art,
+                    '-map',
+                    '0:a',
+                    '-map',
+                    '1:v',
+                    '-c:a',
+                    codec,
+                    '-c:v',
+                    'copy',
+                    '-disposition:v',
+                    'attached_pic',
+                    '-metadata',
+                    'title=Evening',
+                    '-metadata',
+                    'artist=The Studio',
+                    '-metadata',
+                    'album=Field recordings',
+                    join(storage, 'Test.' + ext),
+                ],
+                { timeout: 20000 },
+            );
+        }
+        const { items } = await api('files?volume=' + vid);
+        const waves = [];
+        p.on('request', (req) => {
+            if (req.url().includes('/waveform')) waves.push(req.url());
+        });
+        for (const file of items.filter((it) => it.Name.startsWith('Test.'))) {
+            const meta = await api('files/' + file.ID + '/metadata');
+            assert.equal(meta.cover, true, file.Name);
+            assert.equal(meta.title, 'Evening');
+            assert.equal(meta.artist, 'The Studio');
+            assert.equal(meta.album, 'Field recordings');
+            assert.equal(meta.width, undefined);
+            assert.equal(meta.codec, file.Name.endsWith('m4a') ? 'aac' : file.Name.split('.')[1]);
+            const thumbnail = await p.request.get(url + '/api/v1/files/' + file.ID + '/thumbnail');
+            assert.equal(thumbnail.status(), 200);
+            assert.equal(thumbnail.headers()['content-type'], 'image/jpeg');
+        }
+        await p.goto(url + '/drive/' + vid);
+        const button = (name) => p.getByRole('button', { name, exact: true });
+        await button('Test.flac').click();
+        await button('Pause audio').waitFor();
+        await p.locator('.now-playing').getByText('Evening').waitFor();
+        await p
+            .locator('.now-playing')
+            .getByText(/The Studio · Field recordings/)
+            .waitFor();
+        await p.waitForFunction(
+            () => document.querySelector('.media-dock .album-cover')?.naturalWidth === 320,
+        );
+        assert.equal(await p.locator('.with-wave').count(), 0);
+        assert.deepEqual(waves, []);
+        await button('Actions for Test.flac').click();
+        await p.getByRole('menuitem', { name: 'Preview', exact: true }).click();
+        await p.locator('.preview .album-cover').waitFor();
+        await shot(p, 'desktop');
+        await p.setViewportSize({ width: 375, height: 730 });
+        await p.emulateMedia({ colorScheme: 'dark' });
+        await shot(p, 'mobile');
+        await p.evaluate(() => (document.documentElement.style.fontSize = '20px'));
+        await shot(p, 'mobile-large');
+        const preview = await p.locator('.preview').boundingBox();
+        const play = await button('Play').boundingBox();
+        assert(play.y + play.height <= preview.y + preview.height, 'Player clips the preview at 375px');
+        assert(await p.locator('.media-dock').evaluate((el) => el.scrollWidth <= el.clientWidth));
+    });

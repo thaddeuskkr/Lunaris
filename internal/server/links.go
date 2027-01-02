@@ -296,7 +296,7 @@ func shareAvailable(v volume, p, identity string, member bool) int {
 	}
 	v.Rights = v.rightsAt(p)
 	rights := guestPermissions(v, st.IsDir())
-	if !member && !st.IsDir() && !guestPreviewable(p) {
+	if !member && !st.IsDir() && !guestPreviewable(p) && !strings.EqualFold(path.Ext(p), ".pdf") {
 		rights &^= guestRead
 	}
 	return rights

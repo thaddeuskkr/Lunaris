@@ -246,6 +246,9 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume
 		m.stream(w, r, f, kind == "audio" || query.Get("audio") == "1")
 		return
 	}
+	mediaKey := func(action string) string {
+		return digest(v.ID + "\x00" + p + "\x00" + before + ":" + action)
+	}
 	var key string
 	var disk *thumbnailCache
 	side := gridSide
@@ -262,8 +265,12 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume
 	}
 	if action == "thumbnail" {
 		key = thumbnailKey(v.ID, p, before, side)
+		if kind == "audio" {
+			// Waveform-only thumbnails from earlier versions may already be cached.
+			key = digest("audio-art:" + key)
+		}
 	} else {
-		key = digest(v.ID + "\x00" + p + "\x00" + before + ":" + action)
+		key = mediaKey(action)
 	}
 	var in photoInput
 	if action == "thumbnail" || action == "histogram" {
@@ -284,6 +291,18 @@ func (s *Server) serveMediaFile(w http.ResponseWriter, r *http.Request, v volume
 			require(kind == "image", 415, "Choose a photo")
 			data = m.histogram(r.Context(), in)
 		case "thumbnail":
+			if kind == "audio" {
+				if pic := readFLAC(f, nil); pic.size > 0 {
+					data = resizePhoto(r.Context(), pic.read(f), 1, side)
+					if len(data) > 0 {
+						break
+					}
+				}
+				if m.ffmpeg != "" && s.hasCover(r.Context(), v, p, f, st, mediaKey("metadata")) {
+					data = m.externalImage(r.Context(), in, nil, side)
+					break
+				}
+			}
 			data = m.thumbnail(r.Context(), in, side)
 		}
 		if len(data) > 0 {
@@ -319,14 +338,29 @@ func (s *Server) indexedMetadata(ctx context.Context, vid, p string, st fs.FileI
 	return meta
 }
 
+func (s *Server) hasCover(ctx context.Context, v volume, p string, f *os.File, st fs.FileInfo, key string) bool {
+	data := s.media.cached(key)
+	if data == nil {
+		data = s.mediaInfo(ctx, v, p, f, st)
+	}
+	var meta mediaMetadata
+	return json.Unmarshal(data, &meta) == nil && meta.Cover != nil && *meta.Cover
+}
+
 func (s *Server) mediaInfo(ctx context.Context, v volume, p string, f *os.File, st fs.FileInfo) []byte {
 	meta := s.indexedMetadata(ctx, v.ID, p, st)
-	if meta == "" {
-		meta, _ = s.indexMedia(ctx, f, p)
-	}
+	kind := mediaType(p)
 	var result object
-	check(json.Unmarshal([]byte(meta), &result))
-	if kind := mediaType(p); kind == "audio" || kind == "video" {
+	if meta != "" {
+		check(json.Unmarshal([]byte(meta), &result))
+	}
+	// Older indexed audio predates cover detection and may report a picture as video.
+	if meta == "" || kind == "audio" && result["cover"] == nil {
+		meta, _ = s.indexMedia(ctx, f, p)
+		result = nil
+		check(json.Unmarshal([]byte(meta), &result))
+	}
+	if kind == "audio" || kind == "video" {
 		result["transcode"] = s.media.conversion
 		_, wav := waveHeader(f)
 		result["waveform"] = s.media.ffmpeg != "" || wav

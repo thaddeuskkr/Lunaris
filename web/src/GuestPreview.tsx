@@ -180,6 +180,7 @@ export function GuestPreview({
                 <Preview
                     file={current}
                     zoom={zoom}
+                    downloadAllowed={download}
                     source={apiPath + '/preview' + params({ path: file.Path })}
                     fallback={
                         <p>

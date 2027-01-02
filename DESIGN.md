@@ -1,6 +1,6 @@
 ---
 name: Lunaris
-description: A directory-first file manager with the measured spacing of a photographic contact sheet.
+description: A file workspace with aligned rows and a photographic contact sheet view.
 colors:
   accent: "#7447dc"
   link: "#643fc1"
@@ -8,16 +8,12 @@ colors:
   danger: "#bd334c"
   base: "#ffffff"
   rail: "#f7f5fd"
-  paper: "#ffffff"
   surface: "#f7f8fb"
   ink: "#1a2033"
-  muted: "#566078"
-  edge: "#dde1eb"
-  stroke: "#cdd3e1"
-  tint: "#edf0f7"
-  hover: "#e8ecf6"
-  folder-tab: "#6b41ca"
-  folder-sheet: "#ded3f7"
+  dark-base: "#191c25"
+  dark-ink: "#f1f3fa"
+  dark-link: "#cdbdf2"
+  dark-focus: "#362a60"
 typography:
   login:
     fontFamily: "Inter Variable, serif"
@@ -81,26 +77,26 @@ rounded:
   control: "0.55rem"
   menu: "0.6rem"
   tile: "0.75rem"
-  confirmation: "1rem"
+  floating: "1rem"
 spacing:
   control-height: "2.875rem"
   compact-height: "2.25rem"
   field-gap: "1rem"
   label-gap: "0.5rem"
   row-height: "3.65rem"
-  tile-height: "11rem"
+  tile-min-height: "11rem"
   grid-gap: "0.75rem"
   gutter: "2rem"
 components:
   button-primary:
     backgroundColor: "{colors.accent}"
-    textColor: "{colors.paper}"
+    textColor: "{colors.base}"
     typography: "{typography.action}"
     height: "{spacing.control-height}"
     padding: "0 1rem"
     rounded: "{rounded.control}"
   button-secondary:
-    backgroundColor: "{colors.paper}"
+    backgroundColor: "{colors.base}"
     textColor: "{colors.ink}"
     typography: "{typography.action}"
     height: "{spacing.control-height}"
@@ -113,7 +109,7 @@ components:
     rounded: "{rounded.control}"
   button-danger:
     backgroundColor: "{colors.danger}"
-    textColor: "{colors.paper}"
+    textColor: "{colors.base}"
     typography: "{typography.action}"
     height: "{spacing.control-height}"
     padding: "0 1rem"
@@ -138,36 +134,45 @@ components:
     backgroundColor: "{colors.focus}"
     textColor: "{colors.link}"
   file-tile:
-    height: "{spacing.tile-height}"
-    padding: "1rem 0.625rem"
+    padding: "2.25rem 0.5rem 0.75rem"
     rounded: "{rounded.tile}"
-  selection:
+  selection-floating:
     backgroundColor: "{colors.focus}"
     textColor: "{colors.link}"
-    padding: "0 0.5rem"
-    rounded: "{rounded.menu}"
+    padding: "0.4rem"
+    rounded: "{rounded.floating}"
 ---
 
 # Design System: Lunaris
 
 <!-- impeccable:design-map -->
-Name: Lunaris
-Colors: primary: accent #7447dc; secondary: folder-tab #6b41ca; neutral: base #ffffff; error: danger #bd334c; primary: link #643fc1; primary: focus #f0ebfb; secondary: folder-sheet #ded3f7 (+9 more in the sidecar)
-Fonts: Inter Variable (login, heading, section, body, field, label, caption, filename, metadata, action, column)
-Type sizes: login 2.3rem, heading 1.875rem, section 1.0625rem, body 1rem, field 1rem, label 0.9375rem, caption 0.875rem, filename 1rem, metadata 0.9375rem, action 0.9375rem, column 0.875rem
-Spacing: control-height 2.875rem, compact-height 2.25rem, field-gap 1rem, label-gap 0.5rem, row-height 3.65rem, tile-height 11rem, grid-gap 0.75rem, gutter 2rem
-Radius: control 0.55rem, menu 0.6rem, tile 0.75rem, confirmation 1rem
-North Star: "The Photographic Contact Sheet"
-Rules:
-- The Selection Rule. Pair the tinted row with a checked box and a visible count.
-- The Filename Rule. When space runs out, truncate the stem first and keep room for the extension.
-Don't:
-- Don't use a tinted background as the only sign of selection.
-- Don't give every file row a floating panel or a shadow.
-- Don't hide the file extension to make room for secondary metadata.
-Do:
-- Do align metadata with its column heading and keep filenames easy to scan.
-- Do use the configured type, accent and imagery across sign-in and the workspace.
-- Do preserve keyboard focus and keep phone actions reachable when selection changes.
-Components (12): Buttons and fields, Navigation and selection, Files and transfers, Upload, New, Cancel, Delete, Text field, Current location, Folder row, Folder tile, Selection actions
-Full: .impeccable/design-full.md (read a section when you need its detail)
+
+## Overview
+
+**The Photographic Contact Sheet**
+
+Give the current folder most of the window. Align list metadata with its headings. Let grid tiles grow with captions and reserve the top corners for selection and actions.
+
+## Colors
+
+Tokens describe desktop defaults. Use [theme variables](web/src/style.css) for surfaces, borders and folder artwork. [The palette](web/src/palette.ts) adjusts text and highlights for contrast in both colour modes.
+
+**The Selection Rule.** Pair a tinted row or tile with a checked box and a visible selection count.
+
+## Typography
+
+Use the configured heading and interface fonts.
+
+**The Filename Rule.** Keep extensions and distinguishing version or sequence numbers visible when [shortening names](web/src/FileLabel.tsx).
+
+## Layout
+
+The sidebar becomes a drawer at widths up to 800px or with a coarse pointer at heights up to 480px. Keep selection actions reachable in split view.
+
+## Components
+
+- Keep keyboard focus visible through transitions in [controls](web/src/controls.tsx) and [dialogs](web/src/DialogLayer.tsx).
+- Keep rows flat. Reserve shadows for floating actions, menus and dialogs.
+- Respect [reduced motion](web/src/motion.ts) on entrance, exit and resize.
+
+See the [archived design brief](.impeccable/design-full.md) for the original rationale.

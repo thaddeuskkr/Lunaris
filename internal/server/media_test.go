@@ -334,3 +334,60 @@ func TestPreviewSlotLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeFLAC(t *testing.T) {
+	t.Setenv("LUNARIS_MEDIA_TOOLS", "0")
+	f := setup(t)
+	data := []byte("fLaC")
+	block := func(kind byte, body []byte) {
+		data = binary.BigEndian.AppendUint32(data, uint32(kind)<<24|uint32(len(body)))
+		data = append(data, body...)
+	}
+	info := make([]byte, 34)
+	binary.BigEndian.PutUint64(info[10:], 44100<<44|88200)
+	block(0, info)
+	comments := binary.LittleEndian.AppendUint32(make([]byte, 4), 4)
+	for _, value := range []string{"title=Rain", "ARTIST=The Studio", "Album=Outside", "COMMENT=private"} {
+		comments = binary.LittleEndian.AppendUint32(comments, uint32(len(value)))
+		comments = append(comments, value...)
+	}
+	block(4, comments)
+	picture := func(kind uint32, mime string, image []byte) []byte {
+		b := binary.BigEndian.AppendUint32(nil, kind)
+		b = binary.BigEndian.AppendUint32(b, uint32(len(mime)))
+		b = append(b, mime...)
+		b = append(b, make([]byte, 20)...)
+		b = binary.BigEndian.AppendUint32(b, uint32(len(image)))
+		return append(b, image...)
+	}
+	block(6, picture(4, "image/jpeg", mediaJPEG(image.NewGray(image.Rect(0, 0, 80, 80)))))
+	block(0x86, picture(3, "image/jpeg", cameraSample(false)))
+	song := mediaFile(f, "Track.FLAC", data)
+	metadata := f.call("GET", song+"/metadata", nil, 200).Body
+	var meta mediaMetadata
+	check(json.Unmarshal(metadata.Bytes(), &meta))
+	if meta.Codec != "flac" || meta.Duration != 2 || meta.Title != "Rain" || meta.Album != "Outside" || meta.Artist != "The Studio" || meta.Cover == nil || !*meta.Cover || bytes.Contains(metadata.Bytes(), []byte("private")) {
+		t.Fatal(metadata.String())
+	}
+	for range 2 {
+		cover := f.call("GET", song+"/thumbnail", nil, 200).Body
+		cfg, err := jpeg.DecodeConfig(bytes.NewReader(cover.Bytes()))
+		if err != nil || cfg.Width != 320 || cfg.Height != 240 || bytes.Contains(cover.Bytes(), []byte("Exif")) {
+			t.Fatal("bad cover", cfg, err)
+		}
+		f.restart()
+	}
+	truncated := picture(3, "image/jpeg", []byte("data"))
+	for _, bad := range [][]byte{
+		nil, {0, 0, 0, 3, 255, 255, 255, 255}, truncated[:len(truncated)-1],
+		picture(3, "-->", []byte("https://example.invalid/cover.jpg")),
+		picture(1, "image/png", []byte("icon")),
+	} {
+		if pic := readPicture(io.NewSectionReader(bytes.NewReader(bad), 0, int64(len(bad))), 0); pic.size != 0 {
+			t.Fatal("accepted invalid or non-cover picture", pic)
+		}
+	}
+	// Do not reuse the artwork after the file changes.
+	check(os.WriteFile(f.file("Track.FLAC"), data[:42], 0600))
+	f.call("GET", song+"/thumbnail?optional=1", nil, 204)
+}

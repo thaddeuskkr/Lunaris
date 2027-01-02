@@ -35,7 +35,7 @@ func mountDriveID(name string) bool {
 
 func (s *Server) davRoute(r *http.Request) bool {
 	first, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if mountDriveID(first) {
+	if mountDriveID(first) || s.finderRoot(r) {
 		return true
 	}
 	if s.protocols.reserved[foldPath(first)] || strings.HasPrefix(first, ".") {

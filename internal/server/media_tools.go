@@ -131,28 +131,50 @@ func (m *mediaService) cameraProbe(ctx context.Context, f *os.File, meta *mediaM
 }
 
 func (m *mediaService) probe(ctx context.Context, f *os.File, meta *mediaMetadata) {
-	args := append(ffInput(), "-show_entries", "format=duration:format_tags=title,artist,album,creation_time:stream=codec_name,codec_type,width,height", "-of", "json")
+	args := append(ffInput(), "-show_entries", "format=duration:format_tags=title,artist,album,creation_time:stream=codec_name,codec_type,width,height:stream_disposition=attached_pic:stream_tags=title,artist,album", "-of", "json")
 	b := mediaOutput(ctx, f, m.ffprobe, 6*time.Second, 64<<10, args...)
+	type mediaTags struct {
+		Title, Artist, Album string
+		Created              string `json:"creation_time"`
+	}
 	var info struct {
 		Streams []struct {
 			Codec         string `json:"codec_name"`
 			Type          string `json:"codec_type"`
 			Width, Height int
+			Disposition   struct {
+				Picture int `json:"attached_pic"`
+			}
+			Tags mediaTags
 		}
 		Format struct {
 			Duration string
-			Tags     struct {
-				Title, Artist, Album string
-				Created              string `json:"creation_time"`
-			}
+			Tags     mediaTags
 		}
 	}
 	if json.Unmarshal(b, &info) != nil {
 		return
 	}
+	tags := info.Format.Tags
 	for _, stream := range info.Streams {
+		if stream.Disposition.Picture != 0 {
+			if meta.Cover != nil {
+				*meta.Cover = true
+			}
+			continue
+		}
 		if stream.Type == "audio" && meta.Codec == "" {
 			meta.Codec = cleanMediaTag(stream.Codec)
+			// Ogg and Opus often store tags on the audio stream.
+			if tags.Title == "" {
+				tags.Title = stream.Tags.Title
+			}
+			if tags.Artist == "" {
+				tags.Artist = stream.Tags.Artist
+			}
+			if tags.Album == "" {
+				tags.Album = stream.Tags.Album
+			}
 		}
 		if stream.Type == "video" {
 			meta.Codec = cleanMediaTag(stream.Codec)
@@ -163,7 +185,6 @@ func (m *mediaService) probe(ctx context.Context, f *os.File, meta *mediaMetadat
 	if seconds, err := strconv.ParseFloat(info.Format.Duration, 64); err == nil && seconds > 0 && seconds < 1e10 {
 		meta.Duration = seconds
 	}
-	tags := info.Format.Tags
 	meta.Title, meta.Artist, meta.Album = cleanMediaTag(tags.Title), cleanMediaTag(tags.Artist), cleanMediaTag(tags.Album)
 	if t, err := time.Parse(time.RFC3339, tags.Created); err == nil && meta.Captured == "" {
 		meta.Captured = t.Format(time.RFC3339)

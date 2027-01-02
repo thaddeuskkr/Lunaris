@@ -16,6 +16,7 @@ type protocolConfig struct {
 	drives      mountDrives
 	locksMu     sync.RWMutex
 	locks       davLocks
+	finder      *finderStore // Protected by Server.mu.
 	writers     chan struct{}
 	listings    chan struct{}
 	proxy       net.IP
@@ -36,6 +37,11 @@ func (s *Server) startProtocols(ui fs.FS, workspacePaths []string) {
 			require(public.Scheme == "https" || loopback(public.Hostname()), 400, "WebDAV requires an HTTPS public URL or loopback")
 		}
 		s.protocols.dav = true
+		store, err := openFinderStore(s.Config.Data)
+		if err != nil {
+			s.Logger().Error("Finder metadata storage unavailable", "reason", logReason(err))
+		}
+		s.protocols.finder = store
 	}
 	addr := os.Getenv("LUNARIS_SFTP_LISTEN")
 	if s.protocols.dav || addr != "" {
@@ -254,6 +260,9 @@ func (m mount) mutate(ctx context.Context, op, name, target string, d *davReques
 			destDrive, to := mountPath(target)
 			require(drives.id(destDrive) == vid && to != "", 403, "Choose a path on the same drive")
 			require(v.permits(to, List|Write), 403, "Permission denied")
+			if d != nil && st.Mode().IsRegular() {
+				m.s.checkDAVFileWrite(to)
+			}
 			require(v.inspect(parent(to), false).IsDir(), 409, "Missing parent")
 			m.s.requireDAVToken(davKey(vid, to), accepted)
 			if old := v.inspect(to, true); old != nil {

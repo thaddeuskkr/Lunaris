@@ -146,3 +146,26 @@ func TestTextLimitsAndRights(t *testing.T) {
 		t.Fatal("unauthorized edit")
 	}
 }
+
+func TestTextDetection(t *testing.T) {
+	f := setup(t)
+	content := "#!/bin/sh\n\techo café\n"
+	file := textFile(f, "run", content)
+	doc := textRead(f, file+"?preview=1&detect=1")
+	if doc["editable"] != false || doc["text"] != content || doc["truncated"] != false {
+		t.Fatal(doc)
+	}
+	if result := textSave(f, file+"?detect=1", doc["revision"], "overwrite"); result.Code != 415 {
+		t.Fatal(result.Code)
+	}
+	for _, body := range []string{"binary\x00", "bad\xff", "\x01\x02\x03", "text\x7f"} {
+		f.call("GET", textFile(f, "binary.unknown", body)+"?detect=1", nil, 415)
+	}
+	large := textFile(f, "notes.data", strings.Repeat("a", (256<<10)-1)+"é")
+	if got := textRead(f, large+"?preview=1&detect=1"); got["editable"] != false || got["truncated"] != true || len(got["text"].(string)) != (256<<10)-1 {
+		t.Fatal("invalid multibyte boundary")
+	}
+	if got := textRead(f, large+"?detect=1"); got["editable"] != false || got["truncated"] != false {
+		t.Fatal("invalid full read")
+	}
+}

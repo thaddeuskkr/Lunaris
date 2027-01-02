@@ -1,11 +1,32 @@
-import { fileURL } from './api';
 import { usePresence } from './Reveal';
 import { fadeIn } from './motion';
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Pause, Play, SkipBack, SkipForward, Volume1, Volume2, VolumeX, X } from 'lucide-react';
+import {
+    memo,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type Dispatch,
+    type SetStateAction,
+} from 'react';
+import {
+    Pause,
+    Play,
+    Repeat,
+    Repeat1,
+    Shuffle,
+    SkipBack,
+    SkipForward,
+    Volume1,
+    Volume2,
+    VolumeX,
+    X,
+} from 'lucide-react';
 import { Button, Icon, Slider } from './controls';
-import { base, kind, type Item } from './api';
-import { clock, useMedia, useMetadata, type Queue } from './Media';
+import { base, fileURL, kind, type Item } from './api';
+import { clock, useCover, useMedia, useMetadata } from './Media';
+import { remainingTracks, shuffle, type Queue } from './audioQueue';
 
 const Waveform = memo(function Waveform({ peaks }: { peaks: number[] }) {
     return (
@@ -24,7 +45,11 @@ const Waveform = memo(function Waveform({ peaks }: { peaks: number[] }) {
     );
 });
 
-type Playback = { queue: Queue; change: (value?: Queue) => void; onNowPlaying: (title: string) => void };
+type Playback = {
+    queue: Queue;
+    change: Dispatch<SetStateAction<Queue | undefined>>;
+    onNowPlaying: (title: string) => void;
+};
 type Sound = { volume: number; muted: boolean };
 
 export function restoreQueue(user: string): Queue | undefined {
@@ -32,7 +57,7 @@ export function restoreQueue(user: string): Queue | undefined {
     try {
         const saved = sessionStorage.getItem(key);
         if (!saved) return;
-        const { tracks, index, volume, converted } = JSON.parse(saved);
+        const { tracks, index, volume, converted, order, repeat } = JSON.parse(saved);
         if (
             !Array.isArray(tracks) ||
             !tracks.every((id) => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
@@ -47,6 +72,14 @@ export function restoreQueue(user: string): Queue | undefined {
             index,
             volume,
             converted: converted === true,
+            order:
+                Array.isArray(order) &&
+                order.length === tracks.length &&
+                new Set(order).size === tracks.length &&
+                order.every((i) => Number.isInteger(i) && i >= 0 && i < tracks.length)
+                    ? order
+                    : undefined,
+            repeat: repeat === 'all' || repeat === 'one' ? repeat : undefined,
             request: 0,
             resumeAt: Number.isFinite(time) && time > 0 ? time : 0,
         };
@@ -89,20 +122,54 @@ export function MediaDock({
     }
     const queueKey = 'audio-queue:' + user;
     const timeKey = queueKey + ':time';
-    // Store the ID list once per track, separately from frequent position updates.
+    const more = queue?.more;
+    useEffect(() => {
+        if (!more) return;
+        const controller = new AbortController();
+        remainingTracks(more, controller.signal)
+            .catch(() => [])
+            .then((extra) => {
+                if (controller.signal.aborted) return;
+                change((current) => {
+                    if (!current || current.more !== more) return current;
+                    const seen = new Set(
+                        current.tracks.map((track) => (typeof track === 'string' ? track : track.ID)),
+                    );
+                    const tracks = [...current.tracks];
+                    for (const item of extra) {
+                        if (seen.has(item.ID)) continue;
+                        seen.add(item.ID);
+                        tracks.push(item);
+                    }
+                    return { ...current, tracks, more: undefined };
+                });
+            });
+        return () => controller.abort();
+    }, [more, change]);
+    // Changing the repeat mode or order must not discard a paused position.
     useLayoutEffect(() => {
         if (queue?.resumeAt !== undefined) return;
         try {
-            sessionStorage.removeItem(queueKey);
             sessionStorage.removeItem(timeKey);
+        } catch {
+            // Storage can be disabled.
+        }
+    }, [timeKey, queue?.request, queue?.index, queue?.converted, queue?.resumeAt]);
+    // Store the ID list once per track, separately from frequent position updates.
+    useLayoutEffect(() => {
+        try {
+            sessionStorage.removeItem(queueKey);
             if (!queue || queue.volume === 'shared') return;
-            const { index, volume, converted } = queue;
+            const { index, volume, converted, order, repeat } = queue;
             const tracks = queue.tracks.map((track) => (typeof track === 'string' ? track : track.ID));
-            sessionStorage.setItem(queueKey, JSON.stringify({ tracks, index, volume, converted }));
+            sessionStorage.setItem(
+                queueKey,
+                JSON.stringify({ tracks, index, volume, converted, order, repeat }),
+            );
         } catch {
             // Playback still works when session storage is unavailable.
         }
-    }, [queue, queueKey, timeKey]);
+    }, [queue, queueKey]);
     const track = queue?.tracks[queue.index];
     const { data, error } = useMedia<{ volume: string; item: Item }>(
         typeof track === 'string' ? '/items/' + track : '',
@@ -116,7 +183,7 @@ export function MediaDock({
                 data.item.Dir ||
                 (type !== 'audio' && !(type === 'video' && queue?.converted))));
     useEffect(() => {
-        if (unavailable) change();
+        if (unavailable) change(undefined);
     }, [unavailable, change]);
     const trackInfo = useMemo(
         () => (queue && file && !unavailable ? { queue, file } : undefined),
@@ -153,7 +220,7 @@ function Track({
     file: Item;
     timeKey: string;
 }) {
-    const { tracks, index, resumeAt } = queue;
+    const { tracks, index, resumeAt, order, repeat } = queue;
     const { volume, muted } = sound;
     const audio = useRef<HTMLAudioElement>(null);
     const [running, playing] = useState(false);
@@ -161,8 +228,9 @@ function Track({
     const [duration, length] = useState(0);
     const [error, fail] = useState('');
     const { data: meta, error: metaError } = useMetadata(file);
+    const cover = useCover(file, meta);
     const { data: wave } = useMedia<{ peaks: number[] }>(
-        meta?.waveform ? fileURL(file, '/waveform?v=' + file.Modified) : '',
+        !cover.src && meta?.waveform ? fileURL(file, '/waveform?v=' + file.Modified) : '',
     );
     const total = duration || meta?.duration || 0;
     const native = kind(file.Name) === 'audio';
@@ -172,16 +240,22 @@ function Track({
     const offset = converted ? (resumeAt ?? 0) : 0;
     const start = offset ? '&startMs=' + Math.round(offset * 1000) : '';
     const src = base + fileURL(file, converted ? '/stream?audio=1' + start : '?preview');
-    const next = (by: number) => {
-        const n = index + by;
-        if (n >= 0 && n < tracks.length)
-            change({ ...queue, index: n, converted: false, resumeAt: undefined });
-    };
+    const position = useMemo(() => (order ? order.indexOf(index) : index), [order, index]);
+    const wrap = repeat === 'all';
+    const previous = position > 0 || wrap;
+    const following = position < tracks.length - 1 || wrap;
+    function next(by: number) {
+        const n = (position + by + tracks.length) % tracks.length;
+        change({ ...queue, index: order ? order[n] : n, converted: false, resumeAt: undefined });
+    }
+    function restart() {
+        change({ ...queue, request: queue.request + 1, resumeAt: undefined });
+    }
     function play() {
         const el = audio.current;
         if (!el) return;
         // Replaying a completed conversion needs the full stream again.
-        if (offset && el.ended) return change({ ...queue, resumeAt: undefined });
+        if (offset && el.ended) return restart();
         el.play().catch((e) => {
             if (e.name !== 'AbortError' && e.name !== 'NotAllowedError') fail('Unable to play');
         });
@@ -224,6 +298,7 @@ function Track({
         const el = audio.current;
         if (!el) return;
         function exclusive(e: Event) {
+            if (e.target instanceof HTMLMediaElement && e.target.paused) return;
             if (e.target === el) document.querySelector<HTMLVideoElement>('.video-preview video')?.pause();
             if (e.target instanceof HTMLVideoElement && e.target.matches('.video-preview video')) el?.pause();
         }
@@ -249,6 +324,7 @@ function Track({
             title,
             artist: artist || '',
             album: meta?.album || '',
+            artwork: cover.src ? [{ src: cover.src, type: 'image/jpeg' }] : [],
         });
         function handle(action: MediaSessionAction, fn: MediaSessionActionHandler | null) {
             try {
@@ -259,8 +335,8 @@ function Track({
         }
         handle('play', play);
         handle('pause', () => audio.current?.pause());
-        if (index > 0) handle('previoustrack', () => next(-1));
-        if (index + 1 < tracks.length) handle('nexttrack', () => next(1));
+        if (tracks.length > 1 && previous) handle('previoustrack', () => next(-1));
+        if (tracks.length > 1 && following) handle('nexttrack', () => next(1));
         return () => {
             session.metadata = null;
             handle('play', null);
@@ -268,7 +344,7 @@ function Track({
             handle('previoustrack', null);
             handle('nexttrack', null);
         };
-    }, [queue, meta, closing]);
+    }, [queue, meta, cover.src, closing]);
     return (
         <section className="media-dock" aria-label="Audio player">
             {!closing && (
@@ -288,7 +364,8 @@ function Track({
                     onPause={() => playing(false)}
                     onEnded={() => {
                         playing(false);
-                        next(1);
+                        if (repeat === 'one' || (wrap && tracks.length === 1)) restart();
+                        else if (following) next(1);
                     }}
                     onDurationChange={(e) => {
                         if (Number.isFinite(e.currentTarget.duration))
@@ -303,7 +380,12 @@ function Track({
             )}
             <div className="media-transport">
                 {tracks.length > 1 && (
-                    <Icon label="Previous track" icon={SkipBack} disabled={!index} onClick={() => next(-1)} />
+                    <Icon
+                        label="Previous track"
+                        icon={SkipBack}
+                        disabled={!previous}
+                        onClick={() => next(-1)}
+                    />
                 )}
                 <Icon
                     label={running ? 'Pause audio' : 'Play audio'}
@@ -315,97 +397,190 @@ function Track({
                     <Icon
                         label="Next track"
                         icon={SkipForward}
-                        disabled={index === tracks.length - 1}
+                        disabled={!following}
                         onClick={() => next(1)}
                     />
                 )}
             </div>
-            <div ref={fadeIn} className="now-playing" aria-live="polite">
-                <bdi className="truncate" title={file.Name}>
-                    {title}
-                </bdi>
-                <small className="truncate">
-                    {problem ||
-                        [
-                            tracks.length > 1 ? index + 1 + ' of ' + tracks.length : '',
-                            artist,
-                            converted ? 'MP3' : '',
-                        ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                </small>
-            </div>
-            <div className="media-adjustments">
-                {problem ? (
-                    <div className="media-retry">
-                        {meta?.transcode && !converted ? (
-                            <Button
-                                compact
-                                tone="secondary"
-                                onClick={() => change({ ...queue, converted: true, resumeAt: undefined })}
-                            >
-                                Play as MP3
-                            </Button>
-                        ) : unsupported ? (
-                            <small>Media conversion unavailable.</small>
-                        ) : (
-                            <Button
-                                compact
-                                tone="secondary"
-                                onClick={() => {
-                                    fail('');
-                                    audio.current?.load();
-                                    play();
-                                }}
-                            >
-                                Retry
-                            </Button>
-                        )}
-                    </div>
-                ) : (
-                    <div className="media-position">
-                        <small>{clock(time)}</small>
-                        <label
-                            className={'media-seek' + (wave ? ' with-wave' : '')}
-                            style={
-                                {
-                                    '--played': Math.min(100, (time * 100) / (total || 1)) + '%',
-                                } as React.CSSProperties
-                            }
-                        >
-                            {wave && (
-                                <>
-                                    <Waveform peaks={wave.peaks} />
-                                    <Waveform peaks={wave.peaks} />
-                                </>
-                            )}
-                            <input
-                                aria-label="Seek audio"
-                                type="range"
-                                min={0}
-                                max={total || 1}
-                                step={1}
-                                value={Math.min(total, time)}
-                                disabled={!total || converted}
-                                aria-valuetext={clock(time) + ' of ' + clock(total)}
-                                onChange={(e) => {
-                                    if (audio.current) {
-                                        audio.current.currentTime = e.target.valueAsNumber;
-                                        elapsed(audio.current.currentTime);
-                                    }
-                                }}
-                            />
-                        </label>
-                        <small>{total ? clock(total) : '–:––'}</small>
-                    </div>
-                )}
-                <div className="media-volume">
-                    <Icon
-                        label={muted ? 'Unmute audio' : 'Mute audio'}
-                        icon={muted ? VolumeX : volume < 50 ? Volume1 : Volume2}
-                        onClick={() => setSound({ volume, muted: !muted })}
+            <div className="track-info">
+                {cover.src && (
+                    <img
+                        className="album-cover"
+                        alt="Album cover"
+                        {...cover}
+                        onLoad={(e) => fadeIn(e.currentTarget)}
                     />
-                    {adjustable && (
+                )}
+                <div ref={fadeIn} className="now-playing" aria-live="polite">
+                    <bdi className="truncate" title={file.Name}>
+                        {title}
+                    </bdi>
+                    <small className="truncate">
+                        {problem ||
+                            [
+                                artist,
+                                meta?.album,
+                                tracks.length > 1 ? position + 1 + ' of ' + tracks.length : '',
+                                converted ? 'MP3' : '',
+                            ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                    </small>
+                </div>
+            </div>
+            <div className="playback-modes">
+                <Icon
+                    label="Shuffle"
+                    icon={Shuffle}
+                    active={!!order}
+                    aria-pressed={!!order}
+                    disabled={tracks.length < 2 || !!queue.more}
+                    onClick={() =>
+                        change({ ...queue, order: order ? undefined : shuffle(tracks.length, index) })
+                    }
+                />
+                <Icon
+                    label={repeat === 'one' ? 'Repeat one' : repeat ? 'Repeat all' : 'Repeat'}
+                    title={
+                        repeat === 'one'
+                            ? 'Turn off repeat'
+                            : repeat
+                              ? 'Repeat one track'
+                              : 'Repeat all tracks'
+                    }
+                    icon={repeat === 'one' ? Repeat1 : Repeat}
+                    active={!!repeat}
+                    aria-pressed={!!repeat}
+                    onClick={() =>
+                        change({
+                            ...queue,
+                            repeat:
+                                repeat === 'one' ? undefined : repeat || tracks.length === 1 ? 'one' : 'all',
+                        })
+                    }
+                />
+            </div>
+            {problem ? (
+                <div className="media-retry">
+                    {meta?.transcode && !converted ? (
+                        <Button
+                            compact
+                            tone="secondary"
+                            onClick={() => change({ ...queue, converted: true, resumeAt: undefined })}
+                        >
+                            Play as MP3
+                        </Button>
+                    ) : unsupported ? (
+                        <small>Media conversion unavailable.</small>
+                    ) : (
+                        <Button
+                            compact
+                            tone="secondary"
+                            onClick={() => {
+                                fail('');
+                                audio.current?.load();
+                                play();
+                            }}
+                        >
+                            Retry
+                        </Button>
+                    )}
+                </div>
+            ) : (
+                <div className="media-position">
+                    <small>{clock(time)}</small>
+                    <label
+                        className={'media-seek' + (wave ? ' with-wave' : '')}
+                        style={
+                            {
+                                '--played': Math.min(100, (time * 100) / (total || 1)) + '%',
+                            } as React.CSSProperties
+                        }
+                    >
+                        {wave && (
+                            <>
+                                <Waveform peaks={wave.peaks} />
+                                <Waveform peaks={wave.peaks} />
+                            </>
+                        )}
+                        <input
+                            aria-label="Seek audio"
+                            type="range"
+                            min={0}
+                            max={total || 1}
+                            step={1}
+                            value={Math.min(total, time)}
+                            disabled={!total || converted}
+                            aria-valuetext={clock(time) + ' of ' + clock(total)}
+                            onChange={(e) => {
+                                if (audio.current) {
+                                    audio.current.currentTime = e.target.valueAsNumber;
+                                    elapsed(audio.current.currentTime);
+                                }
+                            }}
+                        />
+                    </label>
+                    <small>{total ? clock(total) : '–:––'}</small>
+                </div>
+            )}
+            <VolumeControl {...{ adjustable, sound, setSound }} />
+            <Icon label="Close player" icon={X} onClick={() => change(undefined)} />
+        </section>
+    );
+}
+
+function VolumeControl({
+    adjustable,
+    sound: { muted, volume },
+    setSound,
+}: {
+    adjustable: boolean;
+    sound: Sound;
+    setSound: (sound: Sound) => void;
+}) {
+    const panel = useRef<HTMLDivElement>(null);
+    const [open, show] = useState(false);
+    const touch = useRef(false);
+    useEffect(() => {
+        if (!open) return;
+        const outside = (e: PointerEvent) => {
+            if (!panel.current?.contains(e.target as Node)) show(false);
+        };
+        document.addEventListener('pointerdown', outside);
+        return () => document.removeEventListener('pointerdown', outside);
+    }, [open]);
+    return (
+        <div
+            className="media-volume"
+            ref={panel}
+            data-open={open || undefined}
+            onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget)) show(false);
+            }}
+            onKeyDown={(e) => {
+                if (e.key === 'Escape' && open) {
+                    e.preventDefault();
+                    show(false);
+                }
+            }}
+        >
+            <Icon
+                label={muted ? 'Unmute audio' : 'Mute audio'}
+                icon={muted ? VolumeX : volume < 50 ? Volume1 : Volume2}
+                onPointerDown={(e) => {
+                    touch.current = e.pointerType === 'touch';
+                }}
+                onClick={(e) => {
+                    if (adjustable && !open && e.detail && touch.current) show(true);
+                    else {
+                        setSound({ volume, muted: !muted });
+                        show(false);
+                    }
+                }}
+            />
+            {adjustable && (
+                <div className="volume-popover">
+                    <div>
                         <Slider
                             compact
                             label="Volume"
@@ -415,10 +590,10 @@ function Track({
                             value={muted ? 0 : volume}
                             onChange={(level) => setSound({ volume: level || volume, muted: level === 0 })}
                         />
-                    )}
+                        <small>{muted ? 0 : volume}%</small>
+                    </div>
                 </div>
-            </div>
-            <Icon label="Close player" icon={X} onClick={() => change()} />
-        </section>
+            )}
+        </div>
     );
 }

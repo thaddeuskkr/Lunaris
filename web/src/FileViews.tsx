@@ -65,9 +65,11 @@ import { Button, Icon } from './controls';
 import { FileIcon } from './ui';
 import { AccessSummary, directShareLabel, LinkStatus, type LinkAccess } from './Links';
 import { ResizablePanel } from './ResizablePanel';
-import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo, type Play } from './Media';
+import { AudioPreview, MediaDetails, PlaylistPreview, VideoPreview, SharedVideo } from './Media';
+import type { Play } from './audioQueue';
 import { MarkIcons, MarkingEditor, ViewerMarkings, markSummary, pairType, type EditMarkings } from './Photos';
 import { ArchivePreview, archiveType } from './ArchivePreview';
+import { lazyPage } from './LazyPage';
 import { TextPreview } from './TextPreview';
 import { LockDeadline, useLockDeadline } from './WebDAVLock';
 
@@ -1130,11 +1132,17 @@ function ViewerBody({
     );
 }
 
+const PDFPreview = lazyPage(
+    () => import('./PDFPreview').then((m) => m.PDFPreview),
+    <p role="status">Opening PDF…</p>,
+);
+
 export function Preview({
     file,
     locked,
     zoom,
     source,
+    downloadAllowed,
     play,
     changed,
     measure,
@@ -1145,6 +1153,7 @@ export function Preview({
     file: Item;
     zoom: ImageZoom;
     source?: string;
+    downloadAllowed?: boolean;
     play?: Play;
     changed?: () => void;
     measure?: (value: { id: string; size: number }) => void;
@@ -1169,6 +1178,23 @@ export function Preview({
             });
         return () => c.abort();
     }, [url, file.Size, changed]);
+    const unsupported = (
+        <div className="media-info">
+            <FileIcon item={file} />
+            <h2>{file.Name}</h2>
+            <p className="muted">
+                {fileType(file, true)} · {bytes(file.Size)}
+            </p>
+            {k === 'audio' ? (
+                <audio controls src={src} onError={mediaError} />
+            ) : (
+                <>
+                    <p>Preview unavailable for this file type</p>
+                    {fallback}
+                </>
+            )}
+        </div>
+    );
     return (
         <div ref={k === 'image' ? undefined : fadeIn} className="preview">
             {error ? (
@@ -1186,8 +1212,17 @@ export function Preview({
                 <PlaylistPreview file={file} play={play} />
             ) : k === 'video' ? (
                 <SharedVideo src={src} onError={mediaError} />
-            ) : k === 'text' && changed && !source ? (
-                <TextPreview key={file.ID} file={file} locked={locked} changed={changed} measure={measure} />
+            ) : k === 'pdf' && (!source || downloadAllowed) ? (
+                <PDFPreview key={src} src={src} fallback={fallback} />
+            ) : (k === 'text' || k === 'file') && changed && !source ? (
+                <TextPreview
+                    key={file.ID}
+                    file={file}
+                    locked={locked}
+                    changed={changed}
+                    measure={measure}
+                    unknownFallback={k === 'file' ? unsupported : undefined}
+                />
             ) : k === 'text' && !file.Size ? (
                 <p className="muted">This file is empty.</p>
             ) : k === 'text' ? (
@@ -1196,21 +1231,7 @@ export function Preview({
                     {file.Size > 262144 ? '\n… Preview limited to 256 KB' : ''}
                 </pre>
             ) : (
-                <div className="media-info">
-                    <FileIcon item={file} />
-                    <h2>{file.Name}</h2>
-                    <p className="muted">
-                        {fileType(file, true)} · {bytes(file.Size)}
-                    </p>
-                    {k === 'audio' ? (
-                        <audio controls src={src} onError={mediaError} />
-                    ) : (
-                        <>
-                            <p>Preview unavailable for this file type</p>
-                            {fallback}
-                        </>
-                    )}
-                </div>
+                unsupported
             )}
         </div>
     );

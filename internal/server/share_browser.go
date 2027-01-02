@@ -189,19 +189,13 @@ func (s *Server) browseShare(w http.ResponseWriter, r *http.Request, u user) {
 		require(b.link.permissions&guestGet != 0, 403, "Download permission required")
 		switch action {
 		case "text":
-			require(textName(p), 415, "Choose a text file")
-			limit := int64(textLimit)
-			if q.Get("preview") == "1" {
-				limit = 256 << 10
-			}
-			data := textWindow(v, p, st, limit)
-			require(validText(data), 415, "This file is not UTF-8 text.")
-			editable := b.link.direct != 0 && b.rights(p)&directEdit != 0 && st.Size() <= limit
+			data, truncated, known := readDocument(r, v, p, st)
+			editable := known && !truncated && b.link.direct != 0 && b.rights(p)&directEdit != 0
 			var expires int64
 			if editable {
 				expires = s.davLockExpiry(v, p)
 			}
-			respond(w, object{"revision": textVersion(v, p, st, data), "text": string(data), "size": st.Size(), "truncated": st.Size() > limit, "editable": editable && expires == 0, "webdavLocked": expires != 0, "webdavLockExpires": expires, "warning": "Saving changes the original for everyone."})
+			respond(w, object{"revision": textVersion(v, p, st, data), "text": string(data), "size": st.Size(), "truncated": truncated, "editable": editable && expires == 0, "webdavLocked": expires != 0, "webdavLockExpires": expires, "warning": "Saving changes the original for everyone."})
 		case "playlist":
 			aliases := make(map[string]string, len(b.members))
 			for alias, f := range b.members {
