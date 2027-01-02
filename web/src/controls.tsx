@@ -399,7 +399,7 @@ export function Icon({ label, icon, active, ...props }: IconProps) {
 }
 
 // Native popovers escape the clipping and scrolling of their owning pane.
-export function useFilePopover() {
+export function useFilePopover(alignWith?: string) {
     const id = useId();
     const trigger = useRef<HTMLButtonElement>(null);
     const panel = useRef<HTMLDivElement>(null);
@@ -408,12 +408,14 @@ export function useFilePopover() {
     useLayoutEffect(() => {
         if (!open) return;
         const el = panel.current!;
+        const anchor = alignWith ? trigger.current!.closest(alignWith) : null;
         const position = () => {
             const rect = trigger.current!.getBoundingClientRect();
+            const bounds = anchor?.getBoundingClientRect() ?? rect;
             // A second pane may be stacked below the main folder on phones.
-            const above = rect.top > innerHeight - rect.bottom;
+            const above = bounds.top > innerHeight - bounds.bottom;
             el.toggleAttribute('data-above', above);
-            const offset = above ? innerHeight - rect.top : rect.bottom;
+            const offset = above ? innerHeight - bounds.top : bounds.bottom;
             el.style.setProperty('--anchor', rect.right + 'px');
             el.style.setProperty('--offset', offset + 6 + 'px');
         };
@@ -421,8 +423,13 @@ export function useFilePopover() {
         el.scrollTop = 0;
         el.querySelector<HTMLElement>('button, a[href]')?.focus({ preventScroll: true });
         window.addEventListener('resize', position);
-        return () => window.removeEventListener('resize', position);
-    }, [open]);
+        const observer = anchor && new ResizeObserver(position);
+        if (observer && anchor) observer.observe(anchor);
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener('resize', position);
+        };
+    }, [open, alignWith]);
     return { id, trigger, panel, open, show, close };
 }
 

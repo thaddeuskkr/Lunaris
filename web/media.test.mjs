@@ -513,14 +513,20 @@ await exercise('media-keys', async ({ p, url, storage, shot, vid }) => {
     await key('m');
     assert(await audio.evaluate((a) => !a.muted));
     await key('Escape');
-    await p.getByLabel('Search files').pressSequentially('kjlsmr-=');
-    assert.equal(await p.getByLabel('Search files').inputValue(), 'kjlsmr-=');
+    await p.getByLabel('Search files').pressSequentially('kjlsmrq-=');
+    assert.equal(await p.getByLabel('Search files').inputValue(), 'kjlsmrq-=');
     assert(await audio.evaluate((a) => a.paused && !a.muted && a.volume === 1));
     assert.equal(await button('Shuffle').getAttribute('aria-pressed'), 'false');
     await button('Repeat').waitFor();
     await p.getByLabel('Search files').press('Escape');
     await p.setViewportSize({ width: 375, height: 667 });
     await p.emulateMedia({ reducedMotion: 'reduce' });
+    await button('Play audio').focus();
+    await key('q');
+    const queue = p.getByRole('dialog', { name: 'Playback queue' });
+    await queue.locator('[aria-current=true]').waitFor();
+    await key('q');
+    await queue.waitFor({ state: 'hidden' });
     await button('Play audio').focus();
     await key('Shift+n');
     await p.locator('.now-playing').getByText('B.wav').waitFor();
@@ -635,6 +641,11 @@ await exercise('folder-player', async ({ p, url, storage, shot, vid, makePage })
     await phone.getByRole('button', { name: 'Unmute audio' }).waitFor();
     await phone.getByRole('button', { name: 'Next track' }).tap();
     await phone.locator('.now-playing').getByText('B.wav').waitFor();
+    await phone.getByRole('button', { name: 'Queue', exact: true }).tap();
+    await phone.getByRole('button', { name: 'Move Z.wav up' }).tap();
+    await phone.getByRole('button', { name: 'Play Z.wav' }).tap();
+    await phone.locator('.now-playing').getByText('Z.wav').waitFor();
+    await phone.locator('.queue-row').filter({ hasText: 'Up next' }).getByText('B.wav').waitFor();
 });
 
 if (external)
@@ -723,6 +734,14 @@ if (external)
         );
         assert.equal(await p.locator('.with-wave').count(), 0);
         assert.deepEqual(waves, []);
+        await button('Queue').click();
+        await p.waitForFunction(() => {
+            const covers = document.querySelectorAll('.queue-song img');
+            return covers.length === 3 && [...covers].every((image) => image.naturalWidth === 320);
+        });
+        await p.locator('.queue-row[aria-current]').getByText('Evening').waitFor();
+        await shot(p, 'queue');
+        await button('Close queue').click();
         await button('Actions for Test.flac').click();
         await p.getByRole('menuitem', { name: 'Preview', exact: true }).click();
         await p.locator('.preview .album-cover').waitFor();
@@ -754,3 +773,292 @@ if (external)
         assert.equal(await p.locator('.media-dock audio').count(), 1);
         assert.equal(await p.locator('.media-dock .with-wave').count(), 0);
     });
+
+await exercise('playback-queue', async ({ p, url, storage, vid, shot }) => {
+    const names = ['A.wav', 'B.wav', 'C.wav', 'D.wav', 'E.wav'];
+    for (const name of names) await writeFile(join(storage, name), wav());
+    const playlist = '#EXTM3U\n' + 'A.wav\n'.repeat(220) + 'B.wav\nC.wav\nD.wav\n';
+    await writeFile(join(storage, 'Long.m3u8'), playlist);
+    await p.goto(url + '/drive/' + vid);
+    const btn = (name) => p.getByRole('button', { name, exact: true });
+    const queue = p.getByRole('dialog', { name: 'Playback queue' });
+    const audio = p.locator('.media-dock audio');
+    const active = queue.locator('[aria-current=true] bdi');
+    const order = () => queue.locator('.queue-song bdi').allTextContents();
+    const playing = (name) => p.locator('.now-playing bdi').getByText(name, { exact: true }).waitFor();
+    const current = (name) => active.getByText(name, { exact: true }).waitFor();
+    await btn('B.wav').click();
+    await btn('Pause audio').click();
+    await p.getByLabel('Seek audio').fill('12');
+    const original = await audio.elementHandle();
+    await btn('Queue').click();
+    await current('B.wav');
+    assert.deepEqual(await order(), names);
+    assert.equal(
+        await queue.locator('.queue-row').filter({ hasText: 'Up next' }).locator('bdi').textContent(),
+        'C.wav',
+    );
+    await shot(p, 'desktop');
+    const first = queue.locator('.queue-row').first();
+    const grip = await first.locator('.queue-grip').boundingBox();
+    await p.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(grip.x + grip.width / 2, grip.y + grip.height * 1.5, { steps: 12 });
+    await first.getByText('B.wav').waitFor();
+    await p.mouse.up();
+    await first.focus();
+    await p.keyboard.press('Space');
+    await p.keyboard.press('ArrowDown');
+    await p.keyboard.press('Space');
+    assert.deepEqual(await order(), names);
+    await p.keyboard.press('Space');
+    await p.keyboard.press('ArrowUp');
+    assert.equal((await order())[0], 'B.wav');
+    await p.keyboard.press('Escape');
+    assert.deepEqual(await order(), names);
+    await btn('Move B.wav down').click();
+    assert.deepEqual(await order(), ['A.wav', 'C.wav', 'B.wav', 'D.wav', 'E.wav']);
+    await btn('Remove A.wav from queue').click();
+    await current('B.wav');
+    assert(await original.evaluate((el) => el.isConnected && el.paused && el.currentTime === 12));
+    await p.keyboard.press('s');
+    await queue.getByText(/Shuffled/).waitFor();
+    const shuffled = await order();
+    assert.equal(shuffled[0], 'B.wav');
+    await btn('Move ' + shuffled[3] + ' up').click();
+    const expected = [shuffled[0], shuffled[1], shuffled[3], shuffled[2]];
+    assert.deepEqual(await order(), expected);
+    await btn('Remove ' + expected.pop() + ' from queue').click();
+    assert.deepEqual(await order(), expected);
+    await p.reload();
+    await playing('B.wav');
+    await p.waitForFunction(() => document.querySelector('.media-dock audio').currentTime === 12);
+    assert(await audio.evaluate((el) => el.paused));
+    await btn('Queue').click();
+    for (const name of expected)
+        await queue.getByRole('button', { name: 'Play ' + name, exact: true }).waitFor();
+    assert.deepEqual(await order(), expected);
+    await p.setViewportSize({ width: 375, height: 667 });
+    await p.emulateMedia({ colorScheme: 'dark' });
+    await shot(p, 'phone');
+    const popup = await queue.boundingBox();
+    const player = await p.locator('.media-dock').boundingBox();
+    assert(popup.y >= 0 && popup.y + popup.height <= player.y);
+    assert(await queue.evaluate((el) => el.scrollWidth <= el.clientWidth));
+    await btn('Play ' + expected[1]).click();
+    await playing(expected[1]);
+    await btn('Pause audio').waitFor();
+    await btn('Next track').click();
+    await playing(expected[2]);
+    await btn('Pause audio').waitFor();
+    await btn('Shuffle').click();
+    await btn('Queue').click();
+    await queue.getByRole('button', { name: 'Play B.wav', exact: true }).waitFor();
+    await p.waitForFunction(() => !document.querySelector('.queue-song:disabled'));
+    const baseOrder = ['C.wav', 'B.wav', 'D.wav', 'E.wav'].filter((n) => expected.includes(n));
+    assert.deepEqual(await order(), baseOrder);
+    await btn('Play ' + baseOrder[0]).click();
+    await playing(baseOrder[0]);
+    await btn('Pause audio').waitFor();
+    await btn('Remove ' + baseOrder[0] + ' from queue').click();
+    await playing(baseOrder[1]);
+    await btn('Pause audio').waitFor();
+    await p.keyboard.press('k');
+    await btn('Play audio').waitFor();
+    await queue.locator('[aria-current=true]').press('Delete');
+    await playing(baseOrder[2]);
+    assert(await audio.evaluate((el) => el.paused));
+    await btn('Remove ' + baseOrder[2] + ' from queue').click();
+    await p.locator('.media-dock').waitFor({ state: 'detached' });
+    await btn('Long.m3u8').click();
+    await p.locator('.playlist-preview [title="B.wav"]').click();
+    await btn('Pause audio').waitFor();
+    await btn('Queue').click();
+    await current('B.wav');
+    assert((await queue.locator('.queue-row').count()) < 60);
+    await shot(p, 'long');
+    await btn('Move B.wav up').click();
+    await queue.getByText('220 of 223').waitFor();
+    await queue.getByRole('button', { name: 'Remove A.wav from queue' }).last().click();
+    await queue.getByText('220 of 222').waitFor();
+    await current('B.wav');
+    await p.keyboard.press('Escape');
+    await queue.waitFor({ state: 'hidden' });
+    await btn('Next track').click();
+    await playing('C.wav');
+    assert.equal(await readFile(join(storage, 'Long.m3u8'), 'utf8'), playlist);
+});
+
+await exercise('enqueue', async ({ p, url, storage, other, vid, volumes, shot }) => {
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const action = (name) => p.getByRole('menuitem', { name, exact: true });
+    const entry = (name) => p.locator('.listing').getByRole('button', { name, exact: true });
+    const select = (name) => p.getByLabel('Select ' + name, { exact: true }).check();
+    const player = p.locator('.media-dock');
+    const audio = player.locator('audio');
+    const queue = p.getByRole('dialog', { name: 'Playback queue' });
+    async function order() {
+        await button('Queue').click();
+        await queue.locator('[aria-current=true]').waitFor();
+        // A restored queue resolves file IDs as their rows become visible.
+        const rows = queue.locator('.queue-song');
+        await rows.first().scrollIntoViewIfNeeded();
+        await rows.last().scrollIntoViewIfNeeded();
+        await p.waitForFunction(() => !document.querySelector('.queue-song:disabled'));
+        const names = await queue.locator('.queue-song bdi').allTextContents();
+        await button('Close queue').click();
+        await queue.waitFor({ state: 'hidden' });
+        return names;
+    }
+    await mkdir(join(storage, 'Album'));
+    for (const name of ['A.wav', 'B.wav', 'Z.wav', 'Album/C.wav', 'Album/D.wav'])
+        await writeFile(join(storage, name), wav());
+    await writeFile(join(storage, 'Album/Notes.txt'), 'notes');
+    await writeFile(join(other, 'E.wav'), wav());
+    await p.goto(url + '/drive/' + vid);
+    await button('Actions for B.wav').click();
+    await action('Add to queue').click();
+    await button('Play audio').waitFor();
+    assert(await audio.evaluate((el) => el.paused));
+    assert.deepEqual(await order(), ['B.wav']);
+    await button('Close player').click();
+    await player.waitFor({ state: 'detached' });
+
+    // Hold the last page to check that explicit appends stay at the end of the folder.
+    await Promise.all(
+        Array.from({ length: 202 }, (_, i) => writeFile(join(storage, 'Notes' + i + '.txt'), 'notes')),
+    );
+    let complete;
+    const deferred = new Promise((resolve) => {
+        complete = resolve;
+    });
+    await p.route('**/api/v1/files?*audioOnly=1*', async (route) => {
+        await deferred;
+        await route.continue();
+    });
+    await p.reload();
+    await entry('B.wav').click();
+    await button('Pause audio').waitFor();
+    await player.locator('.now-playing').getByText('2 of 2').waitFor();
+    const original = await audio.elementHandle();
+    await entry('Album').click();
+    await entry('C.wav').click({ button: 'right' });
+    await action('Play next').waitFor();
+    await shot(p, 'desktop');
+    await action('Add to queue').click();
+    complete();
+    await player.locator('.now-playing').getByText('2 of 4').waitFor();
+    assert.deepEqual(await order(), ['A.wav', 'B.wav', 'Z.wav', 'C.wav']);
+    assert(await original.evaluate((el) => el.isConnected && !el.paused));
+    await button('Pause audio').click();
+    await p.getByLabel('Seek audio').fill('11');
+    await button('Shuffle').click();
+    const shuffled = await order();
+    assert.equal(shuffled[0], 'B.wav');
+    await p.setViewportSize({ width: 375, height: 667 });
+    await select('C.wav');
+    await select('D.wav');
+    const more = button('More actions for 2 selected items');
+    await more.click();
+    await action('Play selection').waitFor();
+    await shot(p, 'phone');
+    await action('Play next').click();
+    await p.getByText('Queued next', { exact: true }).waitFor();
+    await shot(p, 'queued');
+    assert.deepEqual(await order(), ['B.wav', 'C.wav', 'D.wav', ...shuffled.slice(1)]);
+    await more.click();
+    await action('Add to queue').click();
+    const updated = ['B.wav', 'C.wav', 'D.wav', ...shuffled.slice(1), 'C.wav', 'D.wav'];
+    assert.deepEqual(await order(), updated);
+    await select('Notes.txt');
+    await button('More actions for 3 selected items').click();
+    await action('Download archive').waitFor();
+    for (const name of ['Play next', 'Add to queue']) assert.equal(await action(name).count(), 0);
+    await p.keyboard.press('Escape');
+    await p.setViewportSize({ width: 1320, height: 840 });
+    // The left pane still has a mixed selection. The context menu belongs to the right pane.
+    await button('Split view').click();
+    const right = p.getByRole('region', { name: 'Second pane', exact: true });
+    await right.getByLabel('Second drive').selectOption(volumes.find((v) => v.Name === 'Second').ID);
+    await right.getByRole('button', { name: 'Actions for E.wav', exact: true }).click();
+    await action('Play next').click();
+    updated.splice(1, 0, 'E.wav');
+    assert.deepEqual(await order(), updated);
+    assert(await original.evaluate((el) => el.isConnected && el.paused && el.currentTime === 11));
+    await p.reload();
+    await p.waitForFunction(() => document.querySelector('.media-dock audio')?.currentTime === 11);
+    assert.deepEqual(await order(), updated);
+    await button('Next track').click();
+    await player.locator('.now-playing bdi').getByText('E.wav').waitFor();
+    await button('Pause audio').waitFor();
+    await button('Shuffle').click();
+    assert.deepEqual(await order(), [
+        'A.wav',
+        'B.wav',
+        'E.wav',
+        'C.wav',
+        'D.wav',
+        'Z.wav',
+        'C.wav',
+        'C.wav',
+        'D.wav',
+    ]);
+    await button('Next track').click();
+    await player.locator('.now-playing bdi').getByText('C.wav').waitFor();
+});
+
+await exercise('shared-enqueue', async ({ api, vid, url, storage, other, volumes, makePage }) => {
+    const reader = { name: 'reader', password: 'temporary reader password' };
+    const { id } = await api('admin/user', reader);
+    const drive = volumes.find((v) => v.Name === 'Second').ID;
+    await mkdir(join(storage, 'Mix'));
+    for (const name of ['First.wav', 'Second.wav']) await writeFile(join(storage, 'Mix', name), wav());
+    await writeFile(join(other, 'My.wav'), wav());
+    const { items } = await api('files?volume=' + vid);
+    const folder = items.find((it) => it.Name === 'Mix');
+    await api('direct-shares', { ids: [folder.ID], recipients: [id] });
+    await api('admin/grant', { id: drive, principal: id, rights: 1 });
+    const p = await makePage();
+    const login = await p.request.post(url + '/api/v1/login', {
+        headers: { 'X-Lunaris': '1' },
+        data: reader,
+    });
+    assert(login.ok());
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const action = (name) => p.getByRole('menuitem', { name, exact: true });
+    await p.goto(url + '/drive/' + drive);
+    await button('Actions for My.wav').click();
+    await action('Details').waitFor();
+    assert.equal(await action('Play next').count(), 0);
+    assert.equal(await action('Add to queue').count(), 0);
+    await api('admin/grant', { id: drive, principal: id, rights: 3 });
+    await p.reload();
+    await button('Actions for My.wav').click();
+    await action('Play next').click();
+    await button('Pause audio').click();
+    await p.getByRole('link', { name: 'Shared with me', exact: true }).click();
+    await p.locator('.received-item').filter({ hasText: 'Mix' }).click();
+    await p.getByLabel('Select First.wav', { exact: true }).check();
+    await p.getByLabel('Select Second.wav', { exact: true }).check();
+    await button('Actions for First.wav').click();
+    await action('Add to queue').click();
+    await button('Queue').click();
+    await p.locator('.queue-row[aria-current]').getByText('My.wav').waitFor();
+    assert.deepEqual(await p.locator('.queue-song bdi').allTextContents(), [
+        'My.wav',
+        'First.wav',
+        'Second.wav',
+    ]);
+    const stored = await p.evaluate(
+        () =>
+            Object.entries(sessionStorage).find(
+                ([key]) => key.startsWith('audio-queue:') && !key.endsWith(':time'),
+            )[1],
+    );
+    assert.equal(JSON.parse(stored).tracks.length, 1);
+    assert(!stored.includes('shared:'));
+    await button('Play First.wav').click();
+    await button('Pause audio').waitFor();
+    await p.locator('.now-playing bdi').getByText('First.wav').waitFor();
+    assert(await p.locator('.media-dock audio').evaluate((el) => el.src.includes('/direct-shares/')));
+});

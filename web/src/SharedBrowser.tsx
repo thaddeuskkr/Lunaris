@@ -80,7 +80,7 @@ import { guest, UploadResults, useSubmissions, type GuestInfo } from './GuestPag
 import { CopyField, LinkDialog, LinkFilename } from './LinkDialog';
 import { OpenShare } from './Links';
 import { focusRow, useBand } from './Listing';
-import type { Play } from './audioQueue';
+import { isAudioSelection, type Play } from './audioQueue';
 import { arrive, fadeIn } from './motion';
 import { markingKey, type EditMarkings } from './Photos';
 import { FoldingBar, Reveal, usePresence } from './Reveal';
@@ -97,6 +97,7 @@ type Props = {
     workspace: Workspace;
     mobile: boolean;
     play: Play;
+    queueActions: (files: Item[]) => FileAction[];
     query: string;
     clear: () => void;
     favourited: (removed: boolean) => void;
@@ -165,6 +166,7 @@ function SharedFiles({
     workspace,
     mobile,
     play,
+    queueActions,
     query,
     clear,
     back,
@@ -638,6 +640,7 @@ function SharedFiles({
     );
     const canDelete = (it: Item) => !it.WebDAVLocked && !!(it.shareRights! & 8) && (account || !it.Dir);
     const menuItem = target ?? root;
+    const queueItems = selectedSet.has(menuItem.ID) ? selected : [menuItem];
     const actions: FileAction[] =
         popup.value?.type === 'sort'
             ? viewActions(
@@ -659,6 +662,9 @@ function SharedFiles({
               ? [['New folder', FolderPlus, () => runAction('mkdir', root), account && upload]]
               : [
                     ['Open', FolderOpen, () => open(menuItem), !preview && menuItem.ID !== 'root'],
+                    ...(read && get && menuItem.shared && isAudioSelection(queueItems)
+                        ? queueActions(queueItems)
+                        : []),
                     [
                         'Details',
                         Info,

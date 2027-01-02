@@ -29,7 +29,16 @@ import {
 import { Button, Icon, Slider } from './controls';
 import { base, fileURL, kind, type Item } from './api';
 import { clock, useCover, useMedia, useMetadata } from './Media';
-import { remainingTracks, shuffle, type Queue } from './audioQueue';
+import {
+    entries,
+    finishFolder,
+    remainingTracks,
+    saveQueue,
+    selectTrack,
+    shuffle,
+    type Queue,
+} from './audioQueue';
+import { PlaybackQueue } from './PlaybackQueue';
 
 const Waveform = memo(function Waveform({ peaks }: { peaks: number[] }) {
     return (
@@ -60,27 +69,31 @@ export function restoreQueue(user: string): Queue | undefined {
     try {
         const saved = sessionStorage.getItem(key);
         if (!saved) return;
-        const { tracks, index, volume, converted, order, repeat } = JSON.parse(saved);
+        const { tracks: ids, index, volume, converted, order, repeat } = JSON.parse(saved);
+        const validDrive = (id: unknown) => typeof id === 'string' && id !== 'shared';
         if (
-            !Array.isArray(tracks) ||
-            !tracks.every((id) => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
+            !Array.isArray(ids) ||
+            !ids.every((id) => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
             !Number.isInteger(index) ||
-            !tracks[index] ||
-            typeof volume !== 'string'
+            !ids[index] ||
+            !(
+                validDrive(volume) ||
+                (Array.isArray(volume) && volume.length === ids.length && volume.every(validDrive))
+            )
         )
             return;
         const time = Number(sessionStorage.getItem(key + ':time'));
+        const tracks = entries(ids, volume);
         return {
             tracks,
-            index,
-            volume,
+            current: tracks[index],
             converted: converted === true,
             order:
                 Array.isArray(order) &&
                 order.length === tracks.length &&
                 new Set(order).size === tracks.length &&
                 order.every((i) => Number.isInteger(i) && i >= 0 && i < tracks.length)
-                    ? order
+                    ? order.map((i) => tracks[i])
                     : undefined,
             repeat: repeat === 'all' || repeat === 'one' ? repeat : undefined,
             request: 0,
@@ -133,47 +146,31 @@ export function MediaDock({
             .catch(() => [])
             .then((extra) => {
                 if (controller.signal.aborted) return;
-                change((current) => {
-                    if (!current || current.more !== more) return current;
-                    const seen = new Set(
-                        current.tracks.map((track) => (typeof track === 'string' ? track : track.ID)),
-                    );
-                    const tracks = [...current.tracks];
-                    for (const item of extra) {
-                        if (seen.has(item.ID)) continue;
-                        seen.add(item.ID);
-                        tracks.push(item);
-                    }
-                    return { ...current, tracks, more: undefined };
-                });
+                const tracks = entries(extra, more.volume);
+                change((current) => (current?.more === more ? finishFolder(current, tracks) : current));
             });
         return () => controller.abort();
     }, [more, change]);
     // Changing the repeat mode or order must not discard a paused position.
     useLayoutEffect(() => {
-        if (queue?.resumeAt !== undefined) return;
+        if (queue?.resumeAt) return;
         try {
             sessionStorage.removeItem(timeKey);
         } catch {
             // Storage can be disabled.
         }
-    }, [timeKey, queue?.request, queue?.index, queue?.converted, queue?.resumeAt]);
+    }, [timeKey, queue?.request, queue?.converted, queue?.resumeAt]);
     // Store the ID list once per track, separately from frequent position updates.
     useLayoutEffect(() => {
         try {
             sessionStorage.removeItem(queueKey);
-            if (!queue || queue.volume === 'shared') return;
-            const { index, volume, converted, order, repeat } = queue;
-            const tracks = queue.tracks.map((track) => (typeof track === 'string' ? track : track.ID));
-            sessionStorage.setItem(
-                queueKey,
-                JSON.stringify({ tracks, index, volume, converted, order, repeat }),
-            );
+            if (!queue || queue.current.volume === 'shared') return;
+            sessionStorage.setItem(queueKey, saveQueue(queue));
         } catch {
             // Playback still works when session storage is unavailable.
         }
     }, [queue, queueKey]);
-    const track = queue?.tracks[queue.index];
+    const track = queue?.current.file;
     const { data, error } = useMedia<{ volume: string; item: Item }>(
         typeof track === 'string' ? '/items/' + track : '',
     );
@@ -182,7 +179,7 @@ export function MediaDock({
     const unavailable =
         error ||
         (data &&
-            (data.volume !== queue?.volume ||
+            (data.volume !== queue?.current.volume ||
                 data.item.Dir ||
                 (type !== 'audio' && !(type === 'video' && queue?.converted))));
     useEffect(() => {
@@ -194,11 +191,11 @@ export function MediaDock({
     );
     const dock = usePresence(trackInfo);
     if (!dock.value) return null;
-    const { request, index, converted } = dock.value.queue;
+    const { request, converted } = dock.value.queue;
     return (
         <div className="folding-bar player-slot" {...dock.props}>
             <Track
-                trackKey={request + '-' + index + '-' + converted}
+                trackKey={request + '-' + converted}
                 closing={dock.props.inert}
                 {...dock.value}
                 {...{ change, onNowPlaying, sound, setSound, timeKey }}
@@ -225,7 +222,7 @@ function Track({
     file: Item;
     timeKey: string;
 }) {
-    const { tracks, index, resumeAt, order, repeat } = queue;
+    const { tracks, current: entry, resumeAt, order, repeat } = queue;
     const { volume, muted } = sound;
     const audio = useRef<HTMLAudioElement>(null);
     const [running, playing] = useState(false);
@@ -253,13 +250,14 @@ function Track({
     const offset = converted ? (resumeAt ?? 0) : 0;
     const start = offset ? '&startMs=' + Math.round(offset * 1000) : '';
     const src = base + fileURL(file, converted ? '/stream?audio=1' + start : '?preview');
-    const position = useMemo(() => (order ? order.indexOf(index) : index), [order, index]);
+    const sequence = order ?? tracks;
+    const position = useMemo(() => sequence.indexOf(entry), [sequence, entry]);
     const wrap = repeat === 'all';
     const previous = position > 0 || wrap;
     const following = position < tracks.length - 1 || wrap;
     const canShuffle = tracks.length > 1 && !queue.more;
     function toggleShuffle() {
-        change({ ...queue, order: order ? undefined : shuffle(tracks.length, index) });
+        change({ ...queue, order: order ? undefined : shuffle(queue) });
     }
     function toggleRepeat() {
         change({
@@ -269,10 +267,10 @@ function Track({
     }
     function next(by: number) {
         const n = (position + by + tracks.length) % tracks.length;
-        change({ ...queue, index: order ? order[n] : n, converted: false, resumeAt: undefined });
+        change(selectTrack(queue, sequence[n]));
     }
     function restart() {
-        change({ ...queue, request: queue.request + 1, resumeAt: undefined });
+        change(selectTrack(queue, entry));
     }
     function play() {
         const el = audio.current;
@@ -525,6 +523,7 @@ function Track({
                     aria-pressed={!!repeat}
                     onClick={toggleRepeat}
                 />
+                <PlaybackQueue {...{ queue, change, position, audio, running, file }} />
             </div>
             {problem ? (
                 <div className="media-retry">

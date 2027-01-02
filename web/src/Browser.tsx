@@ -72,6 +72,8 @@ import {
     FileArchive,
     FileDown,
     ListMusic,
+    ListPlus,
+    ListStart,
     Play,
     RotateCcw,
     Keyboard,
@@ -169,7 +171,14 @@ import {
     type Edit,
 } from './FileViews';
 import { createPlaylist } from './Media';
-import { queueTracks, type Queue, type TrackFolder } from './audioQueue';
+import {
+    enqueueTracks,
+    isAudioSelection,
+    queueTracks,
+    type Placement,
+    type Queue,
+    type TrackFolder,
+} from './audioQueue';
 import { MediaDock, restoreQueue } from './MediaDock';
 import { FolderDescription } from './TextPreview';
 import { apple, shortcuts } from './Shortcuts';
@@ -474,19 +483,18 @@ export default function Browser({
         volume = fromFavourite || id,
         folder?: TrackFolder,
     ) {
-        const selection = queueTracks(source, index, folder);
+        const selection = queueTracks(source, index, volume, folder);
         setPlayback((prior) => ({
             ...selection,
             converted,
-            volume,
             request: (prior?.request ?? 0) + 1,
         }));
     }
     useEffect(() => {
         if (
             playback &&
-            playback.volume !== 'shared' &&
-            !volumes.some((v) => v.ID === playback.volume && (v.Rights & 3) === 3)
+            playback.current.volume !== 'shared' &&
+            !volumes.some((v) => v.ID === playback.current.volume && (v.Rights & 3) === 3)
         )
             setPlayback(undefined);
     }, [volumes, playback]);
@@ -2223,6 +2231,20 @@ export default function Browser({
                 ? 'In ' + destination
                 : undefined;
     const existingAccess = 'Only people who already have access can open this link.';
+    function queueActions(files: Item[], volume: string): FileAction[] {
+        function add(placement: Placement) {
+            setPlayback(enqueueTracks(files, volume, placement));
+            say({
+                status: 'success',
+                title: placement === 'end' ? 'Added to queue' : playback ? 'Queued next' : 'Playing',
+                detail: files.length === 1 ? files[0].Name : files.length + ' tracks',
+            });
+        }
+        return [
+            ['Play next', ListStart, () => add('next'), true],
+            ['Add to queue', ListPlus, () => add('end'), true],
+        ];
+    }
     // Bind every command to the listing that supplied the selection. Both panes
     // can have checked files, even at identical relative paths on different drives.
     function actionsFor(pane: PaneActions): FileAction[] {
@@ -2251,11 +2273,7 @@ export default function Browser({
             !!(selectionRights & 16) &&
             (selected.length === 1 ||
                 (selected.length > 1 && selected.length <= 5000 && selected.every((item) => !item.Dir)));
-        const songs =
-            canRead &&
-            list &&
-            selected.length > 0 &&
-            selected.every((it) => !it.Dir && kind(it.Name, true) === 'audio');
+        const songs = canRead && !!(volume.Rights & 1) && isAudioSelection(selected);
         const singleSong = songs && selected.length === 1;
         const linkable = selected.length === 1 && (first.Dir || canRead);
         const privateLinks: FileAction[] = [
@@ -2291,6 +2309,8 @@ export default function Browser({
                 () => enter(first),
                 selected.length === 1 && (first.Dir || canRead),
             ],
+            ['Play selection', Play, () => play(selected, 0, false, id), songs && selected.length > 1],
+            ...(songs ? queueActions(selected, id) : []),
             ['Preview', Eye, () => previewFile(first), singleSong],
             [
                 'Compare photos',
@@ -2398,7 +2418,6 @@ export default function Browser({
                 () => go('history', first.Path, id),
                 !!volume?.HasHistory && selected.length === 1 && !first.Dir && canRead,
             ],
-            ['Play selection', Play, () => play(selected, 0, false, id), songs && selected.length > 1],
             [
                 'Create playlist',
                 ListMusic,
@@ -2847,6 +2866,7 @@ export default function Browser({
                             play={(source, index, converted, folder) =>
                                 play(source, index, converted, 'shared', folder)
                             }
+                            queueActions={(files) => queueActions(files, 'shared')}
                         />
                     ) : (
                         <SharedWithMe link={link} query={savedSearch} back={back} />

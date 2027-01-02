@@ -22,25 +22,27 @@ function layout(el: HTMLElement) {
     return { cols, gap, stride };
 }
 
-type RenderRow = (item: Item, index: number) => ReactNode;
+type RowItem = { ID: string; Path?: string };
+type RenderRow<T extends RowItem> = (item: T, index: number) => ReactNode;
 
 // Scrolling reuses overlapping rows. Parent updates still supply fresh handlers.
-const WindowRow = memo(function WindowRow({
+function renderWindowRow<T extends RowItem>({
     item,
     index,
     render,
 }: {
-    item: Item;
+    item: T;
     index: number;
-    render: RenderRow;
+    render: RenderRow<T>;
 }) {
     return render(item, index);
-});
+}
+const WindowRow = memo(renderWindowRow) as typeof renderWindowRow;
 
 // Keep the underlying paging and selection model intact. The spacers occupy
 // complete grid rows, including their internal gaps. Freeze the window during
 // inline edits so scrolling never unmounts the active input.
-export function WindowedRows({
+export function WindowedRows<T extends RowItem>({
     root,
     items,
     children,
@@ -50,8 +52,8 @@ export function WindowedRows({
     hidden,
 }: {
     root: Root;
-    items: Item[];
-    children: RenderRow;
+    items: T[];
+    children: RenderRow<T>;
     windowed: boolean;
     freeze: boolean;
     editingID?: string;

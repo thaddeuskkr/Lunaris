@@ -55,8 +55,8 @@ export function useMedia<T>(url: string): { data?: T; error?: string } {
     return state?.url === url ? state : {};
 }
 
-export function useMetadata(file: Item) {
-    return useMedia<Metadata>(fileURL(file, '/metadata?v=' + file.Modified));
+export function useMetadata(file?: Item) {
+    return useMedia<Metadata>(file ? fileURL(file, '/metadata?v=' + file.Modified) : '');
 }
 
 export function useCover(file: Item, meta?: Metadata) {

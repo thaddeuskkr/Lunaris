@@ -52,7 +52,7 @@ The histogram plots red, green, blue and brightness counts across 256 levels. Bl
 
 - Open an audio file in a folder, search results or **Favourites** to play it while you browse. For several tracks use **More → Play selection**. Choose **Preview** from a track’s menu to inspect it without starting playback. If your browser blocks playback, press **Play audio** in the player.
 - Opening a track in a folder queues the readable audio files in that folder’s current order, including later pages. **Previous track** and **Next track** follow the queue even after you leave the folder. Opening from search or Favourites plays only that file.
-- **Shuffle** keeps the current track playing and randomizes the others. **Previous track** retraces that order. Turn shuffle off to return to the original order. **Repeat** cycles through repeating the queue, repeating the current track and stopping at the end. For a single track it toggles repeat on and off.
+- **Shuffle** keeps the current track playing and randomizes the others. **Previous track** retraces that order. **Repeat** cycles through repeating the queue, repeating the current track and stopping at the end. For a single track it toggles repeat on and off.
 - Embedded artwork appears in file thumbnails, the track preview and the player. With artwork, the player shows a simple seek bar. Otherwise it uses a waveform when available.
 - While a track plays, the tab shows the title and artist before the current page name. The player uses the filename when the title is missing and skips an unknown artist. Lunaris reads FLAC tags directly. Other formats use [FFprobe](#optional-media-tools). Administrators can turn off **Show song title and artist in the tab title** under **Administration → Branding**.
 - Reloading the tab restores the drive queue, shuffle order, repeat mode and current position **paused**. Shared-link queues stay in memory only. Press **Play audio** to continue. **Close player** clears the saved queue and position for this tab. Lunaris checks access again before restoring a track.
@@ -60,6 +60,18 @@ The histogram plots red, green, blue and brightness counts across 256 levels. Bl
 - **More → Create playlist** saves a UTF-8 `.m3u8` through the regular upload queue. The default name is `Playlist.m3u8`. An existing playlist with the same name is protected from replacement. Open a playlist to play all tracks or start at a particular row.
 - Local M3U and M3U8 track lists can contain up to 5,000 relative audio paths in the same drive and occupy up to 2 MiB. Missing, restricted, remote and unsupported entries are skipped. HLS manifests are rejected. Moving or renaming the referenced files can break paths.
 - With conversion enabled, AAC, WMA and AIFF files play through a temporary MP3 stream. You can also choose **Play as MP3** from an audio preview or **Convert and play** and **Audio only** from a video preview. Originals stay untouched. Conversion produces MP3 or fragmented H.264/AAC MP4 up to 1080p. Converted audio can resume after a reload by starting a new stream at the saved position. Seeking within a converted stream remains unavailable. Browser decoder support still applies.
+
+### Editing the queue
+
+Open the menu for an audio file or select several tracks and choose **More**. **Play next** inserts the selection after the current track. **Add to queue** puts it at the end. Both keep the selection in order, including when shuffle is on. You can add tracks from other folders or drives without changing the current playback position or play/pause state.
+
+With no player open, **Play next** starts the selection and **Add to queue** prepares it paused. You can also queue tracks from shared folders that allow original file access. Shared tracks stay in memory only.
+
+Open **Queue** in the player to see the current track and what plays next. Select a title to start that track. Drag the handle beside a title or use the up and down buttons to move it. Moving the playing track keeps its playback position.
+
+While **Shuffle** is on, the queue shows the shuffled playback order. Moving tracks changes only that order. Turning shuffle off returns to the order you had before shuffling. Tracks you remove stay out of both orders. Each occurrence of a repeated track can be moved or removed separately. Queue edits leave the files and saved playlist unchanged.
+
+Removing the current track advances to the next one and keeps paused playback paused. At the end, **Repeat all** wraps to the start. Otherwise the player selects the previous track and pauses. Removing the only remaining track closes the player.
 
 ### Playback shortcuts
 
@@ -74,8 +86,11 @@ With a video preview and the audio player both open, focus the player you want t
 | Shift + P / Shift + N | Previous or next track |
 | S | Turn shuffle on or off |
 | R | Cycle repeat modes |
+| Q | Show or hide the queue |
 
 With an audio player button focused, use **← / →** to seek and **↑ / ↓** to change volume. A focused slider keeps its usual arrow keys for finer adjustments. **Space** toggles playback on the seek bar or when the page itself has focus. On a file it still selects the file.
+
+With a queue row focused, press **Enter** to play it or **Delete** to remove it. Press **Space** to pick it up, **↑ / ↓** to move it, then **Space** to drop it or **Escape** to cancel the move.
 
 ## Operation and limits
 

@@ -337,7 +337,7 @@ export function useSortedListing(
     return { displayed, windowed, sorting, captureOrder, changeSort };
 }
 
-type RowsProps = ComponentProps<typeof WindowedRows>;
+type RowsProps = ComponentProps<typeof WindowedRows<Item>>;
 type RowChange = ReturnType<typeof captureRowChange>;
 
 // Keep the mounted rows for scroll and focus restoration, but don't recreate

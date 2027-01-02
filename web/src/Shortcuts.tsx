@@ -52,6 +52,14 @@ const groups = {
         'Previous or next track': apple ? '⇧ P / ⇧ N' : 'Shift + P / N',
         'Toggle shuffle': 'S',
         'Cycle repeat mode': 'R',
+        'Show or hide queue': 'Q',
+    },
+    'Queue rows': {
+        'Play track': 'Enter',
+        'Pick up or drop track': 'Space',
+        'Move up or down': '↑ / ↓',
+        'Cancel move': 'Esc',
+        'Remove from queue': 'Delete',
     },
 };
 

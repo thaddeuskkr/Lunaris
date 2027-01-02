@@ -71,7 +71,7 @@ export function useMediaKeys(ref: RefObject<HTMLMediaElement | null>, player?: P
             target.closest(
                 'textarea,select,[contenteditable],[role="textbox"],input:not(.media-dock input[type=range])',
             ) ||
-            document.querySelector('dialog[open],:popover-open,.file-menu,.shell.switched')
+            document.querySelector('dialog[open],:popover-open:not(.queue-panel),.file-menu,.shell.switched')
         )
             return;
 
@@ -85,11 +85,14 @@ export function useMediaKeys(ref: RefObject<HTMLMediaElement | null>, player?: P
         else if (event.shiftKey && key !== '+') return;
         else if (key === 's') action = player?.shuffle;
         else if (key === 'r') action = player?.repeat;
-        else {
+        else if (key === 'q' && player) {
+            const panel = el.closest('.media-dock')?.querySelector<HTMLElement>('.queue-panel');
+            if (panel) action = () => panel.togglePopover();
+        } else {
             if (target !== document.body && key === ' ' && !target.matches('.media-seek input')) return;
             if (el !== activePlayer(target)) return;
             const { toggle, mute, seek, volume } = player ?? videoControls(el);
-            if (target.closest('.media-dock') && !(target instanceof HTMLInputElement)) {
+            if (target.closest('.media-dock') && !target.closest('.queue-panel,input')) {
                 if (key === 'arrowleft') key = 'j';
                 if (key === 'arrowright') key = 'l';
                 if (key === 'arrowup') key = '+';
