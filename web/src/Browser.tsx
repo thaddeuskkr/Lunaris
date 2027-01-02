@@ -172,9 +172,11 @@ import {
 } from './FileViews';
 import { createPlaylist } from './Media';
 import {
+    canQueue,
     enqueueTracks,
-    isAudioSelection,
+    expandTracks,
     queueTracks,
+    type FolderQuery,
     type Placement,
     type Queue,
     type TrackFolder,
@@ -476,6 +478,16 @@ export default function Browser({
     const { includeHidden, showDots } = visibility;
     const [folderLink, setFolderLink] = useState<{ volume: string; path: string; id: string }>();
     const [playback, setPlayback] = useState<Queue | undefined>(() => restoreQueue(profile.user.ID));
+    const pendingAlbums = useRef<{ controller: AbortController; done: Promise<void> }>(undefined);
+    const cancelAlbums = useCallback(() => {
+        pendingAlbums.current?.controller.abort();
+        pendingAlbums.current = undefined;
+    }, []);
+    const hasPlayback = !!playback;
+    useLayoutEffect(() => {
+        if (!hasPlayback) cancelAlbums();
+    }, [hasPlayback, cancelAlbums]);
+    useEffect(() => cancelAlbums, [cancelAlbums]);
     function play(
         source: Item | Item[],
         index = 0,
@@ -483,6 +495,7 @@ export default function Browser({
         volume = fromFavourite || id,
         folder?: TrackFolder,
     ) {
+        cancelAlbums();
         const selection = queueTracks(source, index, volume, folder);
         setPlayback((prior) => ({
             ...selection,
@@ -2231,14 +2244,47 @@ export default function Browser({
                 ? 'In ' + destination
                 : undefined;
     const existingAccess = 'Only people who already have access can open this link.';
-    function queueActions(files: Item[], volume: string): FileAction[] {
+    function queueActions(files: Item[], volume: string, order: FolderQuery): FileAction[] {
         function add(placement: Placement) {
-            setPlayback(enqueueTracks(files, volume, placement));
-            say({
-                status: 'success',
-                title: placement === 'end' ? 'Added to queue' : playback ? 'Queued next' : 'Playing',
-                detail: files.length === 1 ? files[0].Name : files.length + ' tracks',
+            const prior = pendingAlbums.current;
+            function apply(tracks: Item[]) {
+                if (!tracks.length) {
+                    say({ status: 'info', title: 'No readable audio files found' });
+                    return;
+                }
+                setPlayback(enqueueTracks(tracks, volume, placement));
+                say({
+                    status: 'success',
+                    title:
+                        placement === 'end'
+                            ? 'Added to queue'
+                            : playback || prior
+                              ? 'Queued next'
+                              : 'Playing',
+                    detail: tracks.length === 1 ? tracks[0].Name : tracks.length + ' tracks',
+                });
+            }
+            if (!prior && !files.some((file) => file.Dir)) return apply(files);
+
+            // Preserve click order across slow folders and subsequent single-track additions.
+            const controller = prior?.controller ?? new AbortController();
+            const { signal } = controller;
+            const done = (prior?.done ?? Promise.resolve()).then(async () => {
+                if (signal.aborted) return;
+                const loading: Toast = { status: 'info', title: 'Finding audio files…' };
+                const timer = setTimeout(() => say(loading), 400);
+                try {
+                    const tracks = await expandTracks(files, volume, order, signal);
+                    if (!signal.aborted) apply(tracks);
+                } catch (e) {
+                    if (!signal.aborted) error(e);
+                } finally {
+                    clearTimeout(timer);
+                    if (signal.aborted) say((current) => (current === loading ? undefined : current));
+                    if (pendingAlbums.current?.done === done) pendingAlbums.current = undefined;
+                }
             });
+            pendingAlbums.current = { controller, done };
         }
         return [
             ['Play next', ListStart, () => add('next'), true],
@@ -2273,7 +2319,10 @@ export default function Browser({
             !!(selectionRights & 16) &&
             (selected.length === 1 ||
                 (selected.length > 1 && selected.length <= 5000 && selected.every((item) => !item.Dir)));
-        const songs = canRead && !!(volume.Rights & 1) && isAudioSelection(selected);
+        const folders = selected.some((file) => file.Dir);
+        const queueable =
+            canRead && !!(volume.Rights & 1) && (!folders || !!(selectionRights & 1)) && canQueue(selected);
+        const songs = queueable && !folders;
         const singleSong = songs && selected.length === 1;
         const linkable = selected.length === 1 && (first.Dir || canRead);
         const privateLinks: FileAction[] = [
@@ -2310,7 +2359,7 @@ export default function Browser({
                 selected.length === 1 && (first.Dir || canRead),
             ],
             ['Play selection', Play, () => play(selected, 0, false, id), songs && selected.length > 1],
-            ...(songs ? queueActions(selected, id) : []),
+            ...(queueable ? queueActions(selected, id, pane.folderQuery) : []),
             ['Preview', Eye, () => previewFile(first), singleSong],
             [
                 'Compare photos',
@@ -2457,6 +2506,7 @@ export default function Browser({
                   selected,
                   selectionRights,
                   canRead,
+                  folderQuery: (folder) => browsing.unfilteredQuery(folder, showHidden),
                   write,
                   searching,
                   offPage: !!offPage,
@@ -2866,7 +2916,7 @@ export default function Browser({
                             play={(source, index, converted, folder) =>
                                 play(source, index, converted, 'shared', folder)
                             }
-                            queueActions={(files) => queueActions(files, 'shared')}
+                            queueActions={(files, order) => queueActions(files, 'shared', order)}
                         />
                     ) : (
                         <SharedWithMe link={link} query={savedSearch} back={back} />

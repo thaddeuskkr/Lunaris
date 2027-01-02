@@ -9,8 +9,8 @@ const external = envEnabled('MEDIA_TOOLS_TEST');
 process.env.LUNARIS_MEDIA_TOOLS = String(external);
 
 // A synthetic PCM fixture with one isolated sample in each 1/160th segment.
-function wav() {
-    const data = Buffer.alloc(44 + 16000 * 30);
+function wav(seconds = 30) {
+    const data = Buffer.alloc(44 + 16000 * seconds);
     data.write('RIFF');
     data.writeUInt32LE(data.length - 8, 4);
     data.write('WAVEfmt ', 8);
@@ -23,7 +23,7 @@ function wav() {
     data.writeUInt16LE(16, 34);
     data.write('data', 36);
     data.writeUInt32LE(data.length - 44, 40);
-    for (let i = 0; i < 160; i++) data.writeUInt16LE(1000 + ((i * 1571) % 30000), 44 + i * 3000);
+    for (let i = 0; i < 160; i++) data.writeUInt16LE(1000 + ((i * 1571) % 30000), 44 + i * 100 * seconds);
     return data;
 }
 
@@ -1011,7 +1011,8 @@ await exercise('shared-enqueue', async ({ api, vid, url, storage, other, volumes
     const reader = { name: 'reader', password: 'temporary reader password' };
     const { id } = await api('admin/user', reader);
     const drive = volumes.find((v) => v.Name === 'Second').ID;
-    await mkdir(join(storage, 'Mix'));
+    await mkdir(join(storage, 'Mix', 'Disc'), { recursive: true });
+    await writeFile(join(storage, 'Mix', 'Disc', 'Bonus.wav'), wav());
     for (const name of ['First.wav', 'Second.wav']) await writeFile(join(storage, 'Mix', name), wav());
     await writeFile(join(other, 'My.wav'), wav());
     const { items } = await api('files?volume=' + vid);
@@ -1061,4 +1062,154 @@ await exercise('shared-enqueue', async ({ api, vid, url, storage, other, volumes
     await button('Pause audio').waitFor();
     await p.locator('.now-playing bdi').getByText('First.wav').waitFor();
     assert(await p.locator('.media-dock audio').evaluate((el) => el.src.includes('/direct-shares/')));
+    await button('Close queue').click();
+    await button('Actions for Disc').click();
+    await action('Play next').click();
+    await p.getByText('Queued next', { exact: true }).waitFor();
+    await button('Next track').click();
+    await p.locator('.now-playing bdi').getByText('Bonus.wav').waitFor();
+    await button('Pause audio').waitFor();
+    assert(
+        await p
+            .locator('.media-dock audio')
+            .evaluate((el) => new URL(el.src).searchParams.get('path') === 'Disc/Bonus.wav'),
+    );
+    await button('Actions for Mix').click();
+    await action('Add to queue').click();
+    await p.locator('.now-playing').getByText('3 of 6').waitFor();
+});
+
+await exercise('album-queue', async ({ p, api, url, vid, storage, other, volumes, shot }) => {
+    for (const folder of ['Album/Bonus', 'Extra', 'Empty', 'Long'])
+        await mkdir(join(storage, folder), { recursive: true });
+    for (const path of [
+        'A.wav',
+        'B.wav',
+        'Album/01.wav',
+        'Album/02.wav',
+        'Album/Bonus/Skip.wav',
+        'Extra/Third.wav',
+    ])
+        await writeFile(join(storage, path), wav());
+    await writeFile(join(storage, 'Album/notes.txt'), 'notes');
+    await writeFile(join(storage, 'Empty/notes.txt'), 'notes');
+    await mkdir(join(other, 'Disc'));
+    await writeFile(join(other, 'Disc/Track.wav'), wav());
+    const short = wav(1);
+    await Promise.all(
+        Array.from({ length: 201 }, (_, i) => writeFile(join(storage, 'Long', i + '.wav'), short)),
+    );
+    const button = (name) => p.getByRole('button', { name, exact: true });
+    const action = (name) => p.getByRole('menuitem', { name, exact: true });
+    const current = p.locator('.now-playing');
+    const add = async (name, where = 'Add to queue') => {
+        await button('Actions for ' + name).click();
+        await action(where).click();
+    };
+    async function check(expected) {
+        await button('Queue').click();
+        await p.locator('.queue-row[aria-current]').waitFor();
+        assert.deepEqual(await p.locator('.queue-song bdi').allTextContents(), expected);
+        await button('Close queue').click();
+    }
+    const { user } = await api('me');
+    await p.goto(url + '/drive/' + vid);
+    await p.evaluate(
+        (key) => localStorage.setItem(key, JSON.stringify({ sort: 'name', desc: true })),
+        'browsing:' + user.ID + ':' + vid + ':Album',
+    );
+    await add('Empty');
+    await p.getByText('No readable audio files found').waitFor();
+    assert.equal(await p.locator('.media-dock').count(), 0);
+    await button('A.wav').click();
+    await button('Pause audio').waitFor();
+    const original = await p.locator('.media-dock audio').elementHandle();
+    await button('Shuffle').click();
+    await p
+        .locator('.listing')
+        .getByRole('button', { name: 'Album', exact: true })
+        .click({ button: 'right' });
+    await action('Play next').waitFor();
+    assert.equal(await action('Create playlist').count(), 0);
+    await shot(p, 'desktop');
+    await action('Play next').click();
+    await current.getByText('1 of 4').waitFor();
+    assert(await original.evaluate((el) => el.isConnected && !el.paused));
+    await button('Pause audio').click();
+    await p.getByLabel('Seek audio').fill('8');
+    const first = ['A.wav', '02.wav', '01.wav', 'B.wav'];
+    await check(first);
+    await button('Clear selection').click();
+    await p.setViewportSize({ width: 375, height: 667 });
+    await p.getByLabel('Select Extra', { exact: true }).check();
+    await p.getByLabel('Select Album', { exact: true }).check();
+    await button('More actions for 2 selected items').click();
+    await action('Add to queue').waitFor();
+    await shot(p, 'phone');
+    await action('Add to queue').click();
+    await current.getByText('1 of 7').waitFor();
+    await check([...first, 'Third.wav', '02.wav', '01.wav']);
+    assert(await original.evaluate((el) => el.isConnected && el.paused && el.currentTime === 8));
+    await button('Clear selection').click();
+
+    // A later single track waits for the album. Closing cancels outstanding additions.
+    let release;
+    const holdAlbum = async () => {
+        const pending = new Promise((resolve) => {
+            release = resolve;
+        });
+        await p.route(
+            '**/api/v1/files?*audioOnly=1*',
+            async (route) => {
+                await pending;
+                await route.continue();
+            },
+            { times: 1 },
+        );
+        await add('Extra');
+        await p.getByText('Finding audio files…').waitFor();
+    };
+    await holdAlbum();
+    await add('B.wav');
+    release();
+    await current.getByText('1 of 9').waitFor();
+    await check([...first, 'Third.wav', '02.wav', '01.wav', 'Third.wav', 'B.wav']);
+    await holdAlbum();
+    await button('Close player').click();
+    await p.locator('.media-dock').waitFor({ state: 'detached' });
+    release();
+    await p.getByText('Finding audio files…').waitFor({ state: 'hidden' });
+    assert.equal(await p.locator('.media-dock').count(), 0);
+
+    // A failed second page must not queue the first 200 tracks.
+    const pages = [];
+    let fail = true;
+    await p.route('**/api/v1/files?*audioOnly=1*', async (route) => {
+        const query = new URL(route.request().url()).searchParams;
+        if (query.get('path') === 'Long') {
+            pages.push(!!query.get('cursor'));
+            if (fail && query.get('cursor'))
+                return route.fulfill({ status: 409, json: { error: 'Album changed' } });
+        }
+        await route.continue();
+    });
+    await add('Long');
+    await p.locator('.toast [role=alert]').waitFor();
+    assert.deepEqual(pages, [false, true]);
+    assert.equal(await p.locator('.media-dock').count(), 0);
+    fail = false;
+    await add('Long');
+    await current.getByText('1 of 201').waitFor();
+    assert.deepEqual(pages, [false, true, false, true]);
+    await button('Play audio').waitFor();
+    await p.setViewportSize({ width: 1320, height: 840 });
+    await button('Split view').click();
+    const right = p.getByRole('region', { name: 'Second pane', exact: true });
+    await right.getByLabel('Second drive').selectOption(volumes.find((v) => v.Name === 'Second').ID);
+    await right.getByRole('button', { name: 'Actions for Disc', exact: true }).click();
+    await action('Play next').click();
+    await current.getByText('1 of 202').waitFor();
+    await button('Next track').click();
+    await current.getByText('Track.wav').waitFor();
+    await button('Pause audio').waitFor();
 });

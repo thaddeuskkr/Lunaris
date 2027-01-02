@@ -33,7 +33,7 @@ import { Icon, Button, Select, LoadError, MoreFiles } from './controls';
 import { FileMenu, type useFileMenu, type FileAction } from './FileMenu';
 import { FoldingBar, usePresence } from './Reveal';
 import { apple } from './Shortcuts';
-import type { TrackFolder } from './audioQueue';
+import type { FolderQuery, TrackFolder } from './audioQueue';
 import { createPlaylist } from './Media';
 import {
     NameEditor,
@@ -103,6 +103,7 @@ type Clipboard = ReturnType<typeof useFileClipboard>;
 
 export type PaneActions = {
     volume: Volume;
+    folderQuery: FolderQuery;
     selected: Item[];
     selectionRights: number;
     write: boolean;
@@ -491,6 +492,7 @@ export function SecondPane({
         const previewFile = (f: Item) => preview(f, origin);
         return actionsFor({
             volume,
+            folderQuery: (folder) => browsing.unfilteredQuery(folder, hidden && !volume.HiddenLocked),
             selected: chosen,
             selectionRights: mask,
             write: writable,

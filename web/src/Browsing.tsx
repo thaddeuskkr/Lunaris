@@ -174,15 +174,14 @@ export function useBrowsing(
     const legacy = 'browsing:' + uid + ':' + id;
     const key = legacy + ':' + path;
     const [revision, changed] = useState(0);
-    const personal = useMemo(
-        () =>
-            savedChoices(
-                localStorage.getItem(key) === null ? legacy : key,
-                uid,
-                preferences.HideRaw === undefined,
-            ),
-        [key, uid, revision, preferences.HideRaw],
-    );
+    function choicesFor(folderKey: string) {
+        return savedChoices(
+            localStorage.getItem(folderKey) === null ? legacy : folderKey,
+            uid,
+            preferences.HideRaw === undefined,
+        );
+    }
+    const personal = useMemo(() => choicesFor(key), [key, uid, revision, preferences.HideRaw]);
     function save(patch?: Choices) {
         // An explicit empty record unsets the old account-wide RAW preference on this drive.
         try {
@@ -192,8 +191,11 @@ export function useBrowsing(
         }
         changed((n) => n + 1);
     }
-    const field = personal.sort ?? defaults.Sort;
-    const fallback = !read && field === 'captured';
+    function order(choices: Choices) {
+        const field = choices.sort ?? defaults.Sort;
+        const fallback = !read && field === 'captured';
+        return { sort: fallback ? 'name' : field, desc: !fallback && (choices.desc ?? defaults.Desc) };
+    }
     const filters = 'filtered' in defaults ? preferences : defaults;
     const summary = [
         'filtered' in defaults && defaults.filtered && 'Drive defaults',
@@ -211,8 +213,12 @@ export function useBrowsing(
         density: personal.density ?? defaults.Density ?? 100,
         columns: personal.columns ?? defaults.Columns ?? 7,
         overridden: !!Object.keys(personal).length,
-        sort: fallback ? 'name' : field,
-        desc: !fallback && (personal.desc ?? defaults.Desc),
+        ...order(personal),
+        // A folder action uses the destination's sort without inheriting the parent's search or filters.
+        unfilteredQuery(folder: string, showHidden: boolean) {
+            const { sort, desc } = order(choicesFor(legacy + ':' + folder));
+            return folderQuery(sort, desc, showHidden, false, '');
+        },
         hideRaw: read && (personal.hideRaw ?? defaults.HideRaw),
         summary: personal.skipFilters ? '' : summary,
     };

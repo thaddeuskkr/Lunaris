@@ -65,6 +65,8 @@ The histogram plots red, green, blue and brightness counts across 256 levels. Bl
 
 Open the menu for an audio file or select several tracks and choose **More**. **Play next** inserts the selection after the current track. **Add to queue** puts it at the end. Both keep the selection in order, including when shuffle is on. You can add tracks from other folders or drives without changing the current playback position or play/pause state.
 
+Use the same actions on a folder to queue an album without opening it. You can select several folders or combine them with individual tracks. Lunaris queues the readable audio files directly inside each folder in its saved sort order, skipping subfolders and non-audio files. It loads all pages before changing the queue. Closing the player or starting a different queue cancels pending additions.
+
 With no player open, **Play next** starts the selection and **Add to queue** prepares it paused. You can also queue tracks from shared folders that allow original file access. Shared tracks stay in memory only.
 
 Open **Queue** in the player to see the current track and what plays next. Select a title to start that track. Drag the handle beside a title or use the up and down buttons to move it. Moving the playing track keeps its playback position.

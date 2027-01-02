@@ -1,5 +1,5 @@
 import { api, kind, params, parentPath, type Item, type Page, type SharedSource } from './api';
-import { sharedPage } from './fileSelection';
+import { collectSelection, sharedPage } from './fileSelection';
 
 export type TrackFolder = {
     items: Item[];
@@ -10,6 +10,7 @@ export type TrackFolder = {
 
 export type Play = (source: Item | Item[], index?: number, converted?: boolean, folder?: TrackFolder) => void;
 export type Placement = 'next' | 'end';
+export type FolderQuery = (path: string) => Record<string, string>;
 export type QueueTrack = { ID: string; file: Item | string; volume: string; added?: Placement };
 export type Queue = {
     // Restored queues resolve each ID against current access as the track is reached.
@@ -61,8 +62,8 @@ export function saveQueue(queue: Queue) {
     });
 }
 
-export function isAudioSelection(files: Item[]) {
-    return files.length > 0 && files.every((file) => !file.Dir && kind(file.Name, true) === 'audio');
+export function canQueue(files: Item[]) {
+    return files.length > 0 && files.every((file) => file.Dir || kind(file.Name, true) === 'audio');
 }
 
 export function enqueueTracks(files: Item[], volume: string, placement: Placement) {
@@ -177,6 +178,28 @@ export async function remainingTracks(folder: NonNullable<Queue['more']>, signal
         tracks.push(...songs(page.items, rights, query.path));
         if (cursor === page.cursor) break;
         cursor = page.cursor;
+    }
+    return tracks;
+}
+
+// Expand each folder in place. Fetch pages sequentially and publish once, so
+// an error on a later page cannot leave a partial album in the queue.
+export async function expandTracks(files: Item[], volume: string, order: FolderQuery, signal: AbortSignal) {
+    const tracks: Item[] = [];
+    for (const file of files) {
+        if (!file.Dir) {
+            tracks.push(file);
+            continue;
+        }
+        const query = {
+            ...order(file.Path),
+            path: file.Path,
+            ...(!file.shared && { volume }),
+            watch: '0',
+            audioOnly: '1',
+        };
+        const album = await collectSelection(query, signal, () => {}, undefined, file.shared);
+        for (const track of songs(album, file.Rights ?? 3, file.Path)) tracks.push(track);
     }
     return tracks;
 }
